@@ -1,0 +1,3439 @@
+openapi: 3.1.0
+info:
+  title: Kitty Channel API
+  version: 1.0.0
+  description: |
+    Every endpoint and Notification type between a Channel, such as the Telegram bot, and the Kitty backend.
+
+    This file is written in the `kitty` repo and copied word for word into each service (ADR 0005). Never edit a copy. A change starts in `kitty`, and each service copies it from a ticket.
+
+    ## Versions
+
+    `info.version` is a semantic version. Every change to this file in `kitty` bumps it, and each ticket that copies the file into a service names the version to copy.
+
+    The backend sends the `Kitty-API-Version` header on every response, including `GET /health` and every error. Its value is the `info.version` of the backend's copy of this file, so a Channel can see which contract the running backend serves.
+
+    Changes are additive inside `/v1`. A breaking change goes through expand and contract, and the backend always deploys first.
+
+    ## Headers
+
+    | Header | On | Value |
+    |---|---|---|
+    | `Authorization` | Every request except `GET /health` | `Bearer <Channel API key>`. The key tells the backend which Channel calls. |
+    | `Kitty-Actor` | Every request except `GET /health`, `GET /v1/privacy-notice`, and Channel calls | The acting Channel identity, such as the Telegram user id. |
+    | `Kitty-Actor-Username` | Every request that has `Kitty-Actor` | The actor's Telegram @username without the `@`. Left out if they have none. The backend stores the latest one on the Channel identity. A username is unique in Telegram at any one time, so the backend also removes the same username from every other Channel identity in that Channel. |
+    | `Idempotency-Key` | Every `POST`, `PUT`, `PATCH`, and `DELETE`, except `POST /v1/notifications/acks` | Made from the Telegram update, so a retry of the same update sends the same key: `tg:<chat_id>:<message_id>` for a command, `tg:cb:<callback_query_id>` for a button press, and `tg:upd:<update_id>` for a chat event. A draft gets a UUID when the bot creates it, and the bot stores the UUID with the draft. |
+    | `If-Match` | `PUT` and `DELETE` on a Transaction only | The `ETag` value, with its quotes, such as `If-Match: "1"`. |
+
+    The backend stores the response to each request with an `Idempotency-Key` and returns it again for a retry with the same key and body.
+
+    A **Channel call** is a request that the Channel makes for itself, not for a User. It has no `Kitty-Actor`, and it never gets `actor_not_registered` or `notice_not_accepted`. Only these are Channel calls:
+
+    - `GET /v1/notifications`, `POST /v1/notifications/lease-renewals`, and `POST /v1/notifications/acks`.
+    - `PUT /v1/chats/{chat_id}`, after a supergroup migration.
+    - `DELETE /v1/chats/{chat_id}`, when someone removes the bot from the chat. That person may not be a User.
+
+    ## Values
+
+    - Ids are UUIDv7 strings. A Channel id, such as a Telegram chat id, is never a Kitty id. It is always a string, such as `"-1001234567890"`.
+    - Amounts are integer cents in EUR. €36.90 is `3690`.
+    - Timestamps are RFC 3339 in UTC. Dates are `YYYY-MM-DD`.
+    - JSON fields use `snake_case`.
+    - A Member, Category, Account, or Group in a response is an object with `id` and `name`, so one call is enough to write one message.
+    - The bot ignores fields it doesn't know, and handles an unknown enum value, error code, or Notification type with a generic fallback and a log warning.
+
+    ## Lists
+
+    Every list in the MVP has a maximum, so it returns all items in one response:
+
+    | Limit | `limit` | Maximum | Refused by |
+    |---|---|---|---|
+    | Members in a Group, Placeholder Members included | `group_members` | 50 | `POST /v1/memberships`, `POST /v1/groups/{group_id}/members` |
+    | Categories in a Group | `group_categories` | 50 | `POST /v1/groups/{group_id}/categories` |
+    | Accounts of a User, Untracked money not included | `user_accounts` | 20 | `POST /v1/me/accounts` |
+    | Groups of a User, the Personal Group included | `user_groups` | 50 | `POST /v1/groups`, `POST /v1/memberships` |
+
+    A request that would go over a limit gets `409 limit_reached`, with `limit` set to the name of the limit. Notifications use `limit` and a lease.
+
+    ## Names
+
+    - Groups, Members, and Accounts: at least one letter or digit, at most 64 characters.
+    - Categories: at least one letter or digit, at most 32 characters.
+    - These names are unique under the matching rule below, not as typed: Member names in one Group, Category names in one Group, and the Account names of one User, open and Closed Accounts alike. A deleted Account's name is free.
+    - Group names are not unique. Two Groups of one User can have names that match. `POST /v1/memberships` then returns the warning `same_group_name`.
+
+    A name that breaks these rules gets `422 validation_failed` with `name_invalid`, not `400 invalid_request`, so the schemas below don't limit names.
+
+    ## Name matching
+
+    The bot matches typed names against `GET /v1/me/directory`. The backend uses the same rule to keep names unique. Both services must give the same result for every case below, and each service's CI runs this table.
+
+    To turn a name into its match key:
+
+    1. Apply Unicode NFKD.
+    2. Remove every character from U+0300 to U+036F (Combining Diacritical Marks). These are the accents of Latin, Greek, and Cyrillic letters. Marks in other scripts stay, because there they change the meaning, such as the voiced mark in `ガス` or the vowel signs in Devanagari.
+    3. Lower-case with the Unicode default mapping: `str.lower()` in Python, `toLowerCase()` in TypeScript.
+    4. Replace every `ς` (final sigma) with `σ`. Step 3 picks the form from the next character, so without this step `ΟΔΟΣ-Α` and `ΟΔΟΣΑ` give different keys.
+    5. Keep only characters in categories `L` (letters), `N` (numbers), and `M` (marks).
+    6. Apply Unicode NFC, so the key is easy to read and compare in logs.
+
+    Two names match when their keys are equal. An empty key means the name has no letter or digit.
+
+    Both services use Unicode 16.0. Each service's CI fails when `unicodedata.unidata_version` (Python) or `process.versions.unicode` (Node) is not `16.0`.
+
+    | Input | Key | Note |
+    |---|---|---|
+    | `Eating out` | `eatingout` | |
+    | `eating-out` | `eatingout` | |
+    | `Eating_Out` | `eatingout` | |
+    | `Café` | `cafe` | Accents are ignored. |
+    | `CAFÉ` | `cafe` | |
+    | `Ben N.` | `benn` | |
+    | `Ｌｉｄｌ` | `lidl` | Full-width letters fold to plain ones. |
+    | `Москва` | `москва` | |
+    | `Ёлка` | `елка` | The Cyrillic diaeresis is an accent, so step 2 removes it. `Елка` matches. |
+    | `Straße` | `straße` | `ß` is kept. `Strasse` doesn't match it. |
+    | `ΟΔΟΣ` | `οδοσ` | Step 4 turns `ς` into `σ`. |
+    | `οδοσ` | `οδοσ` | Matches `ΟΔΟΣ`. |
+    | `Οδός` | `οδοσ` | Matches `ΟΔΟΣ`. The accent goes in step 2. |
+    | `ΟΔΟΣ-Α` | `οδοσα` | |
+    | `ΟΔΟΣΑ` | `οδοσα` | Matches `ΟΔΟΣ-Α`. |
+    | `ガス` | `ガス` | The voiced mark stays. `カス` doesn't match it. |
+    | `किताब` | `किताब` | Devanagari vowel signs stay. `कातब` doesn't match it. |
+    | `١٢٣` | `١٢٣` | Arabic-Indic digits stay as they are. `123` doesn't match them. |
+    | `Flat 3B` | `flat3b` | |
+    | `🏠🏠` | (empty) | No letter or digit. |
+    | `!!!` | (empty) | |
+
+    A Telegram @username matches without the `@` and ignoring case. A Member with a username can be named by the username or by their Member name.
+
+    ## Errors
+
+    Every error is RFC 9457 Problem Details, with the media type `application/problem+json` and a stable `code`. Each operation lists every `code` it can return.
+
+    | Status | `code` | Meaning |
+    |---|---|---|
+    | 400 | `invalid_request` | The body, parameters, or headers don't match this file. A bug in the Channel. |
+    | 401 | `invalid_api_key` | The API key is missing or wrong. |
+    | 403 | `actor_not_registered` | No User has this Channel identity. The bot shows the privacy notice. |
+    | 403 | `notice_not_accepted` | The User hasn't accepted the current notice. Carries `current_version`. Every endpoint returns it except reading and accepting the notice, the export, Erasure, and Channel calls. A User who refuses new terms can still take their data and leave. |
+    | 403 | `not_permitted` | The User can see it but may not do this. |
+    | 404 | `not_found` | It doesn't exist, or the User can't see it. This applies everywhere a request names it: in the path or in the body. |
+    | 409 | `request_in_progress` | A request with this `Idempotency-Key` is still running. |
+    | 409 | one code per rule | A domain rule refuses the request. `limit_reached` carries `limit`, and `open_balances` carries `lines`. |
+    | 412 | `revision_conflict` | The `If-Match` revision is not the current one. Carries `current_revision`. |
+    | 422 | `idempotency_key_reused` | The same `Idempotency-Key` came with a different body. |
+    | 422 | `validation_failed` | Carries `errors: [{field, code}]`. Each operation lists its field codes. |
+    | 428 | `if_match_required` | A Transaction `PUT` or `DELETE` has no `If-Match`. |
+
+    The idempotency check runs before the revision check.
+
+servers:
+  - url: /
+    description: The backend. It has no public port (ADR 0006), so only the Channels on the same server reach it.
+
+security:
+  - ChannelApiKey: []
+
+tags:
+  - name: Health
+  - name: Sign-up
+    description: Sign-up and the privacy notice.
+  - name: Me
+    description: The User's own data.
+  - name: Chats
+    description: Channel chats. `{chat_id}` is the Channel's own chat id. The API key tells the backend which Channel, so a chat id only has to be unique inside one Channel.
+  - name: Groups
+    description: Groups, Members, Invite codes, and Claim codes.
+  - name: Categories
+    description: Any current Member of the Group. Only a rename writes a Notification.
+  - name: Accounts
+    description: Only the owner sees or changes an Account.
+  - name: Transactions
+    description: One collection for all five kinds. Renames have no revisions, but every Transaction change does.
+  - name: Statistics
+    description: Read-only, one endpoint per statistic and view. A Group endpoint is for current Members only, and anyone else gets `404 not_found`.
+  - name: Notifications
+    description: The Channel pulls Notifications from the backend's outbox with a lease and acks each one, so delivery is at least once.
+
+paths:
+  /health:
+    get:
+      tags: [Health]
+      operationId: getHealth
+      summary: Check that the backend can reach its database
+      description: |
+        No API key, no `/v1`. Healthchecks.io and the deploy step use it, and look only at the status. The bot reads `Kitty-API-Version` from it at startup. Its `503` is the one error that is not Problem Details.
+      security: []
+      responses:
+        '200':
+          description: The backend can reach its database. Empty body.
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+        '503':
+          description: The backend can't reach its database. Empty body.
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+
+  /v1/privacy-notice:
+    get:
+      tags: [Sign-up]
+      operationId: getPrivacyNotice
+      summary: Read the current privacy notice
+      description: |
+        Needs the API key but no `Kitty-Actor`. The text has one source in `kitty` and ships with the backend.
+      responses:
+        '200':
+          description: The current notice.
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PrivacyNotice'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/InvalidApiKey'}
+
+  /v1/users:
+    post:
+      tags: [Sign-up]
+      operationId: createUser
+      summary: Sign up the actor
+      description: |
+        Signs up the `Kitty-Actor`. `first_name` is the sender's Telegram first name.
+
+        Creates the User, the Channel identity with its username, the accepted notice record, the Personal Group with its 11 default Categories, and Untracked money.
+
+        The User's Member in the Personal Group is named from `first_name` with steps 1 and 2 of `POST /v1/memberships`: remove any `@` at the start and cut it to 56 characters, then use "Member" if the result has no letter or digit or is `me` under the matching rule. The backend doesn't keep `first_name` itself. The Personal Group has no other Member, so the name never needs a suffix.
+
+        It creates no other Account, so the new User has no Default Account until they add one. Until then, their own side of a Transaction goes to Untracked money.
+      parameters:
+        - $ref: '#/components/parameters/KittyActor'
+        - $ref: '#/components/parameters/KittyActorUsername'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CreateUserRequest'}
+      responses:
+        '201':
+          description: The User was created.
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CreatedUser'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/InvalidApiKey'}
+        '409':
+          description: '`already_registered`: a User already has this Channel identity. Or `request_in_progress`.'
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Problem'
+                  - properties: {code: {enum: [request_in_progress, already_registered]}}
+        '422':
+          description: '`validation_failed` with `notice_version_outdated` when `notice_version` is not the current one. Or `idempotency_key_reused`.'
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Problem'
+                  - properties:
+                      code: {enum: [idempotency_key_reused, validation_failed]}
+                      errors: {items: {properties: {code: {enum: [notice_version_outdated]}}}}
+
+  /v1/me/notice-acceptances:
+    post:
+      tags: [Sign-up]
+      operationId: acceptNotice
+      summary: Accept a new privacy notice version
+      description: |
+        Records that the actor accepted this notice version. The User keeps their accepted version, so they are not asked again for the same one.
+      parameters:
+        - $ref: '#/components/parameters/KittyActor'
+        - $ref: '#/components/parameters/KittyActorUsername'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AcceptNoticeRequest'}
+      responses:
+        '204': {$ref: '#/components/responses/NoContent'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/InvalidApiKey'}
+        '403': {$ref: '#/components/responses/ActorNotRegistered'}
+        '409': {$ref: '#/components/responses/RequestInProgress'}
+        '422':
+          description: '`validation_failed` with `notice_version_outdated` when `version` is not the current one. Or `idempotency_key_reused`.'
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Problem'
+                  - properties:
+                      code: {enum: [idempotency_key_reused, validation_failed]}
+                      errors: {items: {properties: {code: {enum: [notice_version_outdated]}}}}
+
+  /v1/me/directory:
+    get:
+      tags: [Me]
+      operationId: getDirectory
+      summary: Read everything the sender can name
+      description: |
+        Everything the sender can name, for the bot's resolver. One call per command.
+      parameters:
+        - $ref: '#/components/parameters/KittyActor'
+        - $ref: '#/components/parameters/KittyActorUsername'
+      responses:
+        '200':
+          description: The directory.
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Directory'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/InvalidApiKey'}
+        '403': {$ref: '#/components/responses/ActorForbidden'}
+
+  /v1/me/time-zone:
+    put:
+      tags: [Me]
+      operationId: setTimeZone
+      summary: Set the sender's time zone
+      description: |
+        Sets the sender's time zone, from `/timezone`. Only revisions written after the change use the new zone. The default for a new User is `Europe/Berlin`.
+      parameters:
+        - $ref: '#/components/parameters/KittyActor'
+        - $ref: '#/components/parameters/KittyActorUsername'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SetTimeZoneRequest'}
+      responses:
+        '204': {$ref: '#/components/responses/NoContent'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/InvalidApiKey'}
+        '403': {$ref: '#/components/responses/ActorForbidden'}
+        '409': {$ref: '#/components/responses/RequestInProgress'}
+        '422':
+          description: '`validation_failed` with `time_zone_unknown` when `time_zone` is not an IANA name. Or `idempotency_key_reused`.'
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Problem'
+                  - properties:
+                      code: {enum: [idempotency_key_reused, validation_failed]}
+                      errors: {items: {properties: {code: {enum: [time_zone_unknown]}}}}
+
+  /v1/me/export:
+    get:
+      tags: [Me]
+      operationId: getExport
+      summary: Export the sender's data
+      description: |
+        Returns the export as one JSON document, which the bot sends as a file in the private chat. Works even when the User hasn't accepted the current notice.
+      parameters:
+        - $ref: '#/components/parameters/KittyActor'
+        - $ref: '#/components/parameters/KittyActorUsername'
+      responses:
+        '200':
+          description: The export.
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Export'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/InvalidApiKey'}
+        '403': {$ref: '#/components/responses/ActorNotRegistered'}
+
+  /v1/me/erasure:
+    post:
+      tags: [Me]
+      operationId: eraseMe
+      summary: Run Erasure for the sender
+      description: |
+        Runs Erasure at once. Open balances never block it. The bot does the export offer, the list of open balances from `GET /v1/me/balances`, and the confirm step first. Works even when the User hasn't accepted the current notice.
+
+        Writes `member_erased` to each Group the User leaves behind. If the User was the Group owner there, `new_owner` names the User Member who joined first after them.
+
+        In a Group the User already left, their old Member becomes a former Placeholder Member named "Former member N", and their Postings there move to its Book. Nobody can name it, claim it, or settle with it.
+
+        Erasure removes the Channel identity, so a retry of this request gets `403 actor_not_registered`, not the stored `204`. The bot treats `actor_not_registered` on a retry of `POST /v1/me/erasure` as success and shows the done message.
+      parameters:
+        - $ref: '#/components/parameters/KittyActor'
+        - $ref: '#/components/parameters/KittyActorUsername'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: false
+        description: Optional. Without a body, `keep_name` is `false`.
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ErasureRequest'}
+      responses:
+        '204': {$ref: '#/components/responses/NoContent'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/InvalidApiKey'}
+        '403': {$ref: '#/components/responses/ActorNotRegistered'}
+        '409': {$ref: '#/components/responses/RequestInProgress'}
+        '422': {$ref: '#/components/responses/IdempotencyKeyReused'}
+
+  /v1/chats:
+    post:
+      tags: [Chats]
+      operationId: linkChat
+      summary: Link a chat to a Group with a Link code
+      description: |
+        Links a chat to a Group with the one-time Link code from `/group link`. The sender must be a current Member of the code's Group.
+
+        Writes `chat_linked`.
+      parameters:
+        - $ref: '#/components/parameters/KittyActor'
+        - $ref: '#/components/parameters/KittyActorUsername'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/LinkChatRequest'}
+      responses:
+        '201':
+          description: The chat is linked.
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ChatLink'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/InvalidApiKey'}
+        '403': {$ref: '#/components/responses/ActorForbiddenOrNotPermitted'}
+        '404':
+          description: '`link_code_unknown`: no Link code has this value.'
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Problem'
+                  - properties: {code: {enum: [link_code_unknown]}}
+        '409':
+          description: '`link_code_used`, `link_code_expired`, `chat_already_linked`, `group_already_linked`, or `request_in_progress`.'
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Problem'
+                  - properties: {code: {enum: [request_in_progress, link_code_used, link_code_expired, chat_already_linked, group_already_linked]}}
+        '422': {$ref: '#/components/responses/IdempotencyKeyReused'}
+
+  /v1/chats/{chat_id}:
+    parameters:
+      - $ref: '#/components/parameters/ChatId'
+    get:
+      tags: [Chats]
+      operationId: getChat
+      summary: Read the Group linked to a chat
+      parameters:
+        - $ref: '#/components/parameters/KittyActor'
+        - $ref: '#/components/parameters/KittyActorUsername'
+      responses:
+        '200':
+          description: The link.
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ChatLink'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/InvalidApiKey'}
+        '403': {$ref: '#/components/responses/ActorForbidden'}
+        '404': {$ref: '#/components/responses/ChatNotLinked'}
+    put:
+      tags: [Chats]
+      operationId: migrateChat
+      summary: Move a link to a new chat id
+      description: |
+        Moves a link to a new chat id after a supergroup migration. A Channel call, with no `Kitty-Actor`. The Group's id doesn't change.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/MigrateChatRequest'}
+      responses:
+        '200':
+          description: The link, with the new chat id.
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ChatLink'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/InvalidApiKey'}
+        '404': {$ref: '#/components/responses/ChatNotLinked'}
+        '409': {$ref: '#/components/responses/RequestInProgress'}
+        '422': {$ref: '#/components/responses/IdempotencyKeyReused'}
+    delete:
+      tags: [Chats]
+      operationId: unlinkChat
+      summary: Remove a chat link
+      description: |
+        Removes the link. The Group and its Transactions stay. Two forms:
+
+        - With `Kitty-Actor`, from `/group unlink`. Only a current Member may do this.
+        - As a Channel call, with no `Kitty-Actor`, when someone removes the bot from the chat. There is no permission check, because the bot can no longer use the chat.
+
+        Writes `chat_unlinked` to the chat before the link is removed. In the Channel call form, `unlinked_by` is `null`, and the Notification goes to each User Member privately, because the bot can no longer write to the chat.
+      parameters:
+        - $ref: '#/components/parameters/KittyActorOptional'
+        - $ref: '#/components/parameters/KittyActorUsername'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '204': {$ref: '#/components/responses/NoContent'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/InvalidApiKey'}
+        '403': {$ref: '#/components/responses/ActorForbiddenOrNotPermitted'}
+        '404': {$ref: '#/components/responses/ChatNotLinked'}
+        '409': {$ref: '#/components/responses/RequestInProgress'}
+        '422': {$ref: '#/components/responses/IdempotencyKeyReused'}
+
+  /v1/groups:
+    post:
+      tags: [Groups]
+      operationId: createGroup
+      summary: Make a Group
+      description: |
+        Makes a Group with the sender as its only Member and the 11 default Categories. Two forms:
+
+        - `{name}`, from `/group new`.
+        - `{chat: {chat_id, title}}`, from `/start@kitty_bot` in a chat with no link. The backend names the Group after the title, or "Group chat" if the title is "Personal" or has no letter or digit. It links the chat in the same step.
+      parameters:
+        - $ref: '#/components/parameters/KittyActor'
+        - $ref: '#/components/parameters/KittyActorUsername'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CreateGroupRequest'}
+      responses:
+        '201':
+          description: The Group as in `GET /v1/groups/{group_id}`, plus `name_from_fallback`.
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CreatedGroup'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/InvalidApiKey'}
+        '403': {$ref: '#/components/responses/ActorForbidden'}
+        '409':
+          description: '`chat_already_linked`, `limit_reached` (`user_groups`), or `request_in_progress`.'
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Problem'
+                  - properties: {code: {enum: [request_in_progress, chat_already_linked, limit_reached]}}
+        '422':
+          description: '`validation_failed` with `name_reserved` or `name_invalid`. Or `idempotency_key_reused`.'
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Problem'
+                  - properties:
+                      code: {enum: [idempotency_key_reused, validation_failed]}
+                      errors: {items: {properties: {code: {enum: [name_reserved, name_invalid]}}}}
+
+  /v1/groups/{group_id}:
+    parameters:
+      - $ref: '#/components/parameters/GroupId'
+    get:
+      tags: [Groups]
+      operationId: getGroup
+      summary: Read a Group
+      description: |
+        Only current Members may read it. Anyone else gets `404 not_found`.
+      parameters:
+        - $ref: '#/components/parameters/KittyActor'
+        - $ref: '#/components/parameters/KittyActorUsername'
+      responses:
+        '200':
+          description: The Group.
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Group'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/InvalidApiKey'}
+        '403': {$ref: '#/components/responses/ActorForbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+    patch:
+      tags: [Groups]
+      operationId: renameGroup
+      summary: Rename a Group
+      description: |
+        Any current Member.
+
+        Writes `group_renamed`.
+      parameters:
+        - $ref: '#/components/parameters/KittyActor'
+        - $ref: '#/components/parameters/KittyActorUsername'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/NameRequest'}
+      responses:
+        '200':
+          description: The Group.
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Group'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/InvalidApiKey'}
+        '403': {$ref: '#/components/responses/ActorForbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409':
+          description: '`personal_group_restricted`, or `request_in_progress`.'
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Problem'
+                  - properties: {code: {enum: [request_in_progress, personal_group_restricted]}}
+        '422':
+          description: '`validation_failed` with `name_reserved` or `name_invalid`. Or `idempotency_key_reused`.'
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Problem'
+                  - properties:
+                      code: {enum: [idempotency_key_reused, validation_failed]}
+                      errors: {items: {properties: {code: {enum: [name_reserved, name_invalid]}}}}
+
+  /v1/groups/{group_id}/invite-code:
+    parameters:
+      - $ref: '#/components/parameters/GroupId'
+    get:
+      tags: [Groups]
+      operationId: getInviteCode
+      summary: Read the Group's Invite code
+      description: |
+        Returns the Group's one reusable Invite code. A Channel shows it as `t.me/kitty_bot?start=<code>`. Any current Member. The code never expires.
+      parameters:
+        - $ref: '#/components/parameters/KittyActor'
+        - $ref: '#/components/parameters/KittyActorUsername'
+      responses:
+        '200':
+          description: The Invite code.
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/InviteCode'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/InvalidApiKey'}
+        '403': {$ref: '#/components/responses/ActorForbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409':
+          description: '`personal_group_restricted`.'
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Problem'
+                  - properties: {code: {enum: [personal_group_restricted]}}
+    post:
+      tags: [Groups]
+      operationId: rotateInviteCode
+      summary: Rotate the Group's Invite code
+      description: |
+        Rotates the Invite code, from `/group invite new`. The old code stops working at once, and a join with it gets `404 invite_code_unknown`. Any current Member. Writes no Notification.
+      parameters:
+        - $ref: '#/components/parameters/KittyActor'
+        - $ref: '#/components/parameters/KittyActorUsername'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: The new Invite code.
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/InviteCode'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/InvalidApiKey'}
+        '403': {$ref: '#/components/responses/ActorForbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409':
+          description: '`personal_group_restricted`, or `request_in_progress`.'
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Problem'
+                  - properties: {code: {enum: [request_in_progress, personal_group_restricted]}}
+        '422': {$ref: '#/components/responses/IdempotencyKeyReused'}
+
+  /v1/groups/{group_id}/owner:
+    parameters:
+      - $ref: '#/components/parameters/GroupId'
+    put:
+      tags: [Groups]
+      operationId: setGroupOwner
+      summary: Hand the Group owner role to another Member
+      description: |
+        Hands the Group owner role to another Member, from `/group owner`. Group owner only.
+
+        Writes `owner_changed`.
+      parameters:
+        - $ref: '#/components/parameters/KittyActor'
+        - $ref: '#/components/parameters/KittyActorUsername'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SetGroupOwnerRequest'}
+      responses:
+        '200':
+          description: The Group.
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Group'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/InvalidApiKey'}
+        '403': {$ref: '#/components/responses/ActorForbiddenOrNotPermitted'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409':
+          description: '`not_a_user_member` when `member_id` is a Placeholder Member. Or `request_in_progress`.'
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Problem'
+                  - properties: {code: {enum: [request_in_progress, not_a_user_member]}}
+        '422': {$ref: '#/components/responses/IdempotencyKeyReused'}
+
+  /v1/groups/{group_id}/chat-link-codes:
+    parameters:
+      - $ref: '#/components/parameters/GroupId'
+    post:
+      tags: [Groups]
+      operationId: createChatLinkCode
+      summary: Issue a Link code for a chat
+      description: |
+        Returns a Link code for `t.me/kitty_bot?startgroup=<code>`. It works once, for 1 hour, and a newer one cancels it. Any current Member.
+      parameters:
+        - $ref: '#/components/parameters/KittyActor'
+        - $ref: '#/components/parameters/KittyActorUsername'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '201':
+          description: The Link code.
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ExpiringCode'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/InvalidApiKey'}
+        '403': {$ref: '#/components/responses/ActorForbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409':
+          description: '`personal_group_restricted`, `group_already_linked`, or `request_in_progress`.'
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Problem'
+                  - properties: {code: {enum: [request_in_progress, personal_group_restricted, group_already_linked]}}
+        '422': {$ref: '#/components/responses/IdempotencyKeyReused'}
+
+  /v1/memberships:
+    post:
+      tags: [Groups]
+      operationId: joinGroup
+      summary: Join a Group with an Invite code
+      description: |
+        Joins a Group with an Invite code, either the Group's code or a single-use Claim code. The backend builds the Member name from `first_name` and `last_initial` and keeps neither:
+
+        1. Remove any `@` at the start of `first_name`, and cut it to 56 characters. This leaves room for a suffix within the 64-character limit.
+        2. If the result has no letter or digit, or is `me` under the matching rule, use "Member".
+        3. Use the first of these names that no Member of the Group has under the matching rule: "Ben", then "Ben N." (only if `last_initial` is set), then "Ben 2", "Ben 3", and so on.
+
+        With a Claim code, the sender takes over that Placeholder Member and its name.
+
+        A Former Member who joins with the Group's Invite code gets their old Member back. Their name is checked again with the steps above, and changes only if another Member now has it.
+
+        Writes `member_joined`, or `placeholder_claimed` for a Claim.
+      parameters:
+        - $ref: '#/components/parameters/KittyActor'
+        - $ref: '#/components/parameters/KittyActorUsername'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/JoinGroupRequest'}
+      responses:
+        '201':
+          description: The sender is a Member of the Group.
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Membership'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/InvalidApiKey'}
+        '403': {$ref: '#/components/responses/ActorForbidden'}
+        '404':
+          description: '`invite_code_unknown`, also for a rotated Invite code or a cancelled Claim code.'
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Problem'
+                  - properties: {code: {enum: [invite_code_unknown]}}
+        '409':
+          description: '`invite_code_used`, `invite_code_expired` (a Claim code older than 7 days), `already_member`, `limit_reached` (`group_members` or `user_groups`), or `request_in_progress`.'
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Problem'
+                  - properties: {code: {enum: [request_in_progress, invite_code_used, invite_code_expired, already_member, limit_reached]}}
+        '422': {$ref: '#/components/responses/IdempotencyKeyReused'}
+
+  /v1/memberships/{group_id}:
+    parameters:
+      - $ref: '#/components/parameters/GroupId'
+    delete:
+      tags: [Groups]
+      operationId: leaveGroup
+      summary: Leave a Group
+      description: |
+        The sender leaves the Group, from `/group leave`. The sender becomes a Former Member: they keep their Book, and nothing recorded later touches it.
+
+        - Leaving doesn't rotate the Invite code.
+        - If the sender is the Group owner, the role passes to the remaining User Member who joined first.
+        - If the sender is the last User, the Group ends. Kitty deletes its Placeholder Members and their Books, cancels the Invite code and any Claim codes, and removes the chat link. Nobody can see or join the Group after that.
+
+        Writes `member_left`, or `chat_unlinked` with `reason: last_member_left` when the Group ends and has a chat.
+      parameters:
+        - $ref: '#/components/parameters/KittyActor'
+        - $ref: '#/components/parameters/KittyActorUsername'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '204': {$ref: '#/components/responses/NoContent'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/InvalidApiKey'}
+        '403': {$ref: '#/components/responses/ActorForbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409':
+          description: '`open_balances`, which carries the sender''s nonzero balance lines in this Group in `lines`, in the shape of `GET /v1/me/balances`. Or `personal_group_restricted`, or `request_in_progress`.'
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Problem'
+                  - properties: {code: {enum: [request_in_progress, open_balances, personal_group_restricted]}}
+        '422': {$ref: '#/components/responses/IdempotencyKeyReused'}
+
+  /v1/groups/{group_id}/members:
+    parameters:
+      - $ref: '#/components/parameters/GroupId'
+    post:
+      tags: [Groups]
+      operationId: addPlaceholderMember
+      summary: Add a Placeholder Member
+      description: |
+        Adds a Placeholder Member. Any current Member.
+      parameters:
+        - $ref: '#/components/parameters/KittyActor'
+        - $ref: '#/components/parameters/KittyActorUsername'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/NameRequest'}
+      responses:
+        '201':
+          description: The new Placeholder Member.
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/GroupMember'
+                  - properties: {is_placeholder: {const: true}}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/InvalidApiKey'}
+        '403': {$ref: '#/components/responses/ActorForbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409':
+          description: '`name_taken`, `personal_group_restricted`, `limit_reached` (`group_members`), or `request_in_progress`.'
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Problem'
+                  - properties: {code: {enum: [request_in_progress, name_taken, personal_group_restricted, limit_reached]}}
+        '422':
+          description: '`validation_failed` with `name_reserved` (`me` or a name starting with `@`) or `name_invalid`. Or `idempotency_key_reused`.'
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Problem'
+                  - properties:
+                      code: {enum: [idempotency_key_reused, validation_failed]}
+                      errors: {items: {properties: {code: {enum: [name_reserved, name_invalid]}}}}
+
+  /v1/groups/{group_id}/members/{member_id}:
+    parameters:
+      - $ref: '#/components/parameters/GroupId'
+      - $ref: '#/components/parameters/MemberId'
+    patch:
+      tags: [Groups]
+      operationId: renameMember
+      summary: Rename a Member
+      description: |
+        A User renames only their own Member. Any current Member renames a Placeholder Member.
+      parameters:
+        - $ref: '#/components/parameters/KittyActor'
+        - $ref: '#/components/parameters/KittyActorUsername'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/NameRequest'}
+      responses:
+        '200':
+          description: The Member.
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/GroupMember'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/InvalidApiKey'}
+        '403': {$ref: '#/components/responses/ActorForbiddenOrNotPermitted'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409':
+          description: '`name_taken`, or `request_in_progress`.'
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Problem'
+                  - properties: {code: {enum: [request_in_progress, name_taken]}}
+        '422':
+          description: '`validation_failed` with `name_reserved` or `name_invalid`. Or `idempotency_key_reused`.'
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Problem'
+                  - properties:
+                      code: {enum: [idempotency_key_reused, validation_failed]}
+                      errors: {items: {properties: {code: {enum: [name_reserved, name_invalid]}}}}
+    delete:
+      tags: [Groups]
+      operationId: removeMember
+      summary: Remove a Member
+      description: |
+        Two cases:
+
+        - **A Placeholder Member**: any current Member, while it has no Postings. Response `204`. Cancels any open Claim code for it.
+        - **A User Member**: the Group owner only. Their place in this Group goes to a new Placeholder Member with the same name. All their Postings in this Group move to its Book, and their payments move to its Untracked money. It works whatever the balances are, and it rotates the Invite code. Response `200`.
+
+        Writes `member_removed` for a User Member.
+      parameters:
+        - $ref: '#/components/parameters/KittyActor'
+        - $ref: '#/components/parameters/KittyActorUsername'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: A User Member was removed. Their place went to this new Placeholder Member.
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RemovedMember'}
+        '204': {$ref: '#/components/responses/NoContent'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/InvalidApiKey'}
+        '403': {$ref: '#/components/responses/ActorForbiddenOrNotPermitted'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409':
+          description: '`member_has_postings` (a Placeholder Member only), `cannot_remove_self`, which points to leaving, or `request_in_progress`.'
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Problem'
+                  - properties: {code: {enum: [request_in_progress, member_has_postings, cannot_remove_self]}}
+        '422': {$ref: '#/components/responses/IdempotencyKeyReused'}
+
+  /v1/groups/{group_id}/members/{member_id}/claim-codes:
+    parameters:
+      - $ref: '#/components/parameters/GroupId'
+      - $ref: '#/components/parameters/MemberId'
+    post:
+      tags: [Groups]
+      operationId: createClaimCode
+      summary: Issue a Claim code for a Placeholder Member
+      description: |
+        Issues a single-use Invite code tied to a Placeholder Member. No request body. Any current Member. The bot always sends it to the sender's private chat.
+
+        The code stops working after 7 days. A newer Claim code for the same Placeholder Member cancels the older one, and removing or claiming the Placeholder Member cancels any open code.
+      parameters:
+        - $ref: '#/components/parameters/KittyActor'
+        - $ref: '#/components/parameters/KittyActorUsername'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '201':
+          description: The Claim code.
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ExpiringCode'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/InvalidApiKey'}
+        '403': {$ref: '#/components/responses/ActorForbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409':
+          description: '`not_a_placeholder`, or `request_in_progress`.'
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Problem'
+                  - properties: {code: {enum: [request_in_progress, not_a_placeholder]}}
+        '422': {$ref: '#/components/responses/IdempotencyKeyReused'}
+
+  /v1/groups/{group_id}/categories:
+    parameters:
+      - $ref: '#/components/parameters/GroupId'
+    get:
+      tags: [Categories]
+      operationId: listCategories
+      summary: List a Group's Categories
+      parameters:
+        - $ref: '#/components/parameters/KittyActor'
+        - $ref: '#/components/parameters/KittyActorUsername'
+      responses:
+        '200':
+          description: The Categories, in the Group's order.
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 50
+                items: {$ref: '#/components/schemas/Category'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/InvalidApiKey'}
+        '403': {$ref: '#/components/responses/ActorForbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+    post:
+      tags: [Categories]
+      operationId: createCategory
+      summary: Add a Category
+      parameters:
+        - $ref: '#/components/parameters/KittyActor'
+        - $ref: '#/components/parameters/KittyActorUsername'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/NameRequest'}
+      responses:
+        '201':
+          description: The new Category.
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Category'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/InvalidApiKey'}
+        '403': {$ref: '#/components/responses/ActorForbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409':
+          description: '`name_taken`, `limit_reached` (`group_categories`), or `request_in_progress`.'
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Problem'
+                  - properties: {code: {enum: [request_in_progress, name_taken, limit_reached]}}
+        '422':
+          description: '`validation_failed` with `name_invalid`. Or `idempotency_key_reused`.'
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Problem'
+                  - properties:
+                      code: {enum: [idempotency_key_reused, validation_failed]}
+                      errors: {items: {properties: {code: {enum: [name_invalid]}}}}
+
+  /v1/groups/{group_id}/categories/{category_id}:
+    parameters:
+      - $ref: '#/components/parameters/GroupId'
+      - $ref: '#/components/parameters/CategoryId'
+    patch:
+      tags: [Categories]
+      operationId: renameCategory
+      summary: Rename a Category
+      description: |
+        Every Expense in it shows the new name. A rename is not a revision, so the Transaction history doesn't show it. A new name that matches only this Category's own name, such as `groceries` for "Groceries", is not `name_taken`.
+
+        Writes `category_renamed`.
+      parameters:
+        - $ref: '#/components/parameters/KittyActor'
+        - $ref: '#/components/parameters/KittyActorUsername'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/NameRequest'}
+      responses:
+        '200':
+          description: The Category.
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Category'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/InvalidApiKey'}
+        '403': {$ref: '#/components/responses/ActorForbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409':
+          description: '`name_taken`, or `request_in_progress`.'
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Problem'
+                  - properties: {code: {enum: [request_in_progress, name_taken]}}
+        '422':
+          description: '`validation_failed` with `name_invalid`. Or `idempotency_key_reused`.'
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Problem'
+                  - properties:
+                      code: {enum: [idempotency_key_reused, validation_failed]}
+                      errors: {items: {properties: {code: {enum: [name_invalid]}}}}
+    delete:
+      tags: [Categories]
+      operationId: deleteCategory
+      summary: Delete a Category
+      parameters:
+        - $ref: '#/components/parameters/KittyActor'
+        - $ref: '#/components/parameters/KittyActorUsername'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '204': {$ref: '#/components/responses/NoContent'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/InvalidApiKey'}
+        '403': {$ref: '#/components/responses/ActorForbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409':
+          description: '`category_in_use` when a Posting in any revision uses the Category, so a deleted Expense or an old revision counts too. `last_category`. Or `request_in_progress`.'
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Problem'
+                  - properties: {code: {enum: [request_in_progress, category_in_use, last_category]}}
+        '422': {$ref: '#/components/responses/IdempotencyKeyReused'}
+
+  /v1/me/accounts:
+    get:
+      tags: [Accounts, Statistics]
+      operationId: listAccounts
+      summary: List the sender's Accounts with their balances
+      description: |
+        Untracked money is in the list with its balance. Without parameters, it returns open Accounts only.
+
+        For `/account` and Account balances, the bot asks with `include_closed=true`. It shows a Closed Account whose balance is not zero, marked closed, and names the Closed Accounts at zero on one "Closed:" line in `/account`.
+      parameters:
+        - $ref: '#/components/parameters/KittyActor'
+        - $ref: '#/components/parameters/KittyActorUsername'
+        - name: include_closed
+          in: query
+          required: false
+          description: '`true` returns Closed Accounts too.'
+          schema: {type: boolean, default: false}
+      responses:
+        '200':
+          description: The Accounts.
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Account'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/InvalidApiKey'}
+        '403': {$ref: '#/components/responses/ActorForbidden'}
+    post:
+      tags: [Accounts]
+      operationId: createAccount
+      summary: Add an Account
+      description: |
+        The User's first Account becomes their Default Account, so `is_default` is `true`.
+      parameters:
+        - $ref: '#/components/parameters/KittyActor'
+        - $ref: '#/components/parameters/KittyActorUsername'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CreateAccountRequest'}
+      responses:
+        '201':
+          description: The new Account.
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Account'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/InvalidApiKey'}
+        '403': {$ref: '#/components/responses/ActorForbidden'}
+        '409':
+          description: '`name_taken`, also when a Closed Account has the name. `limit_reached` (`user_accounts`). Or `request_in_progress`.'
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Problem'
+                  - properties: {code: {enum: [request_in_progress, name_taken, limit_reached]}}
+        '422':
+          description: '`validation_failed` with `name_reserved` ("untracked") or `name_invalid`. Or `idempotency_key_reused`.'
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Problem'
+                  - properties:
+                      code: {enum: [idempotency_key_reused, validation_failed]}
+                      errors: {items: {properties: {code: {enum: [name_reserved, name_invalid]}}}}
+
+  /v1/me/accounts/{account_id}:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+    patch:
+      tags: [Accounts]
+      operationId: updateAccount
+      summary: Rename an Account or change its opening balance
+      description: |
+        Changing the opening balance changes its amount only, never its timestamp.
+      parameters:
+        - $ref: '#/components/parameters/KittyActor'
+        - $ref: '#/components/parameters/KittyActorUsername'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/UpdateAccountRequest'}
+      responses:
+        '200':
+          description: The Account.
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Account'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/InvalidApiKey'}
+        '403': {$ref: '#/components/responses/ActorForbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409':
+          description: '`name_taken`, `untracked_money_restricted`, or `request_in_progress`.'
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Problem'
+                  - properties: {code: {enum: [request_in_progress, name_taken, untracked_money_restricted]}}
+        '422':
+          description: '`validation_failed` with `name_reserved` or `name_invalid`. Or `idempotency_key_reused`.'
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Problem'
+                  - properties:
+                      code: {enum: [idempotency_key_reused, validation_failed]}
+                      errors: {items: {properties: {code: {enum: [name_reserved, name_invalid]}}}}
+    delete:
+      tags: [Accounts]
+      operationId: deleteAccount
+      summary: Delete an Account
+      description: |
+        Allowed only while the only Postings are the opening balance. A deleted Account is hidden for good, and its name is free. An Account with Transactions is closed instead.
+      parameters:
+        - $ref: '#/components/parameters/KittyActor'
+        - $ref: '#/components/parameters/KittyActorUsername'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '204': {$ref: '#/components/responses/NoContent'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/InvalidApiKey'}
+        '403': {$ref: '#/components/responses/ActorForbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409':
+          description: '`account_has_postings`, `default_account`, `untracked_money_restricted`, or `request_in_progress`.'
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Problem'
+                  - properties: {code: {enum: [request_in_progress, account_has_postings, default_account, untracked_money_restricted]}}
+        '422': {$ref: '#/components/responses/IdempotencyKeyReused'}
+
+  /v1/me/accounts/{account_id}/close:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+    post:
+      tags: [Accounts]
+      operationId: closeAccount
+      summary: Close an Account
+      description: |
+        Closes an Account, from `/account close`. No request body. Closing records no Transaction. If the Account is already closed, the call changes nothing and still returns `200`.
+      parameters:
+        - $ref: '#/components/parameters/KittyActor'
+        - $ref: '#/components/parameters/KittyActorUsername'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: The Account.
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Account'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/InvalidApiKey'}
+        '403': {$ref: '#/components/responses/ActorForbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409':
+          description: '`account_not_empty` when the Account balance is not zero, `default_account`, `untracked_money_restricted`, or `request_in_progress`.'
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Problem'
+                  - properties: {code: {enum: [request_in_progress, account_not_empty, default_account, untracked_money_restricted]}}
+        '422': {$ref: '#/components/responses/IdempotencyKeyReused'}
+
+  /v1/me/accounts/{account_id}/reopen:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+    post:
+      tags: [Accounts]
+      operationId: reopenAccount
+      summary: Reopen a Closed Account
+      description: |
+        Reopens a Closed Account exactly as it was, from `/account reopen`. No request body. If the Account is already open, the call changes nothing and still returns `200`.
+      parameters:
+        - $ref: '#/components/parameters/KittyActor'
+        - $ref: '#/components/parameters/KittyActorUsername'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: The Account.
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Account'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/InvalidApiKey'}
+        '403': {$ref: '#/components/responses/ActorForbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/RequestInProgress'}
+        '422': {$ref: '#/components/responses/IdempotencyKeyReused'}
+
+  /v1/me/default-account:
+    put:
+      tags: [Accounts]
+      operationId: setDefaultAccount
+      summary: Choose the Default Account
+      parameters:
+        - $ref: '#/components/parameters/KittyActor'
+        - $ref: '#/components/parameters/KittyActorUsername'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SetDefaultAccountRequest'}
+      responses:
+        '200':
+          description: The new Default Account.
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Account'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/InvalidApiKey'}
+        '403': {$ref: '#/components/responses/ActorForbidden'}
+        '404':
+          description: '`not_found` when `account_id` is not one of the sender''s Accounts.'
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Problem'
+                  - properties: {code: {const: not_found}}
+        '409':
+          description: '`untracked_money_restricted`, or `request_in_progress`.'
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Problem'
+                  - properties: {code: {enum: [request_in_progress, untracked_money_restricted]}}
+        '422': {$ref: '#/components/responses/IdempotencyKeyReused'}
+
+  /v1/transactions:
+    post:
+      tags: [Transactions]
+      operationId: createTransaction
+      summary: Record a Transaction
+      description: |
+        Records a Transaction of any kind.
+
+        The bot always sends `happened_at`: the Telegram message's send time, or the time from `on:`. "Defaults to now" is only a fallback for other Channels. The backend stores `happened_on` from the sender's time zone (ADR 0014).
+
+        `account_id` is always the sender's own side. When it is missing, the sender's side uses their Default Account, or Untracked money if they have none. Income with no Account is an error. Another Member's side always goes to that Member's Untracked money.
+
+        Writes `transaction_recorded` and `untracked_money_added` as the Notification rules say. `transaction_recorded` is written only when `origin_chat_id` is missing or is not the Group's linked chat.
+      parameters:
+        - $ref: '#/components/parameters/KittyActor'
+        - $ref: '#/components/parameters/KittyActorUsername'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/TransactionRequest'}
+      responses:
+        '201':
+          description: The Transaction at revision 1.
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+            ETag: {$ref: '#/components/headers/ETag'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Transaction'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/InvalidApiKey'}
+        '403':
+          description: '`actor_not_registered` or `notice_not_accepted`. `not_permitted`: a Loan or Settlement where the sender is neither Member.'
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Problem'
+                  - properties: {code: {enum: [actor_not_registered, notice_not_accepted, not_permitted]}}
+        '404':
+          description: '`not_found`: a `group_id`, `category_id`, or `account_id` the sender can''t see, such as a Group they are not a current Member of, or another User''s Account.'
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Problem'
+                  - properties: {code: {const: not_found}}
+        '409':
+          description: '`account_closed` when `account_id`, `from_account_id`, or `to_account_id` names a Closed Account. Or `request_in_progress`.'
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Problem'
+                  - properties: {code: {enum: [request_in_progress, account_closed]}}
+        '422':
+          description: |
+            `idempotency_key_reused`, or `validation_failed` with these field codes:
+
+            | Field code | When |
+            |---|---|
+            | `amount_not_positive` | The amount is zero or below. |
+            | `member_not_in_group` | A named Member is not a current Member of the Group. |
+            | `member_listed_twice` | A Split names a Member twice. |
+            | `split_does_not_add_up` | Exact Shares don't sum to the amount, or percentages don't sum to 100. |
+            | `category_not_in_group` | The Category belongs to another Group the sender is in. |
+            | `percent_invalid` | A percentage is zero or below, or has more than two decimal places. |
+            | `account_is_untracked` | `account_id` is Untracked money. |
+            | `same_account` | A Transfer's two Accounts are the same. |
+            | `same_member` | A Loan or Settlement names one Member on both sides. |
+            | `no_account` | Income, and the sender has no Account yet. |
+            | `note_too_long` | The Note is over 200 characters. |
+            | `happened_at_in_future` | `happened_at` is more than 5 minutes after now. |
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Problem'
+                  - properties:
+                      code: {enum: [idempotency_key_reused, validation_failed]}
+                      errors:
+                        items:
+                          properties:
+                            code:
+                              enum:
+                                - amount_not_positive
+                                - member_not_in_group
+                                - member_listed_twice
+                                - split_does_not_add_up
+                                - category_not_in_group
+                                - percent_invalid
+                                - account_is_untracked
+                                - same_account
+                                - same_member
+                                - no_account
+                                - note_too_long
+                                - happened_at_in_future
+
+  /v1/transactions/{transaction_id}:
+    parameters:
+      - $ref: '#/components/parameters/TransactionId'
+    get:
+      tags: [Transactions]
+      operationId: getTransaction
+      summary: Read a Transaction
+      description: |
+        Returns the current revision, including one that was deleted, with `deleted_at` set.
+
+        Who may read it:
+
+        - A Loan, Expense, or Settlement: every current Member of its Group, Parties or not.
+        - A Transfer or an Income: only its owner.
+
+        Anyone else gets `404 not_found`, and a Former Member too. The same rule decides who may see it in `PUT` and `DELETE`: a User who may not read it gets `404`, and a User who may read it but not change it gets `403 not_permitted`.
+
+        There is no list of Transactions in the MVP. The export holds all of them.
+      parameters:
+        - $ref: '#/components/parameters/KittyActor'
+        - $ref: '#/components/parameters/KittyActorUsername'
+      responses:
+        '200':
+          description: The current revision.
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+            ETag: {$ref: '#/components/headers/ETag'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Transaction'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/InvalidApiKey'}
+        '403': {$ref: '#/components/responses/ActorForbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+    put:
+      tags: [Transactions]
+      operationId: replaceTransaction
+      summary: Edit a Transaction
+      description: |
+        Replaces the whole Transaction as a new revision. Needs `If-Match`. The body is the same as for `POST /v1/transactions` and must keep the same `kind`.
+
+        - A `PUT` without `happened_at` keeps both `happened_at` and `happened_on`. A `PUT` with it computes `happened_on` again, in the zone of the User who sends the edit.
+        - When `account_id` is missing and the person on that side is unchanged, their Account stays, even if it is now a Closed Account. When the person changed, the new side follows the rule for recording.
+        - If the `amount` and the `split` are the same as in the previous revision, every Share stays as it was. The leftover cent does not move. The backend picks a new random Member only when the amount or the Split changes.
+        - An edit may change the Category, Merchant, Note, date, and Shares between current Members, as long as every Former Member's Postings stay exactly the same. Otherwise it gets `former_member_affected`.
+
+        Writes `transaction_edited`, and `untracked_money_added` for a new person whose side went to Untracked money.
+      parameters:
+        - $ref: '#/components/parameters/KittyActor'
+        - $ref: '#/components/parameters/KittyActorUsername'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/TransactionRequest'}
+      responses:
+        '200':
+          description: The new revision.
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+            ETag: {$ref: '#/components/headers/ETag'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Transaction'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/InvalidApiKey'}
+        '403': {$ref: '#/components/responses/ActorForbiddenOrNotPermitted'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409':
+          description: '`transaction_deleted`, `account_closed`, `former_member_affected`, or `request_in_progress`.'
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Problem'
+                  - properties: {code: {enum: [request_in_progress, transaction_deleted, account_closed, former_member_affected]}}
+        '412': {$ref: '#/components/responses/RevisionConflict'}
+        '422':
+          description: '`idempotency_key_reused`, or `validation_failed` with the field codes of `POST /v1/transactions`, plus `kind_changed`.'
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Problem'
+                  - properties:
+                      code: {enum: [idempotency_key_reused, validation_failed]}
+                      errors:
+                        items:
+                          properties:
+                            code:
+                              enum:
+                                - amount_not_positive
+                                - member_not_in_group
+                                - member_listed_twice
+                                - split_does_not_add_up
+                                - category_not_in_group
+                                - percent_invalid
+                                - account_is_untracked
+                                - same_account
+                                - same_member
+                                - no_account
+                                - note_too_long
+                                - happened_at_in_future
+                                - kind_changed
+        '428': {$ref: '#/components/responses/IfMatchRequired'}
+    delete:
+      tags: [Transactions]
+      operationId: deleteTransaction
+      summary: Delete a Transaction
+      description: |
+        Deletes it. Needs `If-Match`.
+
+        Writes `transaction_deleted`.
+      parameters:
+        - $ref: '#/components/parameters/KittyActor'
+        - $ref: '#/components/parameters/KittyActorUsername'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/IfMatch'
+      responses:
+        '204': {$ref: '#/components/responses/NoContent'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/InvalidApiKey'}
+        '403': {$ref: '#/components/responses/ActorForbiddenOrNotPermitted'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409':
+          description: '`transaction_deleted`, `former_member_affected`, or `request_in_progress`.'
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Problem'
+                  - properties: {code: {enum: [request_in_progress, transaction_deleted, former_member_affected]}}
+        '412': {$ref: '#/components/responses/RevisionConflict'}
+        '422': {$ref: '#/components/responses/IdempotencyKeyReused'}
+        '428': {$ref: '#/components/responses/IfMatchRequired'}
+
+  /v1/groups/{group_id}/balances:
+    parameters:
+      - $ref: '#/components/parameters/GroupId'
+    get:
+      tags: [Statistics]
+      operationId: getGroupBalances
+      summary: Read the balances between every pair in a Group
+      parameters:
+        - $ref: '#/components/parameters/KittyActor'
+        - $ref: '#/components/parameters/KittyActorUsername'
+      responses:
+        '200':
+          description: One line for every pair in the Group that doesn't net to zero.
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/GroupBalances'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/InvalidApiKey'}
+        '403': {$ref: '#/components/responses/ActorForbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+
+  /v1/me/balances:
+    get:
+      tags: [Statistics]
+      operationId: getMyBalances
+      summary: Read the sender's balances with each Member
+      parameters:
+        - $ref: '#/components/parameters/KittyActor'
+        - $ref: '#/components/parameters/KittyActorUsername'
+      responses:
+        '200':
+          description: The sender's lines with each Member, in every Group.
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MyBalances'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/InvalidApiKey'}
+        '403': {$ref: '#/components/responses/ActorForbidden'}
+
+  /v1/groups/{group_id}/category-totals:
+    parameters:
+      - $ref: '#/components/parameters/GroupId'
+    get:
+      tags: [Statistics]
+      operationId: getGroupCategoryTotals
+      summary: Read a Group's spending by Category
+      parameters:
+        - $ref: '#/components/parameters/KittyActor'
+        - $ref: '#/components/parameters/KittyActorUsername'
+        - $ref: '#/components/parameters/From'
+        - $ref: '#/components/parameters/To'
+      responses:
+        '200':
+          description: The totals for the period.
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/GroupCategoryTotals'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/InvalidApiKey'}
+        '403': {$ref: '#/components/responses/ActorForbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/PeriodInvalid'}
+
+  /v1/me/category-totals:
+    get:
+      tags: [Statistics]
+      operationId: getMyCategoryTotals
+      summary: Read the sender's spending by Category
+      description: |
+        Categories whose names match are one row, named after the Category with the largest amount. If two have the same amount, the row is named after the Category that was made first. With `group_id`, every row is one Category.
+      parameters:
+        - $ref: '#/components/parameters/KittyActor'
+        - $ref: '#/components/parameters/KittyActorUsername'
+        - $ref: '#/components/parameters/From'
+        - $ref: '#/components/parameters/To'
+        - name: group_id
+          in: query
+          required: false
+          description: Only this Group. The sender must be a current Member of it, or they get `404 not_found`.
+          schema: {$ref: '#/components/schemas/Id'}
+      responses:
+        '200':
+          description: The totals for the period.
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MyCategoryTotals'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/InvalidApiKey'}
+        '403': {$ref: '#/components/responses/ActorForbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/PeriodInvalid'}
+
+  /v1/groups/{group_id}/member-spending:
+    parameters:
+      - $ref: '#/components/parameters/GroupId'
+    get:
+      tags: [Statistics]
+      operationId: getGroupMemberSpending
+      summary: Read what each Member paid and their Shares
+      parameters:
+        - $ref: '#/components/parameters/KittyActor'
+        - $ref: '#/components/parameters/KittyActorUsername'
+        - $ref: '#/components/parameters/From'
+        - $ref: '#/components/parameters/To'
+      responses:
+        '200':
+          description: One row per Member for the period.
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MemberSpending'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/InvalidApiKey'}
+        '403': {$ref: '#/components/responses/ActorForbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/PeriodInvalid'}
+
+  /v1/notifications:
+    get:
+      tags: [Notifications]
+      operationId: leaseNotifications
+      summary: Lease Notifications to deliver
+      description: |
+        A Channel call. Leases up to `limit` Notifications for 5 minutes and returns them. A Notification whose lease runs out comes back in a later pull.
+
+        Telegram lets a bot send about 20 messages each minute to one group chat, so 50 Notifications to one chat take about 2.5 minutes. When Telegram slows the bot down more, the bot renews the lease before it runs out.
+
+        Who gets them:
+
+        - A Placeholder Member or a Former Member never gets a Notification. The one exception is `member_removed`, which also goes to the removed User at the moment of removal.
+        - The actor never gets a Notification about their own action.
+        - **Group** means: one Notification to the Group's linked chat. If the Group has no chat, one Notification to each User Member in their private chat instead.
+        - On one Transaction change, a User gets at most one Notification. `untracked_money_added` replaces `transaction_recorded` or `transaction_edited` for that User.
+        - `transaction_recorded` is written only when `origin_chat_id` is missing or is not the Group's linked chat. People in the linked chat already see the receipt there.
+
+        Adding or deleting a Category, Account changes (closing and reopening too), and Placeholder Member changes write no Notification. Neither does rotating the Invite code or a Claim code expiring. When the Group owner leaves or is erased, the new Group owner rides inside `member_left` or `member_erased`, so each change still writes one Notification.
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          description: The most Notifications to lease.
+          schema: {type: integer, minimum: 1, maximum: 50, default: 50}
+      responses:
+        '200':
+          description: The leased Notifications. An empty list means there are none.
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 50
+                items: {$ref: '#/components/schemas/Notification'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/InvalidApiKey'}
+
+  /v1/notifications/lease-renewals:
+    post:
+      tags: [Notifications]
+      operationId: renewNotificationLeases
+      summary: Renew the leases of Notifications still being delivered
+      description: |
+        A Channel call. Gives each Notification a new 5-minute lease from now. An id is in `lost` when its lease already ran out or it is acked, so the bot must not send it.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/LeaseRenewalRequest'}
+      responses:
+        '200':
+          description: Which leases were renewed and which were lost.
+          headers:
+            Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/LeaseRenewal'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/InvalidApiKey'}
+        '409': {$ref: '#/components/responses/RequestInProgress'}
+        '422': {$ref: '#/components/responses/IdempotencyKeyReused'}
+
+  /v1/notifications/acks:
+    post:
+      tags: [Notifications]
+      operationId: ackNotifications
+      summary: Ack delivered and unreachable Notifications
+      description: |
+        A Channel call, with no `Idempotency-Key`, because a second ack changes nothing. The backend ignores an id that is already acked. An unreachable User gets no fallback.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AckRequest'}
+      responses:
+        '204': {$ref: '#/components/responses/NoContent'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/InvalidApiKey'}
+
+components:
+  securitySchemes:
+    ChannelApiKey:
+      type: http
+      scheme: bearer
+      description: The Channel API key. The key tells the backend which Channel calls.
+
+  headers:
+    KittyApiVersion:
+      description: The `info.version` of the backend's copy of this file. On every response.
+      required: true
+      schema:
+        type: string
+        pattern: '^\d+\.\d+\.\d+$'
+        examples: [1.0.0]
+    ETag:
+      description: The revision number as a strong entity tag, with quotes, such as `"1"`.
+      required: true
+      schema:
+        type: string
+        pattern: '^"[1-9]\d*"$'
+        examples: ['"1"']
+
+  parameters:
+    KittyActor:
+      name: Kitty-Actor
+      in: header
+      required: true
+      description: The acting Channel identity, such as the Telegram user id.
+      schema: {type: string, minLength: 1}
+    KittyActorOptional:
+      name: Kitty-Actor
+      in: header
+      required: false
+      description: The acting Channel identity, such as the Telegram user id. Left out in the Channel call form.
+      schema: {type: string, minLength: 1}
+    KittyActorUsername:
+      name: Kitty-Actor-Username
+      in: header
+      required: false
+      description: |
+        The actor's Telegram @username without the `@`. Left out if they have none. The backend stores the latest one on the Channel identity, and removes the same username from every other Channel identity in that Channel.
+      schema: {type: string, minLength: 1}
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: |
+        Made from the Telegram update, so a retry of the same update sends the same key: `tg:<chat_id>:<message_id>` for a command, `tg:cb:<callback_query_id>` for a button press, and `tg:upd:<update_id>` for a chat event. A draft gets a UUID when the bot creates it, and the bot stores the UUID with the draft.
+      schema: {type: string, minLength: 1}
+    IfMatch:
+      name: If-Match
+      in: header
+      required: false
+      description: |
+        The `ETag` value, with its quotes, such as `"1"`. Required by the backend: a request without it gets `428 if_match_required`, not `400 invalid_request`.
+      schema:
+        type: string
+        pattern: '^"[1-9]\d*"$'
+    GroupId:
+      name: group_id
+      in: path
+      required: true
+      schema: {$ref: '#/components/schemas/Id'}
+    MemberId:
+      name: member_id
+      in: path
+      required: true
+      schema: {$ref: '#/components/schemas/Id'}
+    CategoryId:
+      name: category_id
+      in: path
+      required: true
+      schema: {$ref: '#/components/schemas/Id'}
+    AccountId:
+      name: account_id
+      in: path
+      required: true
+      schema: {$ref: '#/components/schemas/Id'}
+    TransactionId:
+      name: transaction_id
+      in: path
+      required: true
+      schema: {$ref: '#/components/schemas/Id'}
+    ChatId:
+      name: chat_id
+      in: path
+      required: true
+      description: The Channel's own chat id.
+      schema: {$ref: '#/components/schemas/ChannelId'}
+    From:
+      name: from
+      in: query
+      required: true
+      description: |
+        The first day of the period, inclusive, compared against each Transaction's `happened_on` (ADR 0014). A month is `from` = the 1st and `to` = the 1st of the next month. The bot's current month is today's month in the time zone of whoever sent `/stats`.
+      schema: {$ref: '#/components/schemas/Date'}
+    To:
+      name: to
+      in: query
+      required: true
+      description: The day after the period, exclusive. `to` before or equal to `from` gets `422 validation_failed` with `period_invalid`.
+      schema: {$ref: '#/components/schemas/Date'}
+
+  responses:
+    NoContent:
+      description: Done. No body.
+      headers:
+        Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+    InvalidRequest:
+      description: '`invalid_request`: the body, parameters, or headers don''t match this file. A bug in the Channel.'
+      headers:
+        Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Problem'
+              - properties: {code: {const: invalid_request}}
+    InvalidApiKey:
+      description: '`invalid_api_key`: the API key is missing or wrong.'
+      headers:
+        Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Problem'
+              - properties: {code: {const: invalid_api_key}}
+    ActorNotRegistered:
+      description: '`actor_not_registered`: no User has this Channel identity. The bot shows the privacy notice.'
+      headers:
+        Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Problem'
+              - properties: {code: {const: actor_not_registered}}
+    ActorForbidden:
+      description: '`actor_not_registered`, or `notice_not_accepted`, which carries `current_version`. The bot shows the privacy notice in both cases.'
+      headers:
+        Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Problem'
+              - properties: {code: {enum: [actor_not_registered, notice_not_accepted]}}
+    ActorForbiddenOrNotPermitted:
+      description: '`actor_not_registered`, `notice_not_accepted`, or `not_permitted`: the User can see it but may not do this.'
+      headers:
+        Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Problem'
+              - properties: {code: {enum: [actor_not_registered, notice_not_accepted, not_permitted]}}
+    NotFound:
+      description: '`not_found`: it doesn''t exist, or the User can''t see it. This applies everywhere a request names it: in the path or in the body.'
+      headers:
+        Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Problem'
+              - properties: {code: {const: not_found}}
+    ChatNotLinked:
+      description: '`chat_not_linked`: no Group is linked to this chat.'
+      headers:
+        Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Problem'
+              - properties: {code: {const: chat_not_linked}}
+    RequestInProgress:
+      description: '`request_in_progress`: a request with this `Idempotency-Key` is still running.'
+      headers:
+        Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Problem'
+              - properties: {code: {const: request_in_progress}}
+    IdempotencyKeyReused:
+      description: '`idempotency_key_reused`: the same `Idempotency-Key` came with a different body.'
+      headers:
+        Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Problem'
+              - properties: {code: {const: idempotency_key_reused}}
+    RevisionConflict:
+      description: '`revision_conflict`: the `If-Match` revision is not the current one. Carries `current_revision`.'
+      headers:
+        Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Problem'
+              - properties: {code: {const: revision_conflict}}
+    IfMatchRequired:
+      description: '`if_match_required`: the request has no `If-Match`.'
+      headers:
+        Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Problem'
+              - properties: {code: {const: if_match_required}}
+    PeriodInvalid:
+      description: '`validation_failed` with `period_invalid` when `to` is before or equal to `from`.'
+      headers:
+        Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Problem'
+              - properties:
+                  code: {const: validation_failed}
+                  errors: {items: {properties: {code: {enum: [period_invalid]}}}}
+
+  schemas:
+    # --- Values -------------------------------------------------------------
+    Id:
+      description: A Kitty id, a UUIDv7.
+      type: string
+      format: uuid
+    ChannelId:
+      description: A Channel's own id for a chat or a person, such as a Telegram chat id. Always a string, and never a Kitty id.
+      type: string
+      minLength: 1
+      examples: ['-1001234567890']
+    Cents:
+      description: An amount in integer cents in EUR. €36.90 is `3690`.
+      type: integer
+    Date:
+      description: A date, `YYYY-MM-DD`.
+      type: string
+      format: date
+    DateTime:
+      description: An RFC 3339 timestamp in UTC.
+      type: string
+      format: date-time
+    NoticeVersion:
+      description: A privacy notice version.
+      type: integer
+      minimum: 1
+    BalanceKind:
+      description: Which balance. `shared` is the Shared balance and `loan` is the Loan balance.
+      type: string
+      enum: [shared, loan]
+    LimitName:
+      description: The name of a list limit. See Lists.
+      type: string
+      enum: [group_members, group_categories, user_accounts, user_groups]
+    Code:
+      description: A code Kitty issues. At most 32 characters from `A-Z a-z 0-9 _ -`, so it fits Telegram's start parameter.
+      type: string
+      pattern: '^[A-Za-z0-9_-]{1,32}$'
+
+    # --- Errors -------------------------------------------------------------
+    Problem:
+      description: |
+        RFC 9457 Problem Details with a stable `code`. Some codes carry an extra field: `notice_not_accepted` carries `current_version`, `revision_conflict` carries `current_revision`, `validation_failed` carries `errors`, `limit_reached` carries `limit`, and `open_balances` carries `lines`.
+      type: object
+      required: [status, code]
+      properties:
+        type:
+          type: string
+          format: uri-reference
+          default: about:blank
+        title: {type: string}
+        status: {type: integer}
+        detail: {type: string}
+        instance: {type: string, format: uri-reference}
+        code:
+          description: The stable error code. Each response lists the codes it can carry.
+          type: string
+        current_version:
+          description: With `notice_not_accepted`, the current privacy notice version.
+          $ref: '#/components/schemas/NoticeVersion'
+        current_revision:
+          description: With `revision_conflict`, the Transaction's current revision.
+          type: integer
+          minimum: 1
+        errors:
+          description: With `validation_failed`, one item for each field that failed.
+          type: array
+          minItems: 1
+          items: {$ref: '#/components/schemas/FieldError'}
+        limit:
+          description: With `limit_reached`, the limit the request would go over.
+          $ref: '#/components/schemas/LimitName'
+        lines:
+          description: With `open_balances`, the sender's nonzero balance lines in the Group.
+          type: array
+          items: {$ref: '#/components/schemas/MyBalanceLine'}
+      allOf:
+        - if: {properties: {code: {const: notice_not_accepted}}}
+          then: {required: [current_version]}
+        - if: {properties: {code: {const: revision_conflict}}}
+          then: {required: [current_revision]}
+        - if: {properties: {code: {const: validation_failed}}}
+          then: {required: [errors]}
+        - if: {properties: {code: {const: limit_reached}}}
+          then: {required: [limit]}
+        - if: {properties: {code: {const: open_balances}}}
+          then: {required: [lines]}
+    FieldError:
+      type: object
+      required: [field, code]
+      properties:
+        field:
+          description: The request field that failed, such as `amount` or `name`.
+          type: string
+        code:
+          description: The field code. Each response lists the codes it can carry.
+          type: string
+
+    # --- References ---------------------------------------------------------
+    GroupRef:
+      type: object
+      required: [id, name]
+      properties:
+        id: {$ref: '#/components/schemas/Id'}
+        name: {type: string}
+    MemberRef:
+      type: object
+      required: [id, name]
+      properties:
+        id: {$ref: '#/components/schemas/Id'}
+        name: {type: string}
+    Category:
+      type: object
+      required: [id, name]
+      properties:
+        id: {$ref: '#/components/schemas/Id'}
+        name: {type: string}
+
+    # --- Sign-up ------------------------------------------------------------
+    PrivacyNotice:
+      type: object
+      required: [version, markdown]
+      properties:
+        version: {$ref: '#/components/schemas/NoticeVersion'}
+        markdown:
+          description: The notice text in Markdown.
+          type: string
+    CreateUserRequest:
+      type: object
+      additionalProperties: false
+      required: [notice_version, first_name]
+      properties:
+        notice_version:
+          description: The notice version the person was shown and agreed to.
+          $ref: '#/components/schemas/NoticeVersion'
+        first_name:
+          description: The sender's Telegram first name. The backend names their Member from it and doesn't keep it.
+          type: string
+    CreatedUser:
+      type: object
+      required: [user_id, personal_group]
+      properties:
+        user_id: {$ref: '#/components/schemas/Id'}
+        personal_group: {$ref: '#/components/schemas/GroupRef'}
+    AcceptNoticeRequest:
+      type: object
+      additionalProperties: false
+      required: [version]
+      properties:
+        version: {$ref: '#/components/schemas/NoticeVersion'}
+
+    # --- Me -----------------------------------------------------------------
+    Directory:
+      type: object
+      required: [user_id, time_zone, groups, accounts]
+      properties:
+        user_id: {$ref: '#/components/schemas/Id'}
+        time_zone:
+          description: The sender's IANA time zone. The bot uses it to turn `on:` into `happened_at` (ADR 0014).
+          type: string
+          examples: [Europe/Berlin]
+        groups:
+          type: array
+          maxItems: 50
+          items: {$ref: '#/components/schemas/DirectoryGroup'}
+        accounts:
+          description: No balances. Balances come from `GET /v1/me/accounts`.
+          type: array
+          items: {$ref: '#/components/schemas/DirectoryAccount'}
+    DirectoryGroup:
+      type: object
+      required: [id, name, is_personal, has_chat, members, categories]
+      properties:
+        id: {$ref: '#/components/schemas/Id'}
+        name: {type: string}
+        is_personal: {type: boolean}
+        has_chat: {type: boolean}
+        members:
+          description: Current Members only. Former Members can't be named.
+          type: array
+          maxItems: 50
+          items: {$ref: '#/components/schemas/DirectoryMember'}
+        categories:
+          type: array
+          maxItems: 50
+          items: {$ref: '#/components/schemas/Category'}
+    DirectoryMember:
+      type: object
+      required: [id, name, username, is_me, is_placeholder]
+      properties:
+        id: {$ref: '#/components/schemas/Id'}
+        name: {type: string}
+        username:
+          description: Set only for a User Member who has one, without the `@`.
+          type: [string, 'null']
+        is_me: {type: boolean}
+        is_placeholder: {type: boolean}
+    DirectoryAccount:
+      type: object
+      required: [id, name, is_default, is_untracked, is_closed]
+      properties:
+        id: {$ref: '#/components/schemas/Id'}
+        name: {type: string}
+        is_default: {type: boolean}
+        is_untracked: {type: boolean}
+        is_closed:
+          description: Lets the resolver answer a Closed Account with a problem that suggests `/account reopen`.
+          type: boolean
+    SetTimeZoneRequest:
+      type: object
+      additionalProperties: false
+      required: [time_zone]
+      properties:
+        time_zone:
+          description: An IANA name, such as `Europe/Lisbon`.
+          type: string
+    Export:
+      description: |
+        The User's data as one JSON document. It holds `format_version`, the User with their time zone, their Channel identities with usernames, their Accounts with balances and `closed_at`, every Transaction they recorded or are a Party to with all revisions, their Group memberships with the other Members' names, their computed balances, and the accepted notice version. `format_version` names the layout of the rest.
+      type: object
+      required: [format_version]
+      properties:
+        format_version:
+          type: integer
+          minimum: 1
+    ErasureRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        keep_name:
+          description: Keep the User's Member name in their Groups instead of "Former member N".
+          type: boolean
+          default: false
+
+    # --- Chats --------------------------------------------------------------
+    ChatLink:
+      type: object
+      required: [chat_id, group]
+      properties:
+        chat_id: {$ref: '#/components/schemas/ChannelId'}
+        group: {$ref: '#/components/schemas/GroupRef'}
+    LinkChatRequest:
+      type: object
+      additionalProperties: false
+      required: [link_code, chat_id, title]
+      properties:
+        link_code:
+          description: The Link code from `/group link`.
+          type: string
+          minLength: 1
+        chat_id: {$ref: '#/components/schemas/ChannelId'}
+        title:
+          description: The chat's title.
+          type: string
+    MigrateChatRequest:
+      type: object
+      additionalProperties: false
+      required: [new_chat_id]
+      properties:
+        new_chat_id: {$ref: '#/components/schemas/ChannelId'}
+    ChatInfo:
+      type: object
+      required: [chat_id, title]
+      properties:
+        chat_id: {$ref: '#/components/schemas/ChannelId'}
+        title: {type: string}
+
+    # --- Groups -------------------------------------------------------------
+    NameRequest:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name: {type: string}
+    CreateGroupRequest:
+      oneOf:
+        - $ref: '#/components/schemas/CreateGroupByName'
+        - $ref: '#/components/schemas/CreateGroupForChat'
+    CreateGroupByName:
+      description: From `/group new`.
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name: {type: string}
+    CreateGroupForChat:
+      description: From `/start@kitty_bot` in a chat with no link. The backend names the Group after the title and links the chat.
+      type: object
+      additionalProperties: false
+      required: [chat]
+      properties:
+        chat:
+          type: object
+          additionalProperties: false
+          required: [chat_id, title]
+          properties:
+            chat_id: {$ref: '#/components/schemas/ChannelId'}
+            title: {type: string}
+    GroupMember:
+      type: object
+      required: [id, name, is_placeholder]
+      properties:
+        id: {$ref: '#/components/schemas/Id'}
+        name: {type: string}
+        is_placeholder: {type: boolean}
+    Group:
+      type: object
+      required: [id, name, is_personal, owner_member_id, members, chat]
+      properties:
+        id: {$ref: '#/components/schemas/Id'}
+        name: {type: string}
+        is_personal: {type: boolean}
+        owner_member_id:
+          description: The Group owner's Member. A Personal Group's owner is its User.
+          $ref: '#/components/schemas/Id'
+        members:
+          description: Current Members.
+          type: array
+          maxItems: 50
+          items: {$ref: '#/components/schemas/GroupMember'}
+        chat:
+          description: The linked chat, or `null` if there is none.
+          oneOf:
+            - $ref: '#/components/schemas/ChatInfo'
+            - type: 'null'
+    CreatedGroup:
+      allOf:
+        - $ref: '#/components/schemas/Group'
+        - type: object
+          required: [name_from_fallback]
+          properties:
+            name_from_fallback:
+              description: '`true` when the backend named the Group "Group chat" because the title was "Personal" or had no letter or digit. The bot then asks for a rename.'
+              type: boolean
+    InviteCode:
+      type: object
+      required: [code]
+      properties:
+        code: {$ref: '#/components/schemas/Code'}
+    ExpiringCode:
+      type: object
+      required: [code, expires_at]
+      properties:
+        code: {$ref: '#/components/schemas/Code'}
+        expires_at: {$ref: '#/components/schemas/DateTime'}
+    SetGroupOwnerRequest:
+      type: object
+      additionalProperties: false
+      required: [member_id]
+      properties:
+        member_id: {$ref: '#/components/schemas/Id'}
+    JoinGroupRequest:
+      type: object
+      additionalProperties: false
+      required: [invite_code, first_name, last_initial]
+      properties:
+        invite_code:
+          description: The Group's Invite code or a Claim code.
+          type: string
+          minLength: 1
+        first_name:
+          description: The sender's Telegram first name.
+          type: string
+        last_initial:
+          description: One letter, the first of the sender's last name, or `null`.
+          type: [string, 'null']
+          minLength: 1
+          maxLength: 1
+    Membership:
+      type: object
+      required: [group, member, claimed, warnings]
+      properties:
+        group: {$ref: '#/components/schemas/GroupRef'}
+        member: {$ref: '#/components/schemas/MemberRef'}
+        claimed:
+          description: '`true` when the sender took over a Placeholder Member with a Claim code.'
+          type: boolean
+        warnings:
+          description: '`same_group_name` when the sender now has two Groups whose names match.'
+          type: array
+          items:
+            type: string
+            enum: [same_group_name]
+    RemovedMember:
+      type: object
+      required: [placeholder]
+      properties:
+        placeholder:
+          description: The new Placeholder Member that took the removed User's place.
+          $ref: '#/components/schemas/MemberRef'
+
+    # --- Accounts -----------------------------------------------------------
+    Account:
+      type: object
+      required: [id, name, balance, opening_balance, is_default, is_untracked, closed_at]
+      properties:
+        id: {$ref: '#/components/schemas/Id'}
+        name: {type: string}
+        balance:
+          description: The Account balance, including the opening balance.
+          $ref: '#/components/schemas/Cents'
+        opening_balance:
+          description: May be below zero. `null` for Untracked money, the only Account with no opening balance.
+          type: [integer, 'null']
+        is_default: {type: boolean}
+        is_untracked: {type: boolean}
+        closed_at:
+          description: When the Account was closed, or `null` while it is open.
+          oneOf:
+            - $ref: '#/components/schemas/DateTime'
+            - type: 'null'
+    CreateAccountRequest:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name: {type: string}
+        opening_balance:
+          description: May be below zero.
+          type: integer
+          default: 0
+    UpdateAccountRequest:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name: {type: string}
+        opening_balance:
+          description: May be below zero. Changes the amount only, never its timestamp.
+          type: integer
+    SetDefaultAccountRequest:
+      type: object
+      additionalProperties: false
+      required: [account_id]
+      properties:
+        account_id: {$ref: '#/components/schemas/Id'}
+
+    # --- Transaction requests -----------------------------------------------
+    TransactionRequest:
+      description: |
+        A Transaction of one kind. `account_id`, `from_account_id`, and `to_account_id` can't name a Closed Account. `account_id` is always the sender's own side, and must be the sender's own Account and not Untracked money.
+      oneOf:
+        - $ref: '#/components/schemas/ExpenseRequest'
+        - $ref: '#/components/schemas/LoanRequest'
+        - $ref: '#/components/schemas/SettlementRequest'
+        - $ref: '#/components/schemas/TransferRequest'
+        - $ref: '#/components/schemas/IncomeRequest'
+      discriminator:
+        propertyName: kind
+        mapping:
+          expense: '#/components/schemas/ExpenseRequest'
+          loan: '#/components/schemas/LoanRequest'
+          settlement: '#/components/schemas/SettlementRequest'
+          transfer: '#/components/schemas/TransferRequest'
+          income: '#/components/schemas/IncomeRequest'
+    RequestAmount:
+      description: The amount in cents. Zero or below gets `amount_not_positive`.
+      type: integer
+    RequestNote:
+      description: Optional free text, up to 200 characters. A longer one gets `note_too_long`.
+      type: [string, 'null']
+    RequestHappenedAt:
+      description: When it happened, in UTC. Defaults to now. More than 5 minutes after the backend's clock gets `happened_at_in_future`.
+      $ref: '#/components/schemas/DateTime'
+    OriginChatId:
+      description: The chat the command came from. The backend uses it only to decide `transaction_recorded`.
+      $ref: '#/components/schemas/ChannelId'
+    ExpenseRequest:
+      type: object
+      additionalProperties: false
+      required: [kind, amount, group_id, category_id, payer_member_id, split]
+      properties:
+        kind: {type: string, const: expense}
+        amount: {$ref: '#/components/schemas/RequestAmount'}
+        note: {$ref: '#/components/schemas/RequestNote'}
+        happened_at: {$ref: '#/components/schemas/RequestHappenedAt'}
+        group_id: {$ref: '#/components/schemas/Id'}
+        category_id: {$ref: '#/components/schemas/Id'}
+        payer_member_id: {$ref: '#/components/schemas/Id'}
+        account_id:
+          description: The sender's own Account for their side.
+          $ref: '#/components/schemas/Id'
+        split: {$ref: '#/components/schemas/Split'}
+        merchant:
+          description: Optional free text, stored as typed.
+          type: [string, 'null']
+        origin_chat_id: {$ref: '#/components/schemas/OriginChatId'}
+    LoanRequest:
+      type: object
+      additionalProperties: false
+      required: [kind, amount, group_id, lender_member_id, borrower_member_id]
+      properties:
+        kind: {type: string, const: loan}
+        amount: {$ref: '#/components/schemas/RequestAmount'}
+        note: {$ref: '#/components/schemas/RequestNote'}
+        happened_at: {$ref: '#/components/schemas/RequestHappenedAt'}
+        group_id: {$ref: '#/components/schemas/Id'}
+        lender_member_id: {$ref: '#/components/schemas/Id'}
+        borrower_member_id: {$ref: '#/components/schemas/Id'}
+        account_id:
+          description: The sender's own Account for their side.
+          $ref: '#/components/schemas/Id'
+        origin_chat_id: {$ref: '#/components/schemas/OriginChatId'}
+    SettlementRequest:
+      type: object
+      additionalProperties: false
+      required: [kind, amount, group_id, payer_member_id, payee_member_id, balance]
+      properties:
+        kind: {type: string, const: settlement}
+        amount: {$ref: '#/components/schemas/RequestAmount'}
+        note: {$ref: '#/components/schemas/RequestNote'}
+        happened_at: {$ref: '#/components/schemas/RequestHappenedAt'}
+        group_id: {$ref: '#/components/schemas/Id'}
+        payer_member_id: {$ref: '#/components/schemas/Id'}
+        payee_member_id: {$ref: '#/components/schemas/Id'}
+        balance:
+          description: Which balance the Settlement reduces. The bot picks it from the balances.
+          $ref: '#/components/schemas/BalanceKind'
+        account_id:
+          description: The sender's own Account for their side.
+          $ref: '#/components/schemas/Id'
+        origin_chat_id: {$ref: '#/components/schemas/OriginChatId'}
+    TransferRequest:
+      type: object
+      additionalProperties: false
+      required: [kind, amount, from_account_id, to_account_id]
+      properties:
+        kind: {type: string, const: transfer}
+        amount: {$ref: '#/components/schemas/RequestAmount'}
+        note: {$ref: '#/components/schemas/RequestNote'}
+        happened_at: {$ref: '#/components/schemas/RequestHappenedAt'}
+        from_account_id: {$ref: '#/components/schemas/Id'}
+        to_account_id: {$ref: '#/components/schemas/Id'}
+    IncomeRequest:
+      type: object
+      additionalProperties: false
+      required: [kind, amount]
+      properties:
+        kind: {type: string, const: income}
+        amount: {$ref: '#/components/schemas/RequestAmount'}
+        note: {$ref: '#/components/schemas/RequestNote'}
+        happened_at: {$ref: '#/components/schemas/RequestHappenedAt'}
+        account_id:
+          description: The Account the money entered. Defaults to the Default Account. A sender with no Account gets `no_account`.
+          $ref: '#/components/schemas/Id'
+
+    # --- Splits -------------------------------------------------------------
+    Split:
+      description: |
+        How an Expense is split. The backend computes the Shares in cents and gives any leftover cent to a random Member.
+      oneOf:
+        - $ref: '#/components/schemas/EqualSplit'
+        - $ref: '#/components/schemas/ExactSplit'
+        - $ref: '#/components/schemas/PercentSplit'
+      discriminator:
+        propertyName: kind
+        mapping:
+          equal: '#/components/schemas/EqualSplit'
+          exact: '#/components/schemas/ExactSplit'
+          percent: '#/components/schemas/PercentSplit'
+    EqualSplit:
+      type: object
+      required: [kind, member_ids]
+      properties:
+        kind: {type: string, const: equal}
+        member_ids:
+          type: array
+          minItems: 1
+          items: {$ref: '#/components/schemas/Id'}
+    ExactSplit:
+      type: object
+      required: [kind, shares]
+      properties:
+        kind: {type: string, const: exact}
+        shares:
+          description: The amounts must sum to the Transaction amount.
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required: [member_id, amount]
+            properties:
+              member_id: {$ref: '#/components/schemas/Id'}
+              amount: {$ref: '#/components/schemas/Cents'}
+    PercentSplit:
+      type: object
+      required: [kind, shares]
+      properties:
+        kind: {type: string, const: percent}
+        shares:
+          description: |
+            The percentages must add up to exactly 100, so a three-way split is `33.34`, `33.33`, `33.33`. Each is above 0 with at most two decimal places, or it gets `percent_invalid`.
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required: [member_id, percent]
+            properties:
+              member_id: {$ref: '#/components/schemas/Id'}
+              percent: {type: number}
+
+    # --- Transaction responses ----------------------------------------------
+    Transaction:
+      description: |
+        The current revision of a Transaction, as the sender sees it. `POST`, `GET`, and `PUT` return this shape, and Notifications hold it as the recipient would see it.
+      oneOf:
+        - $ref: '#/components/schemas/ExpenseTransaction'
+        - $ref: '#/components/schemas/LoanTransaction'
+        - $ref: '#/components/schemas/SettlementTransaction'
+        - $ref: '#/components/schemas/TransferTransaction'
+        - $ref: '#/components/schemas/IncomeTransaction'
+      discriminator:
+        propertyName: kind
+        mapping:
+          expense: '#/components/schemas/ExpenseTransaction'
+          loan: '#/components/schemas/LoanTransaction'
+          settlement: '#/components/schemas/SettlementTransaction'
+          transfer: '#/components/schemas/TransferTransaction'
+          income: '#/components/schemas/IncomeTransaction'
+    TransactionAccount:
+      type: object
+      required: [id, name, is_untracked, is_closed]
+      properties:
+        id: {$ref: '#/components/schemas/Id'}
+        name: {type: string}
+        is_untracked: {type: boolean}
+        is_closed:
+          description: Lets the bot write "Cash (closed)".
+          type: boolean
+    MyAccount:
+      description: The sender's own side, or `null` if they have none. Other Members' Accounts never appear.
+      oneOf:
+        - $ref: '#/components/schemas/TransactionAccount'
+        - type: 'null'
+    Revision:
+      description: The revision number. The `ETag` holds the same number.
+      type: integer
+      minimum: 1
+    TransactionAmount:
+      description: The amount in cents, above zero.
+      type: integer
+      minimum: 1
+    HappenedOn:
+      description: The Transaction date, in the time zone of the User who sent the revision. Receipts show it as `20 Nov 2026`, with no time.
+      $ref: '#/components/schemas/Date'
+    Note:
+      type: [string, 'null']
+    CanChange:
+      description: Whether the sender may edit or delete it.
+      type: boolean
+    DeletedAt:
+      description: When it was deleted, or `null`.
+      oneOf:
+        - $ref: '#/components/schemas/DateTime'
+        - type: 'null'
+    Share:
+      type: object
+      required: [member, amount]
+      properties:
+        member: {$ref: '#/components/schemas/MemberRef'}
+        amount: {$ref: '#/components/schemas/Cents'}
+    ExpenseTransaction:
+      type: object
+      required: [id, kind, revision, group, recorded_by, recorded_at, happened_at, happened_on, amount, note, my_account, can_change, deleted_at, category, payer, merchant, split, shares]
+      properties:
+        id: {$ref: '#/components/schemas/Id'}
+        kind: {type: string, const: expense}
+        revision: {$ref: '#/components/schemas/Revision'}
+        group: {$ref: '#/components/schemas/GroupRef'}
+        recorded_by:
+          description: The Member who recorded revision 1.
+          $ref: '#/components/schemas/MemberRef'
+        recorded_at: {$ref: '#/components/schemas/DateTime'}
+        happened_at: {$ref: '#/components/schemas/DateTime'}
+        happened_on: {$ref: '#/components/schemas/HappenedOn'}
+        amount: {$ref: '#/components/schemas/TransactionAmount'}
+        note: {$ref: '#/components/schemas/Note'}
+        my_account: {$ref: '#/components/schemas/MyAccount'}
+        can_change: {$ref: '#/components/schemas/CanChange'}
+        deleted_at: {$ref: '#/components/schemas/DeletedAt'}
+        category: {$ref: '#/components/schemas/Category'}
+        payer: {$ref: '#/components/schemas/MemberRef'}
+        merchant: {type: [string, 'null']}
+        split:
+          description: The form that was sent, so the Edit button can write the command again.
+          $ref: '#/components/schemas/Split'
+        shares:
+          description: The computed cents.
+          type: array
+          items: {$ref: '#/components/schemas/Share'}
+    LoanTransaction:
+      type: object
+      required: [id, kind, revision, group, recorded_by, recorded_at, happened_at, happened_on, amount, note, my_account, can_change, deleted_at, lender, borrower]
+      properties:
+        id: {$ref: '#/components/schemas/Id'}
+        kind: {type: string, const: loan}
+        revision: {$ref: '#/components/schemas/Revision'}
+        group: {$ref: '#/components/schemas/GroupRef'}
+        recorded_by:
+          description: The Member who recorded revision 1.
+          $ref: '#/components/schemas/MemberRef'
+        recorded_at: {$ref: '#/components/schemas/DateTime'}
+        happened_at: {$ref: '#/components/schemas/DateTime'}
+        happened_on: {$ref: '#/components/schemas/HappenedOn'}
+        amount: {$ref: '#/components/schemas/TransactionAmount'}
+        note: {$ref: '#/components/schemas/Note'}
+        my_account: {$ref: '#/components/schemas/MyAccount'}
+        can_change: {$ref: '#/components/schemas/CanChange'}
+        deleted_at: {$ref: '#/components/schemas/DeletedAt'}
+        lender: {$ref: '#/components/schemas/MemberRef'}
+        borrower: {$ref: '#/components/schemas/MemberRef'}
+    SettlementTransaction:
+      type: object
+      required: [id, kind, revision, group, recorded_by, recorded_at, happened_at, happened_on, amount, note, my_account, can_change, deleted_at, payer, payee, balance]
+      properties:
+        id: {$ref: '#/components/schemas/Id'}
+        kind: {type: string, const: settlement}
+        revision: {$ref: '#/components/schemas/Revision'}
+        group: {$ref: '#/components/schemas/GroupRef'}
+        recorded_by:
+          description: The Member who recorded revision 1.
+          $ref: '#/components/schemas/MemberRef'
+        recorded_at: {$ref: '#/components/schemas/DateTime'}
+        happened_at: {$ref: '#/components/schemas/DateTime'}
+        happened_on: {$ref: '#/components/schemas/HappenedOn'}
+        amount: {$ref: '#/components/schemas/TransactionAmount'}
+        note: {$ref: '#/components/schemas/Note'}
+        my_account: {$ref: '#/components/schemas/MyAccount'}
+        can_change: {$ref: '#/components/schemas/CanChange'}
+        deleted_at: {$ref: '#/components/schemas/DeletedAt'}
+        payer: {$ref: '#/components/schemas/MemberRef'}
+        payee: {$ref: '#/components/schemas/MemberRef'}
+        balance: {$ref: '#/components/schemas/BalanceKind'}
+    TransferTransaction:
+      description: A Transfer has no Group. Only its owner may record one.
+      type: object
+      required: [id, kind, revision, recorded_by, recorded_at, happened_at, happened_on, amount, note, my_account, can_change, deleted_at, from_account, to_account]
+      properties:
+        id: {$ref: '#/components/schemas/Id'}
+        kind: {type: string, const: transfer}
+        revision: {$ref: '#/components/schemas/Revision'}
+        recorded_by:
+          description: Always `null`, because a Transfer has no Group and so no Member.
+          type: 'null'
+        recorded_at: {$ref: '#/components/schemas/DateTime'}
+        happened_at: {$ref: '#/components/schemas/DateTime'}
+        happened_on: {$ref: '#/components/schemas/HappenedOn'}
+        amount: {$ref: '#/components/schemas/TransactionAmount'}
+        note: {$ref: '#/components/schemas/Note'}
+        my_account: {$ref: '#/components/schemas/MyAccount'}
+        can_change: {$ref: '#/components/schemas/CanChange'}
+        deleted_at: {$ref: '#/components/schemas/DeletedAt'}
+        from_account: {$ref: '#/components/schemas/TransactionAccount'}
+        to_account: {$ref: '#/components/schemas/TransactionAccount'}
+    IncomeTransaction:
+      description: An Income has no Group. Only its owner may record one.
+      type: object
+      required: [id, kind, revision, recorded_by, recorded_at, happened_at, happened_on, amount, note, my_account, can_change, deleted_at, account]
+      properties:
+        id: {$ref: '#/components/schemas/Id'}
+        kind: {type: string, const: income}
+        revision: {$ref: '#/components/schemas/Revision'}
+        recorded_by:
+          description: Always `null`, because an Income has no Group and so no Member.
+          type: 'null'
+        recorded_at: {$ref: '#/components/schemas/DateTime'}
+        happened_at: {$ref: '#/components/schemas/DateTime'}
+        happened_on: {$ref: '#/components/schemas/HappenedOn'}
+        amount: {$ref: '#/components/schemas/TransactionAmount'}
+        note: {$ref: '#/components/schemas/Note'}
+        my_account: {$ref: '#/components/schemas/MyAccount'}
+        can_change: {$ref: '#/components/schemas/CanChange'}
+        deleted_at: {$ref: '#/components/schemas/DeletedAt'}
+        account: {$ref: '#/components/schemas/TransactionAccount'}
+
+    # --- Statistics ---------------------------------------------------------
+    BalanceLine:
+      description: What `debtor` owes `creditor`. Pairs that net to zero are left out.
+      type: object
+      required: [kind, debtor, creditor, amount]
+      properties:
+        kind: {$ref: '#/components/schemas/BalanceKind'}
+        debtor: {$ref: '#/components/schemas/MemberRef'}
+        creditor: {$ref: '#/components/schemas/MemberRef'}
+        amount:
+          description: Always above zero. `debtor` and `creditor` give the direction.
+          type: integer
+          minimum: 1
+    MyBalanceLine:
+      allOf:
+        - $ref: '#/components/schemas/BalanceLine'
+        - type: object
+          required: [group]
+          properties:
+            group: {$ref: '#/components/schemas/GroupRef'}
+    GroupBalances:
+      type: object
+      required: [lines]
+      properties:
+        lines:
+          description: An empty list means everyone is settled.
+          type: array
+          items: {$ref: '#/components/schemas/BalanceLine'}
+    MyBalances:
+      type: object
+      required: [lines]
+      properties:
+        lines:
+          description: The sender's lines with each Member. An empty list means the sender is settled with everyone.
+          type: array
+          items: {$ref: '#/components/schemas/MyBalanceLine'}
+    GroupCategoryTotals:
+      type: object
+      required: [from, to, total, rows]
+      properties:
+        from: {$ref: '#/components/schemas/Date'}
+        to: {$ref: '#/components/schemas/Date'}
+        total: {$ref: '#/components/schemas/Cents'}
+        rows:
+          description: Rows with a nonzero amount, largest first. The backend returns every row, and the bot trims them.
+          type: array
+          items:
+            type: object
+            required: [category, amount]
+            properties:
+              category: {$ref: '#/components/schemas/Category'}
+              amount: {$ref: '#/components/schemas/Cents'}
+    MyCategoryTotals:
+      type: object
+      required: [from, to, total, rows]
+      properties:
+        from: {$ref: '#/components/schemas/Date'}
+        to: {$ref: '#/components/schemas/Date'}
+        total: {$ref: '#/components/schemas/Cents'}
+        rows:
+          description: Rows with a nonzero amount, largest first. Categories whose names match are one row.
+          type: array
+          items:
+            type: object
+            required: [name, amount, category_ids]
+            properties:
+              name: {type: string}
+              amount: {$ref: '#/components/schemas/Cents'}
+              category_ids:
+                type: array
+                minItems: 1
+                items: {$ref: '#/components/schemas/Id'}
+    MemberSpending:
+      type: object
+      required: [from, to, rows]
+      properties:
+        from: {$ref: '#/components/schemas/Date'}
+        to: {$ref: '#/components/schemas/Date'}
+        rows:
+          type: array
+          items:
+            type: object
+            required: [member, paid, share]
+            properties:
+              member: {$ref: '#/components/schemas/MemberRef'}
+              paid:
+                description: What the Member paid.
+                $ref: '#/components/schemas/Cents'
+              share:
+                description: The sum of the Member's Shares.
+                $ref: '#/components/schemas/Cents'
+
+    # --- Notifications ------------------------------------------------------
+    LeaseRenewalRequest:
+      type: object
+      additionalProperties: false
+      required: [ids]
+      properties:
+        ids:
+          type: array
+          minItems: 1
+          items: {$ref: '#/components/schemas/Id'}
+    LeaseRenewal:
+      type: object
+      required: [renewed, lost]
+      properties:
+        renewed:
+          type: array
+          items: {$ref: '#/components/schemas/Id'}
+        lost:
+          description: Ids whose lease already ran out or that are acked. The bot must not send them.
+          type: array
+          items: {$ref: '#/components/schemas/Id'}
+    AckRequest:
+      type: object
+      additionalProperties: false
+      required: [acks]
+      properties:
+        acks:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, result]
+            properties:
+              id: {$ref: '#/components/schemas/Id'}
+              result:
+                type: string
+                enum: [delivered, unreachable]
+    NotificationRecipient:
+      oneOf:
+        - $ref: '#/components/schemas/UserRecipient'
+        - $ref: '#/components/schemas/GroupRecipient'
+      discriminator:
+        propertyName: kind
+        mapping:
+          user: '#/components/schemas/UserRecipient'
+          group: '#/components/schemas/GroupRecipient'
+    UserRecipient:
+      description: A User, in their private chat.
+      type: object
+      required: [kind, user_id, external_id]
+      properties:
+        kind: {type: string, const: user}
+        user_id: {$ref: '#/components/schemas/Id'}
+        external_id:
+          description: The User's Channel identity, such as the Telegram user id.
+          $ref: '#/components/schemas/ChannelId'
+    GroupRecipient:
+      description: A Group, in its linked chat.
+      type: object
+      required: [kind, group_id, external_chat_id]
+      properties:
+        kind: {type: string, const: group}
+        group_id: {$ref: '#/components/schemas/Id'}
+        external_chat_id:
+          description: The linked chat's Channel id.
+          $ref: '#/components/schemas/ChannelId'
+    MyShare:
+      description: The recipient's Share in cents, or `null` if they have none.
+      type: [integer, 'null']
+    Notification:
+      description: |
+        `data` holds a copy of everything the bot needs to write the message, so the bot needs no second call. A Transaction in `data` has the shape of `GET /v1/transactions/{transaction_id}` as the recipient would see it, so `my_account` and `can_change` are theirs.
+      oneOf:
+        - $ref: '#/components/schemas/NotificationTransactionRecorded'
+        - $ref: '#/components/schemas/NotificationUntrackedMoneyAdded'
+        - $ref: '#/components/schemas/NotificationTransactionEdited'
+        - $ref: '#/components/schemas/NotificationTransactionDeleted'
+        - $ref: '#/components/schemas/NotificationMemberJoined'
+        - $ref: '#/components/schemas/NotificationPlaceholderClaimed'
+        - $ref: '#/components/schemas/NotificationGroupRenamed'
+        - $ref: '#/components/schemas/NotificationCategoryRenamed'
+        - $ref: '#/components/schemas/NotificationChatLinked'
+        - $ref: '#/components/schemas/NotificationChatUnlinked'
+        - $ref: '#/components/schemas/NotificationMemberErased'
+        - $ref: '#/components/schemas/NotificationMemberLeft'
+        - $ref: '#/components/schemas/NotificationMemberRemoved'
+        - $ref: '#/components/schemas/NotificationOwnerChanged'
+        - $ref: '#/components/schemas/NotificationInactivityWarning'
+      discriminator:
+        propertyName: type
+        mapping:
+          transaction_recorded: '#/components/schemas/NotificationTransactionRecorded'
+          untracked_money_added: '#/components/schemas/NotificationUntrackedMoneyAdded'
+          transaction_edited: '#/components/schemas/NotificationTransactionEdited'
+          transaction_deleted: '#/components/schemas/NotificationTransactionDeleted'
+          member_joined: '#/components/schemas/NotificationMemberJoined'
+          placeholder_claimed: '#/components/schemas/NotificationPlaceholderClaimed'
+          group_renamed: '#/components/schemas/NotificationGroupRenamed'
+          category_renamed: '#/components/schemas/NotificationCategoryRenamed'
+          chat_linked: '#/components/schemas/NotificationChatLinked'
+          chat_unlinked: '#/components/schemas/NotificationChatUnlinked'
+          member_erased: '#/components/schemas/NotificationMemberErased'
+          member_left: '#/components/schemas/NotificationMemberLeft'
+          member_removed: '#/components/schemas/NotificationMemberRemoved'
+          owner_changed: '#/components/schemas/NotificationOwnerChanged'
+          inactivity_warning: '#/components/schemas/NotificationInactivityWarning'
+    NotificationTransactionRecorded:
+      description: A new Transaction, written only when `origin_chat_id` is missing or is not the Group's linked chat. To each Party except the recorder.
+      type: object
+      required: [id, type, recipient, created_at, data]
+      properties:
+        id: {$ref: '#/components/schemas/Id'}
+        type: {type: string, const: transaction_recorded}
+        recipient: {$ref: '#/components/schemas/NotificationRecipient'}
+        created_at: {$ref: '#/components/schemas/DateTime'}
+        data:
+          type: object
+          required: [transaction, my_share]
+          properties:
+            transaction: {$ref: '#/components/schemas/Transaction'}
+            my_share: {$ref: '#/components/schemas/MyShare'}
+    NotificationUntrackedMoneyAdded:
+      description: A revision puts money in a User's Untracked money. To that User. It replaces `transaction_recorded` or `transaction_edited` for them.
+      type: object
+      required: [id, type, recipient, created_at, data]
+      properties:
+        id: {$ref: '#/components/schemas/Id'}
+        type: {type: string, const: untracked_money_added}
+        recipient: {$ref: '#/components/schemas/NotificationRecipient'}
+        created_at: {$ref: '#/components/schemas/DateTime'}
+        data:
+          type: object
+          required: [transaction, amount, direction, my_share]
+          properties:
+            transaction: {$ref: '#/components/schemas/Transaction'}
+            amount:
+              description: The money that went to the User's Untracked money.
+              $ref: '#/components/schemas/Cents'
+            direction:
+              description: Whether the User paid or received it.
+              type: string
+              enum: [paid, received]
+            my_share: {$ref: '#/components/schemas/MyShare'}
+    NotificationTransactionEdited:
+      description: An edit. To the recorder of revision 1, the Parties of the previous revision, and the Parties of the new revision, so a Member whom the edit removes from the Split still learns about it.
+      type: object
+      required: [id, type, recipient, created_at, data]
+      properties:
+        id: {$ref: '#/components/schemas/Id'}
+        type: {type: string, const: transaction_edited}
+        recipient: {$ref: '#/components/schemas/NotificationRecipient'}
+        created_at: {$ref: '#/components/schemas/DateTime'}
+        data:
+          type: object
+          required: [previous, current, edited_by]
+          properties:
+            previous: {$ref: '#/components/schemas/Transaction'}
+            current: {$ref: '#/components/schemas/Transaction'}
+            edited_by: {$ref: '#/components/schemas/MemberRef'}
+    NotificationTransactionDeleted:
+      description: A delete. To the recorder of revision 1 and the Parties of the last revision.
+      type: object
+      required: [id, type, recipient, created_at, data]
+      properties:
+        id: {$ref: '#/components/schemas/Id'}
+        type: {type: string, const: transaction_deleted}
+        recipient: {$ref: '#/components/schemas/NotificationRecipient'}
+        created_at: {$ref: '#/components/schemas/DateTime'}
+        data:
+          type: object
+          required: [transaction, deleted_by]
+          properties:
+            transaction: {$ref: '#/components/schemas/Transaction'}
+            deleted_by: {$ref: '#/components/schemas/MemberRef'}
+    NotificationMemberJoined:
+      description: A User joins. To the Group.
+      type: object
+      required: [id, type, recipient, created_at, data]
+      properties:
+        id: {$ref: '#/components/schemas/Id'}
+        type: {type: string, const: member_joined}
+        recipient: {$ref: '#/components/schemas/NotificationRecipient'}
+        created_at: {$ref: '#/components/schemas/DateTime'}
+        data:
+          type: object
+          required: [group, member]
+          properties:
+            group: {$ref: '#/components/schemas/GroupRef'}
+            member: {$ref: '#/components/schemas/MemberRef'}
+    NotificationPlaceholderClaimed:
+      description: A Claim. To the Group.
+      type: object
+      required: [id, type, recipient, created_at, data]
+      properties:
+        id: {$ref: '#/components/schemas/Id'}
+        type: {type: string, const: placeholder_claimed}
+        recipient: {$ref: '#/components/schemas/NotificationRecipient'}
+        created_at: {$ref: '#/components/schemas/DateTime'}
+        data:
+          type: object
+          required: [group, member]
+          properties:
+            group: {$ref: '#/components/schemas/GroupRef'}
+            member: {$ref: '#/components/schemas/MemberRef'}
+    NotificationGroupRenamed:
+      description: A Group rename. To the Group.
+      type: object
+      required: [id, type, recipient, created_at, data]
+      properties:
+        id: {$ref: '#/components/schemas/Id'}
+        type: {type: string, const: group_renamed}
+        recipient: {$ref: '#/components/schemas/NotificationRecipient'}
+        created_at: {$ref: '#/components/schemas/DateTime'}
+        data:
+          type: object
+          required: [group, old_name, new_name, renamed_by]
+          properties:
+            group: {$ref: '#/components/schemas/GroupRef'}
+            old_name: {type: string}
+            new_name: {type: string}
+            renamed_by: {$ref: '#/components/schemas/MemberRef'}
+    NotificationCategoryRenamed:
+      description: A Category rename. To the Group.
+      type: object
+      required: [id, type, recipient, created_at, data]
+      properties:
+        id: {$ref: '#/components/schemas/Id'}
+        type: {type: string, const: category_renamed}
+        recipient: {$ref: '#/components/schemas/NotificationRecipient'}
+        created_at: {$ref: '#/components/schemas/DateTime'}
+        data:
+          type: object
+          required: [group, category, old_name, new_name, renamed_by]
+          properties:
+            group: {$ref: '#/components/schemas/GroupRef'}
+            category: {$ref: '#/components/schemas/Category'}
+            old_name: {type: string}
+            new_name: {type: string}
+            renamed_by: {$ref: '#/components/schemas/MemberRef'}
+    NotificationChatLinked:
+      description: A link. To the Group.
+      type: object
+      required: [id, type, recipient, created_at, data]
+      properties:
+        id: {$ref: '#/components/schemas/Id'}
+        type: {type: string, const: chat_linked}
+        recipient: {$ref: '#/components/schemas/NotificationRecipient'}
+        created_at: {$ref: '#/components/schemas/DateTime'}
+        data:
+          type: object
+          required: [group, chat_title, linked_by]
+          properties:
+            group: {$ref: '#/components/schemas/GroupRef'}
+            chat_title: {type: string}
+            linked_by: {$ref: '#/components/schemas/MemberRef'}
+    NotificationChatUnlinked:
+      description: An unlink, or the end of a Group. To the Group, sent to the chat before the link goes. If the bot was removed from the chat, to each User Member privately.
+      type: object
+      required: [id, type, recipient, created_at, data]
+      properties:
+        id: {$ref: '#/components/schemas/Id'}
+        type: {type: string, const: chat_unlinked}
+        recipient: {$ref: '#/components/schemas/NotificationRecipient'}
+        created_at: {$ref: '#/components/schemas/DateTime'}
+        data:
+          type: object
+          required: [group, chat_title, unlinked_by, reason]
+          properties:
+            group: {$ref: '#/components/schemas/GroupRef'}
+            chat_title: {type: string}
+            unlinked_by:
+              description: '`null` when the bot was removed from the chat.'
+              oneOf:
+                - $ref: '#/components/schemas/MemberRef'
+                - type: 'null'
+            reason:
+              description: '`last_member_left` when the last User left and the Group ended, and `null` otherwise.'
+              enum: [last_member_left, null]
+    NotificationMemberErased:
+      description: Erasure. To the Group.
+      type: object
+      required: [id, type, recipient, created_at, data]
+      properties:
+        id: {$ref: '#/components/schemas/Id'}
+        type: {type: string, const: member_erased}
+        recipient: {$ref: '#/components/schemas/NotificationRecipient'}
+        created_at: {$ref: '#/components/schemas/DateTime'}
+        data:
+          type: object
+          required: [group, member, name_kept, new_owner]
+          properties:
+            group: {$ref: '#/components/schemas/GroupRef'}
+            member:
+              description: Without `keep_name`, `name` is the new name, such as "Former member 1", and `data` never holds the old name. With `keep_name`, it is the name the User chose to keep.
+              $ref: '#/components/schemas/MemberRef'
+            name_kept: {type: boolean}
+            new_owner:
+              description: The new Group owner if the erased User was Group owner, and `null` otherwise.
+              oneOf:
+                - $ref: '#/components/schemas/MemberRef'
+                - type: 'null'
+    NotificationMemberLeft:
+      description: A User leaves. To the Group.
+      type: object
+      required: [id, type, recipient, created_at, data]
+      properties:
+        id: {$ref: '#/components/schemas/Id'}
+        type: {type: string, const: member_left}
+        recipient: {$ref: '#/components/schemas/NotificationRecipient'}
+        created_at: {$ref: '#/components/schemas/DateTime'}
+        data:
+          type: object
+          required: [group, member, new_owner]
+          properties:
+            group: {$ref: '#/components/schemas/GroupRef'}
+            member: {$ref: '#/components/schemas/MemberRef'}
+            new_owner:
+              description: The new Group owner if the leaver was Group owner, and `null` otherwise.
+              oneOf:
+                - $ref: '#/components/schemas/MemberRef'
+                - type: 'null'
+    NotificationMemberRemoved:
+      description: The Group owner removes a User Member. To the Group, and to the removed User.
+      type: object
+      required: [id, type, recipient, created_at, data]
+      properties:
+        id: {$ref: '#/components/schemas/Id'}
+        type: {type: string, const: member_removed}
+        recipient: {$ref: '#/components/schemas/NotificationRecipient'}
+        created_at: {$ref: '#/components/schemas/DateTime'}
+        data:
+          type: object
+          required: [group, member, placeholder, removed_by]
+          properties:
+            group: {$ref: '#/components/schemas/GroupRef'}
+            member: {$ref: '#/components/schemas/MemberRef'}
+            placeholder:
+              description: The new Placeholder Member that took the removed User's place.
+              $ref: '#/components/schemas/MemberRef'
+            removed_by: {$ref: '#/components/schemas/MemberRef'}
+    NotificationOwnerChanged:
+      description: The Group owner hands the role on. To the Group.
+      type: object
+      required: [id, type, recipient, created_at, data]
+      properties:
+        id: {$ref: '#/components/schemas/Id'}
+        type: {type: string, const: owner_changed}
+        recipient: {$ref: '#/components/schemas/NotificationRecipient'}
+        created_at: {$ref: '#/components/schemas/DateTime'}
+        data:
+          type: object
+          required: [group, old_owner, new_owner]
+          properties:
+            group: {$ref: '#/components/schemas/GroupRef'}
+            old_owner: {$ref: '#/components/schemas/MemberRef'}
+            new_owner: {$ref: '#/components/schemas/MemberRef'}
+    NotificationInactivityWarning:
+      description: 18 months with no activity. To that User.
+      type: object
+      required: [id, type, recipient, created_at, data]
+      properties:
+        id: {$ref: '#/components/schemas/Id'}
+        type: {type: string, const: inactivity_warning}
+        recipient: {$ref: '#/components/schemas/NotificationRecipient'}
+        created_at: {$ref: '#/components/schemas/DateTime'}
+        data:
+          type: object
+          required: [erasure_on]
+          properties:
+            erasure_on:
+              description: The date Erasure will run.
+              $ref: '#/components/schemas/Date'
