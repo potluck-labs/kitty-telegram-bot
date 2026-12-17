@@ -8,14 +8,15 @@ from aiogram.dispatcher.middlewares.user_context import EVENT_FROM_USER_KEY
 from aiogram.types import TelegramObject, Update
 
 from kitty_bot.backend import BackendClient
+from kitty_bot.sign_up import is_private_start, sign_up_router
 
 
 def bot_acts_on(update: Update) -> bool:
     """Say if the bot does something with this update. It drops every other one (ADR 0008).
 
-    The bot acts on nothing yet. A ticket that adds a handler adds its updates here.
+    A ticket that adds a handler adds its updates here.
     """
-    return False
+    return update.message is not None and is_private_start(update.message)
 
 
 class FirstHandler(BaseMiddleware):
@@ -49,4 +50,5 @@ def build_dispatcher(
     # aiogram's FSM middleware would read the storage before the first handler runs.
     dispatcher = Dispatcher(disable_fsm=True, backend=backend)
     dispatcher.update.outer_middleware(FirstHandler(allowed_users, acts_on))
+    dispatcher.include_router(sign_up_router())
     return dispatcher
