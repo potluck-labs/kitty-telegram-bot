@@ -6,6 +6,9 @@ from dataclasses import dataclass
 from typing import NamedTuple, Protocol, Self
 
 import httpx
+from pydantic import ValidationError
+
+from kitty_bot.channel_api.models import PrivacyNotice
 
 TIMEOUT_SECONDS = 10.0
 
@@ -46,6 +49,8 @@ class BackendClient(Protocol):
 
     async def get_health(self) -> Health: ...
 
+    async def get_privacy_notice(self) -> PrivacyNotice: ...
+
 
 class _ChannelApiKey(httpx.Auth):
     def __init__(self, key: str) -> None:
@@ -78,6 +83,18 @@ class HttpBackendClient:
         if response.status_code not in (200, 503):
             raise BackendError(f"the contract has no status {response.status_code} here")
         return Health(ok=response.status_code == 200, api_version=_api_version(response))
+
+    async def get_privacy_notice(self) -> PrivacyNotice:
+        try:
+            response = await self._http.get("/v1/privacy-notice")
+        except httpx.TransportError as error:
+            raise BackendError("the backend didn't answer") from error
+        if response.status_code != 200:
+            raise BackendError(f"the backend answered {response.status_code}")
+        try:
+            return PrivacyNotice.model_validate_json(response.content)
+        except ValidationError as error:
+            raise BackendError("the body isn't a privacy notice") from error
 
 
 def _api_version(response: httpx.Response) -> ApiVersion:
