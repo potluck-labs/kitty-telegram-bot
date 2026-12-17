@@ -1,0 +1,40 @@
+# Kitty Telegram bot
+
+The Telegram Channel for Kitty. It polls Telegram and calls the Kitty backend.
+
+## Run it
+
+You need [uv](https://docs.astral.sh/uv/). It installs Python 3.14 and the dependencies.
+
+```sh
+cp .env.example .env   # then fill it in
+uv run --env-file .env kitty-bot
+```
+
+| Setting | Value |
+|---|---|
+| `TELEGRAM_BOT_TOKEN` | The bot token from BotFather. Privacy mode must be on, or the bot refuses to start (ADR 0008). |
+| `CHANNEL_API_KEY` | The key that tells the backend which Channel calls. |
+| `BACKEND_URL` | The backend with its port, such as `http://backend:<port>`. |
+| `ALLOWED_USERS` | Comma-separated Telegram user ids. The bot ignores everyone else. Empty or missing allows no one. |
+
+Each setting can also be a file in `/run/secrets`, named like `channel_api_key`. An environment variable wins over a file.
+
+`ALLOWED_USERS` is personal data. Never commit it.
+
+## Work on it
+
+```sh
+uv run pre-commit install   # fast checks on each commit; CI is the gate
+uv run pytest
+uv run mypy
+uv run ruff check && uv run ruff format
+```
+
+`src/kitty_bot/channel_api` is generated from `contracts/channel-api.yaml`. Don't edit it. After a new copy of the contract arrives, run `uv run scripts/generate_models.py` and commit the result. CI fails when the two differ.
+
+Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/). To check a branch, run `npm ci`, then `scripts/lint_commits.sh develop HEAD`.
+
+## Tests
+
+Tests send real aiogram `Update` objects into the dispatcher. `tests/harness` has the fake Bot API session, the fake backend client, and the checks against the contract. Each backend operation also has a `respx` test of the HTTP client in `tests/test_backend_client.py`.

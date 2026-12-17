@@ -1,0 +1,35 @@
+name: Publish develop image
+
+on:
+  push:
+    branches: [develop]
+
+permissions:
+  contents: read
+  packages: write
+
+# An explicit bash also sets pipefail.
+defaults:
+  run:
+    shell: bash
+
+env:
+  IMAGE: ghcr.io/potluck-labs/kitty-telegram-bot
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: docker build --tag "$IMAGE:$GITHUB_SHA" .
+      - run: echo "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - run: docker push "$IMAGE:$GITHUB_SHA"
+      - name: Move the develop tag, unless a newer merge is already on develop
+        run: |
+          head=$(git ls-remote origin refs/heads/develop | cut -f1)
+          if [ "$head" = "$GITHUB_SHA" ]; then
+            docker tag "$IMAGE:$GITHUB_SHA" "$IMAGE:develop"
+            docker push "$IMAGE:develop"
+          fi

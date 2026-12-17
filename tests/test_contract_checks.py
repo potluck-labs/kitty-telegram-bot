@@ -1,0 +1,70 @@
+"""The contract checks must refuse what the YAML refuses, or the other tests prove nothing."""
+
+import httpx
+import pytest
+
+from kitty_bot.channel_api.models import NoticeVersion, PrivacyNotice
+from tests.harness.contract import ContractViolation, check_request, check_response
+
+VERSION = {"Kitty-API-Version": "1.0.0"}
+NOTICE = PrivacyNotice(version=NoticeVersion(1), markdown="# Privacy").model_dump(mode="json")
+
+
+def test_a_response_built_from_a_generated_model_passes() -> None:
+    check_response("getPrivacyNotice", httpx.Response(200, headers=VERSION, json=NOTICE))
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        pytest.param(httpx.Response(200, json=NOTICE), id="no version header"),
+        pytest.param(
+            httpx.Response(200, headers={"Kitty-API-Version": "one"}, json=NOTICE),
+            id="malformed version header",
+        ),
+        pytest.param(httpx.Response(418, headers=VERSION, json=NOTICE), id="undeclared status"),
+        pytest.param(
+            httpx.Response(200, headers=VERSION, json={"version": 1}), id="missing body field"
+        ),
+        pytest.param(httpx.Response(200, headers=VERSION), id="no body"),
+    ],
+)
+def test_a_response_the_yaml_does_not_allow_fails(response: httpx.Response) -> None:
+    with pytest.raises(ContractViolation):
+        check_response("getPrivacyNotice", response)
+
+
+SIGN_UP = {"notice_version": 1, "first_name": "Ana"}
+SIGN_UP_HEADERS = {
+    "Authorization": "Bearer key",
+    "Kitty-Actor": "42",
+    "Idempotency-Key": "tg:cb:1",
+}
+
+
+def sign_up_request(headers: dict[str, str], body: object) -> httpx.Request:
+    return httpx.Request("POST", "http://backend/v1/users", headers=headers, json=body)
+
+
+def test_a_request_the_yaml_allows_passes() -> None:
+    check_request("createUser", sign_up_request(SIGN_UP_HEADERS, SIGN_UP))
+
+
+@pytest.mark.parametrize("missing", SIGN_UP_HEADERS)
+def test_a_request_without_a_required_header_fails(missing: str) -> None:
+    headers = {name: value for name, value in SIGN_UP_HEADERS.items() if name != missing}
+
+    with pytest.raises(ContractViolation):
+        check_request("createUser", sign_up_request(headers, SIGN_UP))
+
+
+def test_a_request_with_a_wrong_body_fails() -> None:
+    with pytest.raises(ContractViolation):
+        check_request("createUser", sign_up_request(SIGN_UP_HEADERS, {"notice_version": 1}))
+
+
+def test_a_request_with_an_api_key_on_health_fails() -> None:
+    request = httpx.Request("GET", "http://backend/health", headers={"Authorization": "Bearer key"})
+
+    with pytest.raises(ContractViolation):
+        check_request("getHealth", request)

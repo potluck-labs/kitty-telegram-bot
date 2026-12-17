@@ -1,0 +1,78 @@
+[project]
+name = "kitty-telegram-bot"
+version = "0.1.0"
+description = "The Telegram Channel for Kitty"
+readme = "README.md"
+# 3.14 has Unicode 16.0, the version contracts/channel-api.yaml asks for in "Name matching".
+requires-python = "==3.14.*"
+dependencies = [
+    "aiogram>=3.34",
+    "httpx>=0.29",
+    "pydantic>=2.12",
+    "pydantic-settings>=2.16",
+]
+
+[project.scripts]
+kitty-bot = "kitty_bot.app:main"
+
+[dependency-groups]
+dev = [
+    "datamodel-code-generator==0.113.0",
+    "jsonschema[format-nongpl]>=4.26",
+    "mypy>=2.5",
+    "pre-commit>=4.7",
+    "pytest>=9.2",
+    "pytest-asyncio>=1.5",
+    "pytest-cov>=7.1",
+    "pyyaml>=6.0.5",
+    "respx>=0.23.1",
+    "ruff>=0.17.7",
+    "types-jsonschema",
+    "types-pyyaml",
+]
+
+[build-system]
+requires = ["hatchling>=1.33"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/kitty_bot"]
+
+[tool.datamodel-codegen]
+input = "contracts/channel-api.yaml"
+output = "src/kitty_bot/channel_api/models.py"
+output-model-type = "pydantic_v2.BaseModel"
+target-python-version = "3.14"
+disable-timestamp = true
+formatters = ["ruff-format"]
+field-constraints = true
+use-annotated = true
+use-standard-collections = true
+use-union-operator = true
+
+[tool.ruff]
+line-length = 100
+extend-exclude = ["src/kitty_bot/channel_api/models.py"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "ASYNC", "C4", "G", "LOG", "PTH", "RUF", "S", "SIM", "T20"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["ASYNC109", "S101", "S105", "S106"]
+
+[tool.mypy]
+strict = true
+plugins = ["pydantic.mypy"]
+files = ["src", "tests", "scripts"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+addopts = ["--strict-markers", "--strict-config"]
+filterwarnings = ["error"]
+
+[tool.coverage.run]
+branch = true
+source = ["kitty_bot"]
+omit = ["src/kitty_bot/channel_api/models.py"]
