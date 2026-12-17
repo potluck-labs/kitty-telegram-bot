@@ -15,19 +15,9 @@ from tests.harness.backend import FakeBackend
 from tests.harness.logs import LogOutput
 from tests.harness.settings import set_settings
 from tests.harness.telegram import FakeTelegram
+from tests.harness.updates import ANA, BEN, TELEGRAM_GROUP, assert_no_trace, message
 
-ANA = {"id": 5550001, "is_bot": False, "first_name": "Ana", "username": "ana_berlin"}
-BEN = {"id": 5550002, "is_bot": False, "first_name": "Ben", "username": "ben_lisbon"}
-PRIVATE = {"id": 5550001, "type": "private", "first_name": "Ana"}
-TELEGRAM_GROUP = {"id": -1001234567890, "type": "supergroup", "title": "Flat 3B"}
 TELEGRAM_CHANNEL = {"id": -1009876543210, "type": "channel", "title": "News"}
-
-
-def message(sender: dict[str, Any] | None, chat: dict[str, Any] = PRIVATE) -> dict[str, Any]:
-    raw = {"message_id": 7, "date": 1764000000, "chat": chat, "text": "37 lidl"}
-    return raw if sender is None else raw | {"from": sender}
-
-
 MEMBER = {"status": "member", "user": ANA}
 # One update of each kind the bot could get from a person.
 UPDATES_FROM_ANA = [
@@ -86,12 +76,6 @@ def canned_answers(telegram: FakeTelegram) -> None:
 def allowlist(monkeypatch: pytest.MonkeyPatch, allowed_users: str | None) -> frozenset[int]:
     set_settings(monkeypatch, ALLOWED_USERS=allowed_users)
     return Settings().allowed_users
-
-
-def assert_no_trace(telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput) -> None:
-    assert telegram.calls == []
-    assert backend.calls == []
-    assert logs.getvalue() == ""
 
 
 async def feed_to_acting_bot(

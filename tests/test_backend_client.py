@@ -12,6 +12,11 @@ from tests.harness.contract import check_request, check_response
 
 BACKEND_URL = "http://backend:3000"
 VERSION = {"Kitty-API-Version": "1.0.0"}
+INVALID_API_KEY = httpx.Response(
+    401,
+    headers=VERSION | {"Content-Type": "application/problem+json"},
+    json={"status": 401, "code": "invalid_api_key"},
+)
 
 
 @pytest.mark.parametrize(("status", "ok"), [(200, True), (503, False)])
@@ -77,13 +82,18 @@ async def test_an_answer_outside_the_contract_is_a_backend_error(
             await HttpBackendClient(http).get_health()
 
 
+def test_the_refusal_is_one_the_contract_allows() -> None:
+    check_response("getPrivacyNotice", INVALID_API_KEY)
+
+
 @pytest.mark.parametrize(
     "answer",
     [
         pytest.param({"side_effect": httpx.ConnectError("refused")}, id="no answer"),
-        pytest.param({"return_value": httpx.Response(401, headers=VERSION)}, id="refused"),
+        pytest.param({"return_value": INVALID_API_KEY}, id="refused"),
         pytest.param({"return_value": httpx.Response(502, text="<html>")}, id="undeclared status"),
         pytest.param({"return_value": httpx.Response(200, text="<html>")}, id="not JSON"),
+        pytest.param({"side_effect": httpx.DecodingError("not gzip")}, id="not decodable"),
         pytest.param({"return_value": httpx.Response(200, json={"version": 3})}, id="no text"),
     ],
 )

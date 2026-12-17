@@ -11,22 +11,16 @@ from kitty_bot.dispatcher import build_dispatcher
 from tests.harness.backend import FakeBackend
 from tests.harness.logs import LogOutput
 from tests.harness.telegram import FakeTelegram
-
-ANA = {"id": 5550001, "is_bot": False, "first_name": "Ana", "username": "ana_berlin"}
-PRIVATE = {"id": 5550001, "type": "private", "first_name": "Ana", "username": "ana_berlin"}
-
-
-def message(text: str, chat: dict[str, Any]) -> dict[str, Any]:
-    return {"message_id": 7, "date": 1764000000, "chat": chat, "from": ANA, "text": text}
+from tests.harness.updates import ANA, PRIVATE, TELEGRAM_GROUP, assert_no_trace, message
 
 
 @pytest.fixture(autouse=True)
 def canned_answers(telegram: FakeTelegram) -> None:
-    telegram.answer(SendMessage, Message.model_validate(message("sent", PRIVATE)))
+    telegram.answer(SendMessage, Message.model_validate(message(None)))
 
 
 async def send(text: str, bot: Bot, backend: FakeBackend, chat: dict[str, Any] = PRIVATE) -> None:
-    update = Update.model_validate({"update_id": 1, "message": message(text, chat)})
+    update = Update.model_validate({"update_id": 1, "message": message(ANA, chat, text)})
     await build_dispatcher(frozenset({5550001}), backend).feed_update(bot, update)
 
 
@@ -61,18 +55,16 @@ async def test_start_in_a_private_chat_shows_the_notice_with_an_agree_button(
 
 @pytest.mark.parametrize("text", ["/start", "/start@kitty_test_bot"])
 @pytest.mark.parametrize("kind", ["group", "supergroup"])
-async def test_start_in_a_group_chat_leaves_no_trace(
+async def test_start_in_a_telegram_group_leaves_no_trace(
     text: str, kind: str, bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
 ) -> None:
-    await send(text, bot, backend, {"id": -1001234567890, "type": kind, "title": "Flat 3B"})
+    await send(text, bot, backend, TELEGRAM_GROUP | {"type": kind})
 
-    assert telegram.calls == []
-    assert backend.calls == []
-    assert logs.getvalue() == ""
+    assert_no_trace(telegram, backend, logs)
 
 
 async def test_start_shows_a_short_error_when_the_backend_fails(
-    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend
 ) -> None:
     backend.stop_answering()
 
@@ -81,9 +73,29 @@ async def test_start_shows_a_short_error_when_the_backend_fails(
     [error] = sent(telegram)
     assert error.text == "Something went wrong on our side. Please send /start again later."
     assert buttons(error) == []
-    [warning] = logs.lines()
-    assert warning["level"] == "WARNING"
-    assert warning["exception"][0]["type"] == "BackendError"
+
+
+@pytest.mark.parametrize("markdown", ["", " \n", "![](https://kitty.example/cat.png)"])
+async def test_start_shows_a_short_error_when_the_notice_has_no_text(
+    markdown: str, bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    backend.answer_privacy_notice(1, markdown)
+
+    await send("/start", bot, backend)
+
+    [error] = sent(telegram)
+    assert error.text == "Something went wrong on our side. Please send /start again later."
+    assert buttons(error) == []
+
+
+async def test_a_backend_failure_is_logged_without_the_sender(
+    bot: Bot, backend: FakeBackend, logs: LogOutput
+) -> None:
+    backend.stop_answering()
+
+    await send("/start", bot, backend)
+
+    assert len(logs.messages("WARNING")) == 1
     for personal in ("5550001", "Ana", "ana_berlin"):
         assert personal not in logs.getvalue()
 
@@ -147,7 +159,7 @@ Nothing is sold.
 
 /erase
 
-———
+───
 
 Read the full text or write to us (hi@kitty.example). Or hi@kitty.example."""
     )

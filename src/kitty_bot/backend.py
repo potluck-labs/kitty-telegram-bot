@@ -1,7 +1,7 @@
 """The client adapter for the Kitty backend, as contracts/channel-api.yaml describes it."""
 
 import re
-from collections.abc import Generator
+from collections.abc import Awaitable, Generator
 from dataclasses import dataclass
 from typing import NamedTuple, Protocol, Self
 
@@ -75,26 +75,27 @@ class HttpBackendClient:
         self._http = http
 
     async def get_health(self) -> Health:
-        try:
-            # The contract sends no API key to /health.
-            response = await self._http.get("/health", auth=None)
-        except httpx.TransportError as error:
-            raise BackendError("the backend didn't answer") from error
+        # The contract sends no API key to /health.
+        response = await self._send(self._http.get("/health", auth=None))
         if response.status_code not in (200, 503):
             raise BackendError(f"the contract has no status {response.status_code} here")
         return Health(ok=response.status_code == 200, api_version=_api_version(response))
 
     async def get_privacy_notice(self) -> PrivacyNotice:
-        try:
-            response = await self._http.get("/v1/privacy-notice")
-        except httpx.TransportError as error:
-            raise BackendError("the backend didn't answer") from error
+        response = await self._send(self._http.get("/v1/privacy-notice"))
         if response.status_code != 200:
             raise BackendError(f"the backend answered {response.status_code}")
         try:
             return PrivacyNotice.model_validate_json(response.content)
         except ValidationError as error:
             raise BackendError("the body isn't a privacy notice") from error
+
+    @staticmethod
+    async def _send(request: Awaitable[httpx.Response]) -> httpx.Response:
+        try:
+            return await request
+        except httpx.RequestError as error:
+            raise BackendError("the backend gave no readable answer") from error
 
 
 def _api_version(response: httpx.Response) -> ApiVersion:

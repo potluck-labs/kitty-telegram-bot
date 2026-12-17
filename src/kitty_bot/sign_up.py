@@ -1,4 +1,4 @@
-"""Sign-up: `/start` shows the privacy notice with an "I agree" button."""
+"""Sign-up. `/start` shows the privacy notice with an "I agree" button."""
 
 import logging
 import re
@@ -16,8 +16,8 @@ logger = logging.getLogger(__name__)
 BACKEND_FAILED = "Something went wrong on our side. Please send /start again later."
 
 
-class SignUp(CallbackData, prefix="sign_up"):
-    """The data of the "I agree" button: the notice version that the person was shown."""
+class AgreeToSignUp(CallbackData, prefix="sign_up"):
+    """The data of the "I agree" button. It holds the notice version that the person was shown."""
 
     notice_version: int
 
@@ -39,19 +39,22 @@ async def show_notice(message: Message, backend: BackendClient) -> None:
     """Show the current privacy notice. Nothing is stored until the person taps the button."""
     try:
         notice = await backend.get_privacy_notice()
+        parts = to_telegram(notice.markdown)
+        if not parts:
+            raise BackendError("the privacy notice has no text")
     except BackendError:
-        logger.warning("The bot couldn't get the privacy notice", exc_info=True)
+        logger.warning("The bot got no privacy notice to show", exc_info=True)
         await message.answer(BACKEND_FAILED)
         return
     agree = InlineKeyboardButton(
-        text="I agree", callback_data=SignUp(notice_version=notice.version.root).pack()
+        text="I agree", callback_data=AgreeToSignUp(notice_version=notice.version.root).pack()
     )
-    *before, (text, entities) = to_telegram(notice.markdown)
-    for earlier_text, earlier_entities in before:
-        await message.answer(earlier_text, entities=earlier_entities, parse_mode=None)
+    *before, last = parts
+    for part in before:
+        await message.answer(part.text, entities=part.entities, parse_mode=None)
     await message.answer(
-        text,
-        entities=entities,
+        last.text,
+        entities=last.entities,
         parse_mode=None,
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[[agree]]),
     )

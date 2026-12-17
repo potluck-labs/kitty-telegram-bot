@@ -5,6 +5,7 @@ characters need no escaping.
 """
 
 from collections.abc import Iterable, Iterator
+from typing import NamedTuple
 
 from aiogram.types import MessageEntity
 from aiogram.utils.formatting import BlockQuote, Bold, Code, Italic, Pre, Text, TextLink, sizeof
@@ -18,15 +19,23 @@ _PARSER = MarkdownIt("commonmark", {"html": False})
 _MAX_UNITS = 4096
 
 
-def to_telegram(markdown: str) -> list[tuple[str, list[MessageEntity]]]:
-    """Turn CommonMark into the text and the entities of one or more messages."""
+class FormattedText(NamedTuple):
+    """The text of one message and its formatting."""
+
+    text: str
+    entities: list[MessageEntity]
+
+
+def to_telegram(markdown: str) -> list[FormattedText]:
+    """Turn CommonMark into as many messages as it needs. Without any text, it needs none."""
     document = SyntaxTreeNode(_PARSER.parse(markdown))
     text, entities = _blocks(document, separator="\n\n").render()
     messages = []
     start = 0
     for part in _split(text):
         start = text.index(part, start)
-        messages.append((part, _cut_out(entities, sizeof(text[:start]), sizeof(part))))
+        part_entities = _cut_out(entities, sizeof(text[:start]), sizeof(part))
+        messages.append(FormattedText(part, part_entities))
         start += len(part)
     return messages
 
@@ -76,7 +85,7 @@ def _block(node: SyntaxTreeNode, depth: int) -> Text:
         case "fence" | "code_block":
             return Pre(node.content.rstrip("\n"))
         case "hr":
-            return Text("———")
+            return Text("───")
         case _:
             raise NotImplementedError(f"no Telegram formatting for a {node.type} block")
 
