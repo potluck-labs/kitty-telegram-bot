@@ -4,6 +4,8 @@ name: CI
 on:
   pull_request:
     branches: [develop, main]
+    # `edited` covers a PR that moves to another base branch.
+    types: [opened, synchronize, reopened, edited]
 
 permissions:
   contents: read
@@ -11,6 +13,11 @@ permissions:
 concurrency:
   group: ci-${{ github.event.pull_request.number }}
   cancel-in-progress: true
+
+# An explicit bash also sets pipefail.
+defaults:
+  run:
+    shell: bash
 
 env:
   UV_VERSION: 0.13.17

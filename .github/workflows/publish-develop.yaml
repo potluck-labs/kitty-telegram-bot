@@ -8,6 +8,11 @@ permissions:
   contents: read
   packages: write
 
+# An explicit bash also sets pipefail.
+defaults:
+  run:
+    shell: bash
+
 env:
   IMAGE: ghcr.io/potluck-labs/kitty-telegram-bot
 

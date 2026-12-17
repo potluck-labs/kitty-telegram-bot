@@ -11,7 +11,9 @@ BACKEND_URL = "http://backend:3000"
 
 
 @pytest.mark.parametrize(("status", "ok"), [(200, True), (503, False)])
-async def test_get_health(respx_mock: respx.MockRouter, status: int, ok: bool) -> None:
+async def test_health_says_if_the_backend_is_ok_and_its_contract_version(
+    respx_mock: respx.MockRouter, status: int, ok: bool
+) -> None:
     response = httpx.Response(status, headers={"Kitty-API-Version": "1.2.3"})
     check_response("getHealth", response)
     route = respx_mock.get(f"{BACKEND_URL}/health").mock(return_value=response)
@@ -24,12 +26,19 @@ async def test_get_health(respx_mock: respx.MockRouter, status: int, ok: bool) -
 
 
 async def test_requests_carry_the_channel_api_key_by_default(respx_mock: respx.MockRouter) -> None:
-    route = respx_mock.get(f"{BACKEND_URL}/v1/privacy-notice").respond(200)
+    response = httpx.Response(
+        200,
+        headers={"Kitty-API-Version": "1.0.0"},
+        json={"version": 1, "markdown": "# Privacy"},
+    )
+    check_response("getPrivacyNotice", response)
+    route = respx_mock.get(f"{BACKEND_URL}/v1/privacy-notice").mock(return_value=response)
 
     async with open_http(BACKEND_URL, "channel-key") as http:
         await http.get("/v1/privacy-notice")
 
     assert route.calls.last.request.headers["Authorization"] == "Bearer channel-key"
+    check_request("getPrivacyNotice", route.calls.last.request)
 
 
 @pytest.mark.parametrize("failure", [httpx.ConnectError("refused"), httpx.ReadTimeout("slow")])

@@ -7,7 +7,8 @@ from typing import Any, cast
 from aiogram import Bot
 from aiogram.client.session.base import BaseSession
 from aiogram.methods import GetMe, GetUpdates, TelegramMethod
-from aiogram.types import Update, User
+from aiogram.types import BotFullInfo, Update
+from pydantic import TypeAdapter
 
 
 class FakeTelegram(BaseSession):
@@ -15,13 +16,12 @@ class FakeTelegram(BaseSession):
         super().__init__()
         self.calls: list[TelegramMethod[Any]] = []
         self.polled = asyncio.Event()
-        self.pending_updates: list[Update] = []
         self._answers: dict[type[TelegramMethod[Any]], object] = {}
         self.answer(GetMe, bot_user(can_read_all_group_messages=False))
 
     def answer(self, method: type[TelegramMethod[Any]], result: object) -> None:
-        """Set what one Bot API method returns from now on. An exception is raised instead."""
-        self._answers[method] = result
+        """Set what one Bot API method returns. It must be what the real method returns."""
+        self._answers[method] = TypeAdapter(method.__returning__).validate_python(result)
 
     async def make_request[T](
         self, bot: Bot, method: TelegramMethod[T], timeout: int | None = None
@@ -31,15 +31,9 @@ class FakeTelegram(BaseSession):
             return cast(T, await self._long_poll())
         if type(method) not in self._answers:
             raise AssertionError(f"The test sets no answer for {type(method).__name__}")
-        result = self._answers[type(method)]
-        if isinstance(result, Exception):
-            raise result
-        return cast(T, result)
+        return cast(T, self._answers[type(method)])
 
     async def _long_poll(self) -> list[Update]:
-        if self.pending_updates:
-            updates, self.pending_updates = self.pending_updates, []
-            return updates
         self.polled.set()
         await asyncio.Event().wait()
         raise AssertionError("unreachable")
@@ -59,11 +53,22 @@ class FakeTelegram(BaseSession):
         yield b""
 
 
-def bot_user(*, can_read_all_group_messages: bool) -> User:
-    return User(
+def bot_user(*, can_read_all_group_messages: bool) -> BotFullInfo:
+    return BotFullInfo(
         id=4200000042,
         is_bot=True,
         first_name="Kitty test bot",
         username="kitty_test_bot",
+        can_join_groups=True,
         can_read_all_group_messages=can_read_all_group_messages,
+        supports_guest_queries=False,
+        supports_inline_queries=False,
+        needs_inline_query_location=False,
+        can_connect_to_business=False,
+        has_main_web_app=False,
+        has_topics_enabled=False,
+        allows_users_to_create_topics=False,
+        has_topic_sidebar=False,
+        can_manage_bots=False,
+        supports_join_request_queries=False,
     )

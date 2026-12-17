@@ -10,7 +10,7 @@ from aiogram.types import TelegramObject, Update
 from kitty_bot.backend import BackendClient
 
 
-def acts_on(update: Update) -> bool:
+def bot_acts_on(update: Update) -> bool:
     """Say if the bot does something with this update. It drops every other one (ADR 0008).
 
     The bot acts on nothing yet. A ticket that adds a handler adds its updates here.
@@ -43,7 +43,7 @@ def build_dispatcher(
     allowed_users: frozenset[int],
     backend: BackendClient,
     *,
-    acts_on: Callable[[Update], bool] = acts_on,
+    acts_on: Callable[[Update], bool] = bot_acts_on,
 ) -> Dispatcher:
     """Build the dispatcher. Handlers get the backend client as their `backend` argument."""
     # aiogram's FSM middleware would read the storage before the first handler runs.

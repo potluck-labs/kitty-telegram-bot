@@ -7,17 +7,11 @@ import pytest
 
 from kitty_bot import app
 from kitty_bot.config import Settings
-
-SETTINGS = {
-    "TELEGRAM_BOT_TOKEN": "4200000042:TEST",
-    "CHANNEL_API_KEY": "channel-key",
-    "BACKEND_URL": "http://backend:3000",
-    "ALLOWED_USERS": "5550001",
-}
+from tests.harness.settings import GOOD, set_settings
 
 
 def test_settings_come_from_secret_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    for name, value in SETTINGS.items():
+    for name, value in GOOD.items():
         monkeypatch.delenv(name, raising=False)
         (tmp_path / name.lower()).write_text(f"{value}\n")
 
@@ -43,12 +37,7 @@ def test_wrong_settings_stop_the_bot_and_name_the_setting_without_its_value(
     capsys: pytest.CaptureFixture[str],
     restored_logging: None,
 ) -> None:
-    for other, good in SETTINGS.items():
-        monkeypatch.setenv(other, good)
-    if value is None:
-        monkeypatch.delenv(name)
-    else:
-        monkeypatch.setenv(name, value)
+    set_settings(monkeypatch, **{name: value})
 
     assert app.main() != 0
 
@@ -63,9 +52,7 @@ def test_wrong_settings_stop_the_bot_and_name_the_setting_without_its_value(
 def test_a_crash_is_one_json_line_and_a_non_zero_exit(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], restored_logging: None
 ) -> None:
-    for name, value in SETTINGS.items():
-        monkeypatch.setenv(name, value)
-    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "not a token")
+    set_settings(monkeypatch, TELEGRAM_BOT_TOKEN="not a token")
 
     assert app.main() != 0
 

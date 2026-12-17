@@ -12,6 +12,7 @@ from kitty_bot.channel_api import CONTRACT_VERSION
 from kitty_bot.config import Settings
 from kitty_bot.dispatcher import build_dispatcher
 from kitty_bot.logs import configure_logging
+from kitty_bot.telegram import TelegramSession
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +34,7 @@ def main() -> int:
 
 
 async def _run_with(settings: Settings) -> int:
-    bot = Bot(settings.telegram_bot_token.get_secret_value())
+    bot = Bot(settings.telegram_bot_token.get_secret_value(), session=TelegramSession())
     async with open_http(
         str(settings.backend_url), settings.channel_api_key.get_secret_value()
     ) as http:

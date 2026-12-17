@@ -2,7 +2,6 @@
 
 import asyncio
 
-import pytest
 from aiogram import Bot
 from aiogram.methods import GetMe, GetUpdates
 
@@ -71,14 +70,21 @@ async def test_a_newer_backend_contract_logs_no_warning(
     assert logs.messages("WARNING") == []
 
 
-@pytest.mark.parametrize("failure", ["no answer", "no database"])
-async def test_an_unhealthy_backend_logs_a_warning_and_the_bot_still_starts(
-    failure: str, bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
+async def test_a_backend_that_does_not_answer_logs_a_warning_and_the_bot_starts(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
 ) -> None:
-    if failure == "no answer":
-        backend.stop_answering()
-    else:
-        backend.answer_health("99.0.0", ok=False)
+    backend.stop_answering()
+
+    assert await start_and_stop(bot, telegram, backend) == 0
+
+    assert GetUpdates in [type(call) for call in telegram.calls]
+    assert len(logs.messages("WARNING")) == 1
+
+
+async def test_a_backend_without_its_database_logs_a_warning_and_the_bot_starts(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
+) -> None:
+    backend.answer_health("99.0.0", ok=False)
 
     assert await start_and_stop(bot, telegram, backend) == 0
 

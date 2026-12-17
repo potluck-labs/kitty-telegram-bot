@@ -6,20 +6,21 @@ from typing import Any
 import pytest
 from aiogram import Bot, Router
 from aiogram.methods import SendMessage
-from aiogram.types import Update
+from aiogram.types import Message, Update
 
 from kitty_bot.backend import BackendClient
 from kitty_bot.config import Settings
 from kitty_bot.dispatcher import build_dispatcher
 from tests.harness.backend import FakeBackend
 from tests.harness.logs import LogOutput
+from tests.harness.settings import set_settings
 from tests.harness.telegram import FakeTelegram
 
 ANA = {"id": 5550001, "is_bot": False, "first_name": "Ana", "username": "ana_berlin"}
 BEN = {"id": 5550002, "is_bot": False, "first_name": "Ben", "username": "ben_lisbon"}
 PRIVATE = {"id": 5550001, "type": "private", "first_name": "Ana"}
-GROUP = {"id": -1001234567890, "type": "supergroup", "title": "Flat 3B"}
-CHANNEL = {"id": -1009876543210, "type": "channel", "title": "News"}
+TELEGRAM_GROUP = {"id": -1001234567890, "type": "supergroup", "title": "Flat 3B"}
+TELEGRAM_CHANNEL = {"id": -1009876543210, "type": "channel", "title": "News"}
 
 
 def message(sender: dict[str, Any] | None, chat: dict[str, Any] = PRIVATE) -> dict[str, Any]:
@@ -27,34 +28,37 @@ def message(sender: dict[str, Any] | None, chat: dict[str, Any] = PRIVATE) -> di
     return raw if sender is None else raw | {"from": sender}
 
 
-def updates_from(sender: dict[str, Any]) -> list[Any]:
-    """One update of each kind the bot could get from this person."""
-    member = {"status": "member", "user": sender}
-    kinds = {
-        "message": message(sender),
-        "edited_message": message(sender, GROUP) | {"edit_date": 1764000001},
+MEMBER = {"status": "member", "user": ANA}
+# One update of each kind the bot could get from a person.
+UPDATES_FROM_ANA = [
+    pytest.param({"update_id": 1, kind: body}, id=kind)
+    for kind, body in {
+        "message": message(ANA),
+        "edited_message": message(ANA, TELEGRAM_GROUP) | {"edit_date": 1764000001},
         "callback_query": {
             "id": "99",
-            "from": sender,
+            "from": ANA,
             "chat_instance": "1",
             "data": "x",
             "message": message(BEN),
         },
         "my_chat_member": {
-            "chat": GROUP,
-            "from": sender,
+            "chat": TELEGRAM_GROUP,
+            "from": ANA,
             "date": 1764000000,
-            "old_chat_member": member,
-            "new_chat_member": member,
+            "old_chat_member": MEMBER,
+            "new_chat_member": MEMBER,
         },
-        "inline_query": {"id": "98", "from": sender, "query": "x", "offset": ""},
-    }
-    return [pytest.param({"update_id": 1, kind: body}, id=kind) for kind, body in kinds.items()]
+        "inline_query": {"id": "98", "from": ANA, "query": "x", "offset": ""},
+    }.items()
+]
 
 
 NO_SENDER = [
-    pytest.param({"update_id": 1, "channel_post": message(None, CHANNEL)}, id="channel_post"),
-    pytest.param({"update_id": 1, "message": message(None, GROUP)}, id="message"),
+    pytest.param(
+        {"update_id": 1, "channel_post": message(None, TELEGRAM_CHANNEL)}, id="channel_post"
+    ),
+    pytest.param({"update_id": 1, "message": message(None, TELEGRAM_GROUP)}, id="message"),
     pytest.param({"update_id": 1}, id="kind unknown to aiogram"),
 ]
 
@@ -76,18 +80,18 @@ def acting_router() -> Router:
 
 @pytest.fixture(autouse=True)
 def canned_answers(telegram: FakeTelegram) -> None:
-    telegram.answer(SendMessage, True)
+    telegram.answer(SendMessage, Message.model_validate(message(None)))
 
 
-def settings(monkeypatch: pytest.MonkeyPatch, allowed_users: str | None) -> Settings:
-    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "4200000042:TEST")
-    monkeypatch.setenv("CHANNEL_API_KEY", "channel-key")
-    monkeypatch.setenv("BACKEND_URL", "http://backend:3000")
-    if allowed_users is None:
-        monkeypatch.delenv("ALLOWED_USERS", raising=False)
-    else:
-        monkeypatch.setenv("ALLOWED_USERS", allowed_users)
-    return Settings()
+def allowlist(monkeypatch: pytest.MonkeyPatch, allowed_users: str | None) -> frozenset[int]:
+    set_settings(monkeypatch, ALLOWED_USERS=allowed_users)
+    return Settings().allowed_users
+
+
+def assert_no_trace(telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput) -> None:
+    assert telegram.calls == []
+    assert backend.calls == []
+    assert logs.getvalue() == ""
 
 
 async def feed_to_acting_bot(
@@ -99,7 +103,7 @@ async def feed_to_acting_bot(
     await dispatcher.feed_update(bot, Update.model_validate(update))
 
 
-@pytest.mark.parametrize("update", updates_from(ANA))
+@pytest.mark.parametrize("update", UPDATES_FROM_ANA)
 async def test_a_sender_on_the_allowlist_gets_through(
     update: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
@@ -108,7 +112,7 @@ async def test_a_sender_on_the_allowlist_gets_through(
     backend: FakeBackend,
     logs: LogOutput,
 ) -> None:
-    allowed = settings(monkeypatch, " 5550009, 5550001 ,").allowed_users
+    allowed = allowlist(monkeypatch, " 5550009, 5550001 ,")
 
     await feed_to_acting_bot(update, allowed, bot, backend)
 
@@ -125,7 +129,7 @@ async def test_a_sender_on_the_allowlist_gets_through(
         pytest.param(None, id="missing"),
     ],
 )
-@pytest.mark.parametrize("update", updates_from(ANA))
+@pytest.mark.parametrize("update", UPDATES_FROM_ANA)
 async def test_a_sender_outside_the_allowlist_leaves_no_trace(
     update: dict[str, Any],
     allowed_users: str | None,
@@ -135,13 +139,11 @@ async def test_a_sender_outside_the_allowlist_leaves_no_trace(
     backend: FakeBackend,
     logs: LogOutput,
 ) -> None:
-    allowed = settings(monkeypatch, allowed_users).allowed_users
+    allowed = allowlist(monkeypatch, allowed_users)
 
     await feed_to_acting_bot(update, allowed, bot, backend)
 
-    assert telegram.calls == []
-    assert backend.calls == []
-    assert logs.getvalue() == ""
+    assert_no_trace(telegram, backend, logs)
 
 
 @pytest.mark.parametrize("update", NO_SENDER)
@@ -154,12 +156,10 @@ async def test_an_update_with_no_sender_leaves_no_trace(
 ) -> None:
     await feed_to_acting_bot(update, frozenset({5550001, 5550002}), bot, backend)
 
-    assert telegram.calls == []
-    assert backend.calls == []
-    assert logs.getvalue() == ""
+    assert_no_trace(telegram, backend, logs)
 
 
-@pytest.mark.parametrize("update", updates_from(ANA))
+@pytest.mark.parametrize("update", UPDATES_FROM_ANA)
 async def test_an_update_the_bot_does_not_act_on_leaves_no_trace(
     update: dict[str, Any],
     bot: Bot,
@@ -173,6 +173,4 @@ async def test_an_update_the_bot_does_not_act_on_leaves_no_trace(
 
     await dispatcher.feed_update(bot, Update.model_validate(update))
 
-    assert telegram.calls == []
-    assert backend.calls == []
-    assert logs.getvalue() == ""
+    assert_no_trace(telegram, backend, logs)
