@@ -1,0 +1,129 @@
+"""Checks requests and responses against contracts/channel-api.yaml."""
+
+import json
+import re
+from collections.abc import Mapping
+from functools import cache
+from pathlib import Path
+from typing import Any
+
+import httpx
+import yaml
+from jsonschema import Draft202012Validator
+from referencing import Registry
+from referencing.jsonschema import DRAFT202012
+
+CONTRACT_PATH = Path(__file__).parents[2] / "contracts" / "channel-api.yaml"
+CONTRACT_URI = "urn:kitty:channel-api"
+
+
+class ContractViolation(AssertionError):
+    """A request or a response doesn't match the YAML."""
+
+
+@cache
+def document() -> dict[str, Any]:
+    loaded: dict[str, Any] = yaml.safe_load(CONTRACT_PATH.read_text(encoding="utf-8"))
+    return loaded
+
+
+@cache
+def _registry() -> Registry[Any]:
+    resource = DRAFT202012.create_resource(document())
+    registry: Registry[Any] = Registry().with_resource(CONTRACT_URI, resource)
+    return registry
+
+
+def check_request(operation_id: str, request: httpx.Request) -> None:
+    """Fail unless the request is one the YAML allows for this operation."""
+    path, method, pointer, operation = _find_operation(operation_id)
+    if (request.method, request.url.path) != (method.upper(), path):
+        raise ContractViolation(
+            f"{operation_id} is {method.upper()} {path}, not {request.method} {request.url.path}"
+        )
+    _check_security(operation, request)
+    for index, declared in enumerate(operation.get("parameters", [])):
+        parameter, parameter_pointer = _resolve(declared, f"{pointer}/parameters/{index}")
+        if parameter["in"] != "header":
+            raise NotImplementedError(f"{parameter['in']} parameters aren't checked yet")
+        _check_header(parameter["name"], parameter, parameter_pointer, request.headers)
+    _check_body(operation.get("requestBody"), f"{pointer}/requestBody", request)
+
+
+def check_response(operation_id: str, response: httpx.Response) -> None:
+    """Fail unless the response is one the YAML allows for this operation."""
+    _, _, pointer, operation = _find_operation(operation_id)
+    status = str(response.status_code)
+    if status not in operation["responses"]:
+        raise ContractViolation(f"{operation_id} never answers {status}")
+    declared, response_pointer = _resolve(
+        operation["responses"][status], f"{pointer}/responses/{status}"
+    )
+    for name, declared_header in declared.get("headers", {}).items():
+        header, header_pointer = _resolve(declared_header, f"{response_pointer}/headers/{name}")
+        _check_header(name, header, header_pointer, response.headers)
+    _check_body(declared, response_pointer, response)
+
+
+def _find_operation(operation_id: str) -> tuple[str, str, str, dict[str, Any]]:
+    for path, operations in document()["paths"].items():
+        for method, operation in operations.items():
+            if isinstance(operation, dict) and operation.get("operationId") == operation_id:
+                return path, method, f"#/paths/{_escape(path)}/{method}", operation
+    raise LookupError(f"No operation {operation_id} in {CONTRACT_PATH.name}")
+
+
+def _resolve(node: dict[str, Any], pointer: str) -> tuple[dict[str, Any], str]:
+    while "$ref" in node:
+        pointer = node["$ref"]
+        node = _registry().resolver(CONTRACT_URI).lookup(pointer).contents
+    return node, pointer
+
+
+def _check_security(operation: dict[str, Any], request: httpx.Request) -> None:
+    needs_key = bool(operation.get("security", document()["security"]))
+    authorization = request.headers.get("Authorization")
+    if needs_key and not re.fullmatch(r"Bearer \S+", authorization or ""):
+        raise ContractViolation("The request has no Channel API key as a Bearer token")
+    if not needs_key and authorization is not None:
+        raise ContractViolation("The request sends a Channel API key to a public operation")
+
+
+def _check_header(
+    name: str, declared: dict[str, Any], pointer: str, headers: Mapping[str, str]
+) -> None:
+    if name in headers:
+        _validate(headers[name], f"{pointer}/schema", name)
+    elif declared.get("required", False):
+        raise ContractViolation(f"The {name} header is missing")
+
+
+def _check_body(
+    declared: dict[str, Any] | None, pointer: str, message: httpx.Request | httpx.Response
+) -> None:
+    content = (declared or {}).get("content", {})
+    if not content:
+        if message.content:
+            raise ContractViolation("The body must be empty")
+        return
+    media_type = message.headers.get("Content-Type", "").partition(";")[0].strip()
+    if media_type not in content:
+        raise ContractViolation(f"The media type {media_type!r} isn't one of {list(content)}")
+    _validate(
+        json.loads(message.content), f"{pointer}/content/{_escape(media_type)}/schema", "body"
+    )
+
+
+def _validate(value: object, pointer: str, what: str) -> None:
+    validator = Draft202012Validator(
+        {"$ref": f"{CONTRACT_URI}{pointer}"},
+        registry=_registry(),
+        format_checker=Draft202012Validator.FORMAT_CHECKER,
+    )
+    problems = [f"{error.json_path}: {error.message}" for error in validator.iter_errors(value)]
+    if problems:
+        raise ContractViolation(f"{what} doesn't match the contract: {'; '.join(problems)}")
+
+
+def _escape(token: str) -> str:
+    return token.replace("~", "~0").replace("/", "~1")

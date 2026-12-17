@@ -1,0 +1,52 @@
+"""The dispatcher, and the first handler that every update goes through."""
+
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+from aiogram import BaseMiddleware, Dispatcher
+from aiogram.dispatcher.middlewares.user_context import EVENT_FROM_USER_KEY
+from aiogram.types import TelegramObject, Update
+
+from kitty_bot.backend import BackendClient
+
+
+def acts_on(update: Update) -> bool:
+    """Say if the bot does something with this update. It drops every other one (ADR 0008).
+
+    The bot acts on nothing yet. A ticket that adds a handler adds its updates here.
+    """
+    return False
+
+
+class FirstHandler(BaseMiddleware):
+    """Drops an update without a trace: no Bot API call, no backend request, no log line."""
+
+    def __init__(self, allowed_users: frozenset[int], acts_on: Callable[[Update], bool]) -> None:
+        self._allowed_users = allowed_users
+        self._acts_on = acts_on
+
+    async def __call__(
+        self,
+        handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]],
+        event: TelegramObject,
+        data: dict[str, Any],
+    ) -> Any:
+        sender = data.get(EVENT_FROM_USER_KEY)
+        if sender is None or sender.id not in self._allowed_users:
+            return None
+        if not isinstance(event, Update) or not self._acts_on(event):
+            return None
+        return await handler(event, data)
+
+
+def build_dispatcher(
+    allowed_users: frozenset[int],
+    backend: BackendClient,
+    *,
+    acts_on: Callable[[Update], bool] = acts_on,
+) -> Dispatcher:
+    """Build the dispatcher. Handlers get the backend client as their `backend` argument."""
+    # aiogram's FSM middleware would read the storage before the first handler runs.
+    dispatcher = Dispatcher(disable_fsm=True, backend=backend)
+    dispatcher.update.outer_middleware(FirstHandler(allowed_users, acts_on))
+    return dispatcher

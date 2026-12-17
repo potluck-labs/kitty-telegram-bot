@@ -1,0 +1,95 @@
+"""The checks the bot runs before it starts polling, and what it does when they fail."""
+
+import asyncio
+
+import pytest
+from aiogram import Bot
+from aiogram.methods import GetMe, GetUpdates
+
+from kitty_bot.app import run
+from kitty_bot.dispatcher import build_dispatcher
+from tests.harness.backend import FakeBackend
+from tests.harness.logs import LogOutput
+from tests.harness.telegram import FakeTelegram, bot_user
+
+
+async def start_and_stop(bot: Bot, telegram: FakeTelegram, backend: FakeBackend) -> int:
+    """Run the bot until it has polled Telegram once, or until it stops on its own."""
+    dispatcher = build_dispatcher(frozenset(), backend)
+    running = asyncio.create_task(run(bot, dispatcher, backend))
+    polled = asyncio.create_task(telegram.polled.wait())
+    async with asyncio.timeout(5):
+        await asyncio.wait({running, polled}, return_when=asyncio.FIRST_COMPLETED)
+        if polled.done() and not running.done():
+            await dispatcher.stop_polling()
+        polled.cancel()
+        return await running
+
+
+async def test_privacy_mode_off_stops_the_bot(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
+) -> None:
+    telegram.answer(GetMe, bot_user(can_read_all_group_messages=True))
+
+    exit_code = await start_and_stop(bot, telegram, backend)
+
+    assert exit_code != 0
+    assert [type(call) for call in telegram.calls] == [GetMe]
+    [reason] = logs.messages("ERROR")
+    assert "privacy mode" in reason
+
+
+async def test_the_bot_polls_when_its_contract_equals_the_backends(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
+) -> None:
+    exit_code = await start_and_stop(bot, telegram, backend)
+
+    assert exit_code == 0
+    assert [type(call) for call in telegram.calls] == [GetMe, GetUpdates]
+    assert backend.calls == ["getHealth"]
+    assert {line["level"] for line in logs.lines()} == {"INFO"}
+
+
+async def test_an_older_backend_contract_logs_a_warning(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
+) -> None:
+    backend.answer_health("0.99.0")
+
+    assert await start_and_stop(bot, telegram, backend) == 0
+
+    [warning] = [line for line in logs.lines() if line["level"] == "WARNING"]
+    assert warning["backend_version"] == "0.99.0"
+
+
+async def test_a_newer_backend_contract_logs_no_warning(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
+) -> None:
+    backend.answer_health("99.0.0")
+
+    assert await start_and_stop(bot, telegram, backend) == 0
+
+    assert logs.messages("WARNING") == []
+
+
+@pytest.mark.parametrize("failure", ["no answer", "no database"])
+async def test_an_unhealthy_backend_logs_a_warning_and_the_bot_still_starts(
+    failure: str, bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
+) -> None:
+    if failure == "no answer":
+        backend.stop_answering()
+    else:
+        backend.answer_health("99.0.0", ok=False)
+
+    assert await start_and_stop(bot, telegram, backend) == 0
+
+    assert GetUpdates in [type(call) for call in telegram.calls]
+    assert len(logs.messages("WARNING")) == 1
+
+
+async def test_the_startup_logs_hold_no_telegram_id_username_or_first_name(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
+) -> None:
+    await start_and_stop(bot, telegram, backend)
+
+    for personal in ("4200000042", "kitty_test_bot", "Kitty test bot"):
+        assert personal not in logs.getvalue()
