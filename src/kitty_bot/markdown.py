@@ -13,7 +13,7 @@ from markdown_it import MarkdownIt
 from markdown_it.tree import SyntaxTreeNode
 
 # With `html` off, a tag in the Markdown is shown as it is written.
-_PARSER = MarkdownIt("commonmark", {"html": False})
+_PARSER = MarkdownIt("commonmark", {"html": False}).enable("table")
 
 # The longest text of one message. Telegram counts it, and entity offsets, in UTF-16 code units.
 _MAX_UNITS = 4096
@@ -27,7 +27,7 @@ class FormattedText(NamedTuple):
 
 
 def to_telegram(markdown: str) -> list[FormattedText]:
-    """Turn CommonMark into as many messages as it needs. Without any text, it needs none."""
+    """Turn CommonMark and tables into as many messages as needed. No text needs no message."""
     document = SyntaxTreeNode(_PARSER.parse(markdown))
     text, entities = _blocks(document, separator="\n\n").render()
     messages = []
@@ -84,6 +84,8 @@ def _block(node: SyntaxTreeNode, depth: int) -> Text:
             return BlockQuote(_blocks(node, separator="\n\n"))
         case "fence" | "code_block":
             return Pre(node.content.rstrip("\n"))
+        case "table":
+            return _table(node)
         case "hr":
             return Text("───")
         case _:
@@ -101,6 +103,26 @@ def _list(node: SyntaxTreeNode, depth: int) -> Text:
         for number, item in enumerate(node.children, first)
     ]
     return _join(items, "\n")
+
+
+def _table(node: SyntaxTreeNode) -> Text:
+    """Write each row as lines of `header: cell`. Telegram has no tables in a text message."""
+    head, *bodies = node.children
+    headers = [_inline(cell) for cell in head.children[0].children]
+    rows = [row for body in bodies for row in body.children]
+    if not rows:
+        return _join(headers, "\n")
+    return _join((_row(headers, row) for row in rows), "\n\n")
+
+
+def _row(headers: list[Text], row: SyntaxTreeNode) -> Text:
+    cells = [(header, _inline(cell)) for header, cell in zip(headers, row.children, strict=True)]
+    lines = [
+        Text(Bold(header, ":"), " ", cell) if len(header) else cell
+        for header, cell in cells
+        if len(cell)
+    ]
+    return _join(lines, "\n")
 
 
 def _inline(node: SyntaxTreeNode) -> Text:

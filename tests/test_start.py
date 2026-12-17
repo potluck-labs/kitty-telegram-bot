@@ -244,3 +244,52 @@ async def test_text_with_no_place_to_break_is_split_at_the_limit(
     texts = [call.text for call in sent(telegram)]
     assert [len(text) for text in texts] == sizes
     assert "".join(texts) == markdown
+
+
+async def test_a_table_in_the_notice_becomes_one_block_of_lines_for_each_row(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    table = """\
+| Data | Why | Kept for |
+|---|:-:|--:|
+| Your **name** | To show it to Members | Until Erasure |
+| Amounts \\| dates | | 10 years |
+"""
+    backend.answer_privacy_notice(1, f"What we keep:\n\n{table}\nNothing else.")
+
+    await send("/start", bot, backend)
+
+    [notice] = sent(telegram)
+    assert (
+        notice.text
+        == """\
+What we keep:
+
+Data: Your name
+Why: To show it to Members
+Kept for: Until Erasure
+
+Data: Amounts | dates
+Kept for: 10 years
+
+Nothing else."""
+    )
+    assert formatted(notice) == [
+        ("bold", "Data:"),
+        ("bold", "name"),
+        ("bold", "Why:"),
+        ("bold", "Kept for:"),
+        ("bold", "Data:"),
+        ("bold", "Kept for:"),
+    ]
+
+
+async def test_a_table_with_only_a_header_row_keeps_its_text(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    backend.answer_privacy_notice(1, "| Data | Why |\n|---|---|")
+
+    await send("/start", bot, backend)
+
+    [notice] = sent(telegram)
+    assert notice.text == "Data\nWhy"
