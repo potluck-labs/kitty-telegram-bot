@@ -2,6 +2,8 @@
 
 from typing import Any
 
+from aiogram.types import Update
+
 from tests.harness.backend import FakeBackend
 from tests.harness.logs import LogOutput
 from tests.harness.telegram import FakeTelegram
@@ -17,6 +19,18 @@ def message(
 ) -> dict[str, Any]:
     raw = {"message_id": 7, "date": 1764000000, "chat": chat, "text": text}
     return raw if sender is None else raw | {"from": sender}
+
+
+def tap(data: str | None, sender: dict[str, Any] = ANA) -> Update:
+    """Build the update of a tap on a button in the sender's private chat."""
+    query = {
+        "id": "4382bfdwdsb323b2d9",
+        "from": sender,
+        "chat_instance": "1",
+        "data": data,
+        "message": message(None, {"id": sender["id"], "type": "private"}),
+    }
+    return Update.model_validate({"update_id": 1, "callback_query": query})
 
 
 def assert_no_trace(telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput) -> None:

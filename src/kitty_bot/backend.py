@@ -203,14 +203,10 @@ class HttpBackendClient:
 
 def _can_succeed_later(response: httpx.Response) -> bool:
     """Say if the same request can still succeed later. Any other response is an answer."""
-    if response.status_code >= 500:
-        return True
+    if response.status_code != 409:
+        return response.status_code >= 500
     problem = _problem(response)
-    return (
-        response.status_code == 409
-        and problem is not None
-        and problem.code == "request_in_progress"
-    )
+    return problem is not None and problem.code == "request_in_progress"
 
 
 def _no_readable_answer() -> BackendError:

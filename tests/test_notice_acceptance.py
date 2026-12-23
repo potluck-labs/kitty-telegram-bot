@@ -16,7 +16,7 @@ from tests.harness.backend import ACCEPTED_NOTICE, BACKEND_URL, FakeBackend, pro
 from tests.harness.contract import check_request
 from tests.harness.logs import LogOutput
 from tests.harness.telegram import FakeTelegram, buttons
-from tests.harness.updates import ANA, PRIVATE, TELEGRAM_GROUP, message
+from tests.harness.updates import ANA, PRIVATE, TELEGRAM_GROUP, message, tap
 
 NOT_ACCEPTED = problem(403, "notice_not_accepted", current_version=4)
 OUTDATED = problem(422, "validation_failed", {"version": "notice_version_outdated"})
@@ -45,18 +45,11 @@ async def send_command(bot: Bot, backend: FakeBackend, chat: dict[str, Any] = PR
     await dispatcher.feed_update(bot, Update.model_validate(update))
 
 
-async def tap(
+async def feed_tap(
     data: str | None, bot: Bot, backend: BackendClient, sender: dict[str, Any] = ANA
 ) -> None:
-    query = {
-        "id": "4382bfdwdsb323b2d9",
-        "from": sender,
-        "chat_instance": "1",
-        "data": data,
-        "message": message(None, {"id": sender["id"], "type": "private"}),
-    }
-    update = Update.model_validate({"update_id": 2, "callback_query": query})
-    await build_dispatcher(frozenset({sender["id"]}), backend).feed_update(bot, update)
+    dispatcher = build_dispatcher(frozenset({sender["id"]}), backend)
+    await dispatcher.feed_update(bot, tap(data, sender))
 
 
 def sent(telegram: FakeTelegram) -> list[SendMessage]:
@@ -78,7 +71,7 @@ async def test_a_user_who_must_accept_the_notice_sees_it_agrees_and_is_asked_to_
     assert notice.text == "Kitty keeps your name."
     assert buttons(notice) == [("I agree", "accept_notice:4")]
 
-    await tap(buttons(notice)[0][1], bot, backend)
+    await feed_tap(buttons(notice)[0][1], bot, backend)
 
     assert backend.calls == ["getDirectory", "getPrivacyNotice", "acceptNotice"]
     [_, reply] = sent(telegram)
@@ -99,7 +92,7 @@ async def test_the_tap_sends_the_accepted_version_for_the_sender(
         return_value=ACCEPTED_NOTICE
     )
 
-    await tap("accept_notice:4", bot, http_backend, ANA | {"username": username})
+    await feed_tap("accept_notice:4", bot, http_backend, ANA | {"username": username})
 
     request = route.calls.last.request
     check_request("acceptNotice", request)
@@ -117,7 +110,7 @@ async def test_an_outdated_version_on_the_tap_shows_the_current_notice_with_a_ne
     backend.refuse_notice_acceptance(OUTDATED)
     backend.answer_privacy_notice(5, "Kitty keeps your name and currency.")
 
-    await tap("accept_notice:4", bot, backend)
+    await feed_tap("accept_notice:4", bot, backend)
 
     assert backend.calls == ["acceptNotice", "getPrivacyNotice"]
     [notice] = sent(telegram)
@@ -175,7 +168,7 @@ async def test_a_tap_leaves_no_personal_data_in_the_logs(
         "username": "zeph_quill",
     }
 
-    await tap("accept_notice:4", bot, http_backend, sender)
+    await feed_tap("accept_notice:4", bot, http_backend, sender)
 
     assert logs.messages("WARNING") == warnings
     for personal in ("7391846205", "Zephyrine", "zeph_quill"):
@@ -187,7 +180,7 @@ async def test_a_failed_acceptance_gets_a_short_error_and_logs_the_code(
 ) -> None:
     backend.refuse_notice_acceptance(problem(409, "request_in_progress"))
 
-    await tap("accept_notice:4", bot, backend)
+    await feed_tap("accept_notice:4", bot, backend)
 
     [error] = sent(telegram)
     assert error.text == "Something went wrong on our side. Please send your command again shortly."

@@ -18,9 +18,9 @@ from aiogram.types import (
     User,
 )
 
-from kitty_bot.backend import Actor, BackendClient, BackendError, NoticeNotAccepted
+from kitty_bot.backend import BackendClient, BackendError, NoticeNotAccepted
 from kitty_bot.markdown import to_telegram
-from kitty_bot.taps import answer_tap
+from kitty_bot.taps import actor_of, answer_tap, idempotency_key_of
 
 logger = logging.getLogger(__name__)
 
@@ -83,12 +83,12 @@ async def show_new_notice(
     await _send_new_notice(bot, event_from_user, backend)
 
 
-async def _send_new_notice(bot: Bot, user: User, backend: BackendClient) -> None:
+async def _send_new_notice(bot: Bot, sender: User, backend: BackendClient) -> None:
     # A private chat has the same id as the person. The command can come from a group, but the
-    # button is for this User alone.
+    # button is for the sender alone.
     await send_notice(
         bot,
-        user.id,
+        sender.id,
         backend,
         agree_to=lambda version: AgreeToNewNotice(notice_version=version),
         on_failure=BACKEND_FAILED,
@@ -103,9 +103,9 @@ async def accept_notice(
     sender = query.from_user
     try:
         await backend.accept_notice(
-            Actor(channel_user_id=str(sender.id), username=sender.username),
+            actor_of(query),
             notice_version=callback_data.notice_version,
-            idempotency_key=f"tg:cb:{query.id}",
+            idempotency_key=idempotency_key_of(query),
         )
     except BackendError as error:
         if "notice_version_outdated" in error.field_codes:

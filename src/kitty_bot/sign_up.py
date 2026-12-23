@@ -8,9 +8,9 @@ from aiogram.enums import ChatType
 from aiogram.filters.callback_data import CallbackData
 from aiogram.types import CallbackQuery, Message
 
-from kitty_bot.backend import Actor, BackendClient, BackendError
+from kitty_bot.backend import BackendClient, BackendError
 from kitty_bot.privacy_notice import send_notice
-from kitty_bot.taps import answer_tap
+from kitty_bot.taps import actor_of, answer_tap, idempotency_key_of
 
 logger = logging.getLogger(__name__)
 
@@ -62,10 +62,10 @@ async def sign_up(
     sender = query.from_user
     try:
         await backend.create_user(
-            Actor(channel_user_id=str(sender.id), username=sender.username),
+            actor_of(query),
             notice_version=callback_data.notice_version,
             first_name=sender.first_name,
-            idempotency_key=f"tg:cb:{query.id}",
+            idempotency_key=idempotency_key_of(query),
         )
     except BackendError as error:
         if "notice_version_outdated" in error.field_codes:

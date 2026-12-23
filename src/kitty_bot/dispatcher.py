@@ -10,9 +10,9 @@ from aiogram.types import TelegramObject, Update
 from kitty_bot.backend import BackendClient
 from kitty_bot.privacy_notice import AgreeToNewNotice, privacy_notice_router
 from kitty_bot.sign_up import AgreeToSignUp, is_private_start, sign_up_router
-from kitty_bot.taps import is_tap_on
+from kitty_bot.taps import is_tap_with
 
-BUTTONS = (AgreeToSignUp, AgreeToNewNotice)
+BUTTON_DATA = (AgreeToSignUp, AgreeToNewNotice)
 
 
 def bot_acts_on(update: Update) -> bool:
@@ -21,7 +21,7 @@ def bot_acts_on(update: Update) -> bool:
     A ticket that adds a handler adds its updates here.
     """
     if update.callback_query is not None:
-        return any(is_tap_on(button, update.callback_query) for button in BUTTONS)
+        return any(is_tap_with(data_type, update.callback_query) for data_type in BUTTON_DATA)
     return update.message is not None and is_private_start(update.message)
 
 
