@@ -8,7 +8,7 @@ import pytest
 import respx
 from aiogram import Bot
 from aiogram.methods import AnswerCallbackQuery, SendMessage
-from aiogram.types import Message, Update
+from aiogram.types import Message
 
 from kitty_bot.backend import BackendClient, HttpBackendClient
 from kitty_bot.dispatcher import build_dispatcher
@@ -17,7 +17,7 @@ from tests.harness.contract import check_request, check_response
 from tests.harness.logs import LogOutput
 from tests.harness.telegram import FakeTelegram, buttons
 from tests.harness.time import FakeTime
-from tests.harness.updates import ANA, message
+from tests.harness.updates import ANA, message, tap
 
 
 @pytest.fixture(autouse=True)
@@ -34,15 +34,9 @@ def sign_up_route(respx_mock: respx.MockRouter) -> respx.Route:
 
 async def tap_agree(bot: Bot, backend: BackendClient, sender: dict[str, Any] = ANA) -> None:
     """Tap the button of a notice with version 3."""
-    query = {
-        "id": "4382bfdwdsb323b2d9",
-        "from": sender,
-        "chat_instance": "1",
-        "data": "sign_up:3",
-        "message": message(None, {"id": sender["id"], "type": "private"}),
-    }
-    update = Update.model_validate({"update_id": 1, "callback_query": query})
-    await build_dispatcher(frozenset({sender["id"]}), backend).feed_update(bot, update)
+    await build_dispatcher(frozenset({sender["id"]}), backend).feed_update(
+        bot, tap("sign_up:3", sender)
+    )
 
 
 def replies(telegram: FakeTelegram) -> list[SendMessage]:

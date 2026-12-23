@@ -14,9 +14,10 @@ from kitty_bot.backend import (
     BackendError,
     Health,
     HttpBackendClient,
+    NoticeNotAccepted,
 )
 from kitty_bot.channel_api.models import NoticeVersion, PrivacyNotice
-from tests.harness.backend import BACKEND_URL, CREATED_USER, problem
+from tests.harness.backend import ACCEPTED_NOTICE, BACKEND_URL, CREATED_USER, problem
 from tests.harness.contract import check_request, check_response
 from tests.harness.time import FakeTime
 
@@ -193,6 +194,53 @@ async def test_a_sign_up_with_no_usable_answer_is_a_backend_error(
         await sign_up(http_backend)
 
     assert failure.value.code is None
+
+
+async def test_a_notice_acceptance_sends_the_actor_the_key_and_the_agreed_version(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    check_response("acceptNotice", ACCEPTED_NOTICE)
+    route = respx_mock.post(f"{BACKEND_URL}/v1/me/notice-acceptances").mock(
+        return_value=ACCEPTED_NOTICE
+    )
+
+    await http_backend.accept_notice(ANA, notice_version=4, idempotency_key="tg:cb:99")
+
+    request = route.calls.last.request
+    check_request("acceptNotice", request)
+    assert request.headers["Authorization"] == "Bearer channel-key"
+    assert request.headers["Kitty-Actor"] == "5550001"
+    assert request.headers["Kitty-Actor-Username"] == "ana_berlin"
+    assert request.headers["Idempotency-Key"] == "tg:cb:99"
+    assert json.loads(request.content) == {"version": 4}
+
+
+async def test_a_refused_notice_acceptance_says_why(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    outdated = problem(422, "validation_failed", {"version": "notice_version_outdated"})
+    check_response("acceptNotice", outdated)
+    respx_mock.post(f"{BACKEND_URL}/v1/me/notice-acceptances").mock(return_value=outdated)
+
+    with pytest.raises(BackendError) as refusal:
+        await http_backend.accept_notice(ANA, notice_version=4, idempotency_key="tg:cb:99")
+
+    assert refusal.value.field_codes == {"notice_version_outdated"}
+
+
+async def test_a_notice_the_user_has_not_accepted_is_not_a_backend_error(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    refusal = problem(403, "notice_not_accepted", current_version=4)
+    # No operation that the client has today can answer this, so any of them stands in.
+    check_response("getDirectory", refusal)
+    respx_mock.post(f"{BACKEND_URL}/v1/users").mock(return_value=refusal)
+
+    with pytest.raises(NoticeNotAccepted) as raised:
+        await sign_up(http_backend)
+
+    # A handler that catches BackendError must let this one through to the dispatcher.
+    assert not isinstance(raised.value, BackendError)
 
 
 NO_ANSWER = httpx.ConnectError("refused")

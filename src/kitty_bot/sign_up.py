@@ -5,12 +5,12 @@ import re
 
 from aiogram import Bot, Router
 from aiogram.enums import ChatType
-from aiogram.exceptions import TelegramAPIError
 from aiogram.filters.callback_data import CallbackData
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.types import CallbackQuery, Message
 
-from kitty_bot.backend import Actor, BackendClient, BackendError
-from kitty_bot.markdown import to_telegram
+from kitty_bot.backend import BackendClient, BackendError
+from kitty_bot.privacy_notice import send_notice
+from kitty_bot.taps import actor_of, answer_tap, idempotency_key_of
 
 logger = logging.getLogger(__name__)
 
@@ -31,15 +31,6 @@ def is_private_start(message: Message) -> bool:
     return message.chat.type == ChatType.PRIVATE and is_start is not None
 
 
-def is_agree_tap(query: CallbackQuery) -> bool:
-    """Say if this is a tap on the "I agree" button."""
-    try:
-        AgreeToSignUp.unpack(query.data or "")
-    except TypeError, ValueError:
-        return False
-    return True
-
-
 def sign_up_router() -> Router:
     """Build a new router, because aiogram lets each one join only one dispatcher."""
     router = Router()
@@ -54,27 +45,12 @@ async def show_notice(message: Message, bot: Bot, backend: BackendClient) -> Non
 
 
 async def _send_notice(bot: Bot, chat_id: int, backend: BackendClient) -> None:
-    try:
-        notice = await backend.get_privacy_notice()
-        parts = to_telegram(notice.markdown)
-        if not parts:
-            raise BackendError("the privacy notice has no text")
-    except BackendError:
-        logger.warning("The bot got no privacy notice to show", exc_info=True)
-        await bot.send_message(chat_id, BACKEND_FAILED)
-        return
-    agree = InlineKeyboardButton(
-        text="I agree", callback_data=AgreeToSignUp(notice_version=notice.version.root).pack()
-    )
-    *before, last = parts
-    for part in before:
-        await bot.send_message(chat_id, part.text, entities=part.entities, parse_mode=None)
-    await bot.send_message(
+    await send_notice(
+        bot,
         chat_id,
-        last.text,
-        entities=last.entities,
-        parse_mode=None,
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[agree]]),
+        backend,
+        agree_to=lambda version: AgreeToSignUp(notice_version=version),
+        on_failure=BACKEND_FAILED,
     )
 
 
@@ -82,18 +58,14 @@ async def sign_up(
     query: CallbackQuery, callback_data: AgreeToSignUp, bot: Bot, backend: BackendClient
 ) -> None:
     """Sign the sender up with the notice version that they agreed to."""
-    try:
-        await query.answer()
-    except TelegramAPIError:
-        # Telegram refuses an answer to an old tap, such as one from before a restart.
-        logger.warning("The bot couldn't answer a tap", exc_info=True)
+    await answer_tap(query)
     sender = query.from_user
     try:
         await backend.create_user(
-            Actor(channel_user_id=str(sender.id), username=sender.username),
+            actor_of(query),
             notice_version=callback_data.notice_version,
             first_name=sender.first_name,
-            idempotency_key=f"tg:cb:{query.id}",
+            idempotency_key=idempotency_key_of(query),
         )
     except BackendError as error:
         if "notice_version_outdated" in error.field_codes:
