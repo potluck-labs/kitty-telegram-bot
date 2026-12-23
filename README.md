@@ -17,10 +17,13 @@ uv run --env-file .env kitty-bot
 | `CHANNEL_API_KEY` | The key that tells the backend which Channel calls. |
 | `BACKEND_URL` | The backend with its port, such as `http://backend:<port>`. |
 | `ALLOWED_USERS` | Comma-separated Telegram user ids. The bot ignores everyone else. Empty or missing allows no one. |
+| `SENTRY_DSN` | Optional. The DSN of the bot's Sentry project, which must be in the EU data region (`.ingest.de.sentry.io`). Empty or missing reports no crashes. |
 
 Each setting can also be a file in `/run/secrets`, named like `channel_api_key`. An environment variable wins over a file.
 
 `ALLOWED_USERS` is personal data. Never commit it.
+
+A crash report says the type of each exception and the files, functions, and lines it went through. It leaves out exception messages, local variables, and log text, because they can hold personal data.
 
 ## Work on it
 

@@ -12,7 +12,8 @@ GOOD = {
 
 def set_settings(monkeypatch: pytest.MonkeyPatch, **changes: str | None) -> None:
     """Set the environment variables of the bot. A change to `None` leaves one out."""
-    for name, value in (GOOD | changes).items():
+    # A DSN in the developer's own shell must not reach a test.
+    for name, value in ({"SENTRY_DSN": None} | GOOD | changes).items():
         if value is None:
             monkeypatch.delenv(name, raising=False)
         else:

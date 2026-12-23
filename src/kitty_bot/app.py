@@ -7,19 +7,24 @@ import time
 
 from aiogram import Bot, Dispatcher
 from pydantic import ValidationError
+from sentry_sdk.transport import Transport
 
 from kitty_bot.backend import ApiVersion, BackendClient, BackendError, HttpBackendClient, open_http
 from kitty_bot.channel_api import CONTRACT_VERSION
 from kitty_bot.config import Settings
 from kitty_bot.dispatcher import build_dispatcher
+from kitty_bot.error_tracker import start_error_tracker
 from kitty_bot.logs import configure_logging
 from kitty_bot.telegram import TelegramSession
 
 logger = logging.getLogger(__name__)
 
 
-def main() -> int:
-    """Run the bot until it stops, and return the exit code of the process."""
+def main(sentry: Transport | None = None) -> int:
+    """Run the bot until it stops, and return the exit code of the process.
+
+    A test passes `sentry` to receive the events. Without it, they go to the DSN.
+    """
     configure_logging(sys.stdout)
     try:
         settings = Settings()
@@ -27,6 +32,8 @@ def main() -> int:
         names = sorted({str(problem["loc"][0]).upper() for problem in error.errors()})
         logger.critical("These settings are missing or wrong", extra={"settings": names})
         return 1
+    if settings.sentry_dsn is not None:
+        start_error_tracker(settings.sentry_dsn.get_secret_value(), sentry)
     try:
         return asyncio.run(_run_with(settings))
     except Exception:
