@@ -20,10 +20,10 @@ from kitty_bot.telegram import TelegramSession
 logger = logging.getLogger(__name__)
 
 
-def main(sentry: Transport | None = None) -> int:
+def main(transport: Transport | None = None) -> int:
     """Run the bot until it stops, and return the exit code of the process.
 
-    A test passes `sentry` to receive the events. Without it, they go to the DSN.
+    A test passes a `transport` to receive the crash reports. Without it, they go to the DSN.
     """
     configure_logging(sys.stdout)
     try:
@@ -33,7 +33,7 @@ def main(sentry: Transport | None = None) -> int:
         logger.critical("These settings are missing or wrong", extra={"settings": names})
         return 1
     if settings.sentry_dsn is not None:
-        start_error_tracker(settings.sentry_dsn.get_secret_value(), sentry)
+        start_error_tracker(settings.sentry_dsn.get_secret_value(), transport)
     try:
         return asyncio.run(_run_with(settings))
     except Exception:

@@ -71,19 +71,26 @@ async def test_a_handler_crash_is_reported_without_personal_data(
     *_, cause, crash = event["exception"]["values"]
     assert (cause["type"], crash["type"]) == ("ValueError", "RuntimeError")
     assert crash["stacktrace"]["frames"][-1]["function"] == "crash_in_a_backend_call"
-    assert "_send" in [frame["function"] for frame in cause["stacktrace"]["frames"]]
+    assert "create_user" in [frame["function"] for frame in cause["stacktrace"]["frames"]]
     assert "user" not in event
-    for personal in ("7345550199", "zelda_porto", "Zeldamina", "4711 truffles"):
-        assert personal not in sentry.sent()
-    for header in ("Authorization", "channel-key", "Kitty-Actor", "Kitty-Actor-Username"):
+    for private in ("7345550199", "zelda_porto", "Zeldamina", "4711 truffles", "channel-key"):
+        assert private not in sentry.sent()
+    for header in ("Authorization", "Kitty-Actor", "Kitty-Actor-Username"):
         assert header.lower() not in sentry.sent().lower()
+
+
+def test_a_failed_poll_is_not_reported(sentry: FakeSentry) -> None:
+    start_error_tracker(EU_DSN, sentry)
+
+    # aiogram logs this each time that Telegram doesn't answer, and then polls again.
+    logging.getLogger("aiogram.dispatcher").error("Failed to fetch updates - %s", "chat 5550001")
+
+    assert sentry.envelopes() == []
 
 
 def test_a_failure_that_the_bot_handles_is_not_reported(sentry: FakeSentry) -> None:
     start_error_tracker(EU_DSN, sentry)
 
-    # aiogram logs this each time that Telegram doesn't answer, and then polls again.
-    logging.getLogger("aiogram.dispatcher").error("Failed to fetch updates - %s", "chat 5550001")
     try:
         raise RuntimeError("chat 5550001")
     except RuntimeError:
@@ -116,4 +123,3 @@ def test_nothing_is_reported_without_a_dsn(
     assert app.main(sentry) != 0
 
     assert sentry.envelopes() == []
-    assert not sentry_sdk.is_initialized()

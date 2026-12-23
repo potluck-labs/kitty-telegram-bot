@@ -2,6 +2,9 @@
 
 A crash is an exception that reaches an ERROR log line. aiogram logs one for a handler that
 throws, asyncio for a task, and `main` for the whole bot.
+
+A failed poll isn't one. aiogram logs it without its exception and polls again, so an outage of
+Telegram sends no events, and neither does a bot token that Telegram no longer accepts.
 """
 
 import logging
@@ -52,7 +55,6 @@ def start_error_tracker(dsn: str, transport: Transport | None = None) -> None:
         # The default integrations record HTTP requests, and the URL of a Bot API call holds the
         # bot token.
         default_integrations=False,
-        auto_enabling_integrations=False,
         integrations=[
             # Sentry's own logs and breadcrumbs stay off. Logs would skip `before_send`.
             LoggingIntegration(level=None, event_level=logging.ERROR, breadcrumb_level=None),
