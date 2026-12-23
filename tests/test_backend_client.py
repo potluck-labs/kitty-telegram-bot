@@ -1,5 +1,6 @@
 """The client adapter, with each operation's request and response checked against the YAML."""
 
+import asyncio
 import json
 from typing import Any
 
@@ -13,11 +14,11 @@ from kitty_bot.backend import (
     BackendError,
     Health,
     HttpBackendClient,
-    open_http,
 )
 from kitty_bot.channel_api.models import NoticeVersion, PrivacyNotice
 from tests.harness.backend import BACKEND_URL, CREATED_USER, problem
 from tests.harness.contract import check_request, check_response
+from tests.harness.time import FakeTime
 
 VERSION = {"Kitty-API-Version": "1.0.0"}
 INVALID_API_KEY = problem(401, "invalid_api_key")
@@ -25,14 +26,13 @@ INVALID_API_KEY = problem(401, "invalid_api_key")
 
 @pytest.mark.parametrize(("status", "ok"), [(200, True), (503, False)])
 async def test_health_says_if_the_backend_is_ok_and_its_contract_version(
-    respx_mock: respx.MockRouter, status: int, ok: bool
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient, status: int, ok: bool
 ) -> None:
     response = httpx.Response(status, headers={"Kitty-API-Version": "1.2.3"})
     check_response("getHealth", response)
     route = respx_mock.get(f"{BACKEND_URL}/health").mock(return_value=response)
 
-    async with open_http(BACKEND_URL, "channel-key") as http:
-        health = await HttpBackendClient(http).get_health()
+    health = await http_backend.get_health()
 
     assert health == Health(ok=ok, api_version=ApiVersion(1, 2, 3))
     check_request("getHealth", route.calls.last.request)
@@ -40,13 +40,13 @@ async def test_health_says_if_the_backend_is_ok_and_its_contract_version(
 
 async def test_the_privacy_notice_is_read_with_the_api_key_and_no_actor(
     respx_mock: respx.MockRouter,
+    http_backend: HttpBackendClient,
 ) -> None:
     response = httpx.Response(200, headers=VERSION, json={"version": 3, "markdown": "# Privacy"})
     check_response("getPrivacyNotice", response)
     route = respx_mock.get(f"{BACKEND_URL}/v1/privacy-notice").mock(return_value=response)
 
-    async with open_http(BACKEND_URL, "channel-key") as http:
-        notice = await HttpBackendClient(http).get_privacy_notice()
+    notice = await http_backend.get_privacy_notice()
 
     assert notice == PrivacyNotice(version=NoticeVersion(3), markdown="# Privacy")
     request = route.calls.last.request
@@ -57,13 +57,12 @@ async def test_the_privacy_notice_is_read_with_the_api_key_and_no_actor(
 
 @pytest.mark.parametrize("failure", [httpx.ConnectError("refused"), httpx.ReadTimeout("slow")])
 async def test_a_backend_that_does_not_answer_is_a_backend_error(
-    respx_mock: respx.MockRouter, failure: httpx.TransportError
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient, failure: httpx.TransportError
 ) -> None:
     respx_mock.get(f"{BACKEND_URL}/health").mock(side_effect=failure)
 
-    async with open_http(BACKEND_URL, "channel-key") as http:
-        with pytest.raises(BackendError):
-            await HttpBackendClient(http).get_health()
+    with pytest.raises(BackendError):
+        await http_backend.get_health()
 
 
 @pytest.mark.parametrize(
@@ -77,13 +76,12 @@ async def test_a_backend_that_does_not_answer_is_a_backend_error(
     ],
 )
 async def test_an_answer_outside_the_contract_is_a_backend_error(
-    respx_mock: respx.MockRouter, response: httpx.Response
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient, response: httpx.Response
 ) -> None:
     respx_mock.get(f"{BACKEND_URL}/health").mock(return_value=response)
 
-    async with open_http(BACKEND_URL, "channel-key") as http:
-        with pytest.raises(BackendError):
-            await HttpBackendClient(http).get_health()
+    with pytest.raises(BackendError):
+        await http_backend.get_health()
 
 
 def test_the_refusal_is_one_the_contract_allows() -> None:
@@ -102,32 +100,29 @@ def test_the_refusal_is_one_the_contract_allows() -> None:
     ],
 )
 async def test_a_privacy_notice_the_bot_cannot_read_is_a_backend_error(
-    respx_mock: respx.MockRouter, answer: dict[str, Any]
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient, answer: dict[str, Any]
 ) -> None:
     respx_mock.get(f"{BACKEND_URL}/v1/privacy-notice").mock(**answer)
 
-    async with open_http(BACKEND_URL, "channel-key") as http:
-        with pytest.raises(BackendError):
-            await HttpBackendClient(http).get_privacy_notice()
+    with pytest.raises(BackendError):
+        await http_backend.get_privacy_notice()
 
 
 ANA = Actor(channel_user_id="5550001", username="ana_berlin")
 
 
-async def sign_up(actor: Actor) -> None:
-    async with open_http(BACKEND_URL, "channel-key") as http:
-        await HttpBackendClient(http).create_user(
-            actor, notice_version=3, first_name="Ana", idempotency_key="tg:cb:99"
-        )
+async def sign_up(backend: HttpBackendClient, actor: Actor = ANA) -> None:
+    await backend.create_user(actor, notice_version=3, first_name="Ana", idempotency_key="tg:cb:99")
 
 
 async def test_a_sign_up_sends_the_actor_the_key_and_the_agreed_notice(
     respx_mock: respx.MockRouter,
+    http_backend: HttpBackendClient,
 ) -> None:
     check_response("createUser", CREATED_USER)
     route = respx_mock.post(f"{BACKEND_URL}/v1/users").mock(return_value=CREATED_USER)
 
-    await sign_up(ANA)
+    await sign_up(http_backend)
 
     request = route.calls.last.request
     check_request("createUser", request)
@@ -140,10 +135,11 @@ async def test_a_sign_up_sends_the_actor_the_key_and_the_agreed_notice(
 
 async def test_an_actor_with_no_username_sends_no_username_header(
     respx_mock: respx.MockRouter,
+    http_backend: HttpBackendClient,
 ) -> None:
     route = respx_mock.post(f"{BACKEND_URL}/v1/users").mock(return_value=CREATED_USER)
 
-    await sign_up(Actor(channel_user_id="5550001", username=None))
+    await sign_up(http_backend, Actor(channel_user_id="5550001", username=None))
 
     request = route.calls.last.request
     check_request("createUser", request)
@@ -165,13 +161,17 @@ async def test_an_actor_with_no_username_sends_no_username_header(
     ],
 )
 async def test_a_refused_sign_up_says_why(
-    respx_mock: respx.MockRouter, response: httpx.Response, code: str, field_codes: set[str]
+    respx_mock: respx.MockRouter,
+    http_backend: HttpBackendClient,
+    response: httpx.Response,
+    code: str,
+    field_codes: set[str],
 ) -> None:
     check_response("createUser", response)
     respx_mock.post(f"{BACKEND_URL}/v1/users").mock(return_value=response)
 
     with pytest.raises(BackendError) as refusal:
-        await sign_up(ANA)
+        await sign_up(http_backend)
 
     assert refusal.value.code == code
     assert refusal.value.field_codes == field_codes
@@ -185,11 +185,142 @@ async def test_a_refused_sign_up_says_why(
     ],
 )
 async def test_a_sign_up_with_no_usable_answer_is_a_backend_error(
-    respx_mock: respx.MockRouter, answer: dict[str, Any]
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient, answer: dict[str, Any]
 ) -> None:
     respx_mock.post(f"{BACKEND_URL}/v1/users").mock(**answer)
 
     with pytest.raises(BackendError) as failure:
-        await sign_up(ANA)
+        await sign_up(http_backend)
 
     assert failure.value.code is None
+
+
+NO_ANSWER = httpx.ConnectError("refused")
+
+
+async def test_a_call_that_succeeds_on_its_third_attempt_returns_normally(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    route = respx_mock.post(f"{BACKEND_URL}/v1/users").mock(
+        side_effect=[NO_ANSWER, httpx.Response(502), CREATED_USER]
+    )
+
+    await sign_up(http_backend)
+
+    assert route.call_count == 3
+
+
+async def test_every_attempt_of_one_call_sends_the_same_request_with_the_same_key(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    in_progress = problem(409, "request_in_progress")
+    check_response("createUser", in_progress)
+    route = respx_mock.post(f"{BACKEND_URL}/v1/users").mock(
+        side_effect=[
+            httpx.ReadTimeout("slow"),
+            httpx.RemoteProtocolError("closed without an answer"),
+            in_progress,
+            httpx.Response(503),
+            CREATED_USER,
+        ]
+    )
+
+    await sign_up(http_backend)
+
+    requests = [call.request for call in route.calls]
+    assert [request.headers["Idempotency-Key"] for request in requests] == ["tg:cb:99"] * 5
+    for request in requests:
+        check_request("createUser", request)
+        assert request.content == requests[0].content
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        pytest.param(problem(400, "invalid_request"), id="400"),
+        pytest.param(INVALID_API_KEY, id="401"),
+        pytest.param(problem(409, "already_registered"), id="409 with another code"),
+        pytest.param(httpx.Response(409, text="<html>"), id="409 with no code"),
+        pytest.param(problem(422, "idempotency_key_reused"), id="422"),
+        pytest.param(httpx.Response(429), id="429"),
+    ],
+)
+async def test_any_other_4xx_is_an_answer_and_is_not_retried(
+    respx_mock: respx.MockRouter,
+    http_backend: HttpBackendClient,
+    time: FakeTime,
+    answer: httpx.Response,
+) -> None:
+    route = respx_mock.post(f"{BACKEND_URL}/v1/users").mock(return_value=answer)
+
+    with pytest.raises(BackendError):
+        await sign_up(http_backend)
+
+    assert route.call_count == 1
+    assert time.now == 0
+
+
+async def test_a_health_check_is_not_retried(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient, time: FakeTime
+) -> None:
+    route = respx_mock.get(f"{BACKEND_URL}/health").mock(side_effect=NO_ANSWER)
+
+    with pytest.raises(BackendError):
+        await http_backend.get_health()
+
+    assert route.call_count == 1
+    assert time.now == 0
+
+
+async def test_an_attempt_that_never_ends_is_cut_off_after_30_seconds(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient, time: FakeTime
+) -> None:
+    attempts: list[float] = []
+
+    async def hang_near_the_end(request: httpx.Request) -> httpx.Response:
+        attempts.append(time.now)
+        if len(attempts) == 1:
+            time.now = 29.49
+            raise httpx.ReadTimeout("slow", request=request)
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")
+
+    respx_mock.post(f"{BACKEND_URL}/v1/users").mock(side_effect=hang_near_the_end)
+
+    # The second attempt starts at 29.99, so the client cuts it off after 10 real milliseconds.
+    async with asyncio.timeout(2):
+        with pytest.raises(BackendError):
+            await sign_up(http_backend)
+
+    assert attempts == [0, 29.99]
+
+
+async def test_the_pause_between_attempts_grows_to_two_seconds(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient, time: FakeTime
+) -> None:
+    attempts: list[float] = []
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        attempts.append(time.now)
+        raise httpx.ConnectError("refused", request=request)
+
+    respx_mock.post(f"{BACKEND_URL}/v1/users").mock(side_effect=refuse)
+
+    with pytest.raises(BackendError):
+        await sign_up(http_backend)
+
+    assert attempts[:5] == [0, 0.5, 1.5, 3.5, 5.5]
+    assert attempts[-1] == 29.5
+
+
+async def test_an_answer_that_cannot_be_decoded_is_not_retried(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    route = respx_mock.get(f"{BACKEND_URL}/v1/privacy-notice").mock(
+        side_effect=httpx.DecodingError("not gzip")
+    )
+
+    with pytest.raises(BackendError):
+        await http_backend.get_privacy_notice()
+
+    assert route.call_count == 1

@@ -14,7 +14,7 @@ from kitty_bot.markdown import to_telegram
 
 logger = logging.getLogger(__name__)
 
-BACKEND_FAILED = "Something went wrong on our side. Please send /start again later."
+BACKEND_FAILED = "Something went wrong on our side. Please send /start again shortly."
 WELCOME = "You're signed up. Welcome to Kitty!"
 ALREADY_SIGNED_UP = "You're already signed up."
 
