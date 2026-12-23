@@ -2,11 +2,13 @@ import logging
 from collections.abc import AsyncIterator, Iterator
 
 import pytest
+import sentry_sdk
 from aiogram import Bot
 
 from kitty_bot.backend import HttpBackendClient, open_http
 from kitty_bot.logs import configure_logging
 from tests.harness.backend import BACKEND_URL, FakeBackend
+from tests.harness.error_tracker import FakeSentry
 from tests.harness.logs import LogOutput
 from tests.harness.telegram import FakeTelegram
 from tests.harness.time import FakeTime
@@ -56,3 +58,11 @@ def logs(restored_logging: None) -> LogOutput:
     output = LogOutput()
     configure_logging(output)
     return output
+
+
+@pytest.fixture
+def sentry() -> Iterator[FakeSentry]:
+    """The place that events go to. The test starts the error tracker itself."""
+    yield FakeSentry()
+    sentry_sdk.get_client().close()
+    sentry_sdk.get_global_scope().set_client(None)

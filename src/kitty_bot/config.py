@@ -5,8 +5,12 @@ from typing import Annotated
 
 from pydantic import AnyHttpUrl, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+from sentry_sdk.utils import Dsn
 
 _SECRETS_DIR = Path("/run/secrets")
+
+# Every DSN of Sentry's EU data region has a host that ends like this.
+_EU_SENTRY = ".ingest.de.sentry.io"
 
 
 class Settings(BaseSettings):
@@ -20,6 +24,8 @@ class Settings(BaseSettings):
     backend_url: AnyHttpUrl
     # Telegram user ids are personal data, so `repr` leaves them out.
     allowed_users: Annotated[frozenset[int], NoDecode, Field(repr=False)] = frozenset()
+    # Without it, the bot reports no crashes.
+    sentry_dsn: SecretStr | None = None
 
     @field_validator("allowed_users", mode="before")
     @classmethod
@@ -30,3 +36,13 @@ class Settings(BaseSettings):
         if not all(part.isascii() and part.isdigit() for part in ids):
             raise ValueError("must be a comma-separated list of Telegram user ids")
         return frozenset(int(part) for part in ids)
+
+    @field_validator("sentry_dsn")
+    @classmethod
+    def _stays_in_the_eu(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is None or not value.get_secret_value():
+            return None
+        dsn = Dsn(value.get_secret_value())
+        if dsn.scheme != "https" or not dsn.host.endswith(_EU_SENTRY):
+            raise ValueError("must be a DSN of Sentry's EU data region")
+        return value

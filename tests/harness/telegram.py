@@ -19,6 +19,7 @@ class FakeTelegram(BaseSession):
         self.polled = asyncio.Event()
         self._answers: dict[type[TelegramMethod[Any]], object] = {}
         self._refusals: dict[type[TelegramMethod[Any]], str] = {}
+        self._updates: list[Update] = []
         self.answer(GetMe, bot_user(can_read_all_group_messages=False))
 
     def answer(self, method: type[TelegramMethod[Any]], result: object) -> None:
@@ -28,6 +29,10 @@ class FakeTelegram(BaseSession):
     def refuse(self, method: type[TelegramMethod[Any]], description: str) -> None:
         """Make one Bot API method fail with a 400."""
         self._refusals[method] = description
+
+    def deliver(self, update: Update) -> None:
+        """Give the bot this update the next time it polls."""
+        self._updates.append(update)
 
     async def make_request[T](
         self, bot: Bot, method: TelegramMethod[T], timeout: int | None = None
@@ -43,6 +48,9 @@ class FakeTelegram(BaseSession):
 
     async def _long_poll(self) -> list[Update]:
         self.polled.set()
+        if self._updates:
+            updates, self._updates = self._updates, []
+            return updates
         await asyncio.Event().wait()
         raise AssertionError("unreachable")
 

@@ -28,6 +28,9 @@ def test_settings_come_from_secret_files(tmp_path: Path, monkeypatch: pytest.Mon
         ("CHANNEL_API_KEY", ""),
         ("BACKEND_URL", "backend"),
         ("ALLOWED_USERS", "5550001,ana_berlin"),
+        ("SENTRY_DSN", "ana_berlin"),
+        ("SENTRY_DSN", "https://ana_berlin@o1.ingest.us.sentry.io/2"),
+        ("SENTRY_DSN", "http://ana_berlin@o1.ingest.de.sentry.io/2"),
     ],
 )
 def test_wrong_settings_stop_the_bot_and_name_the_setting_without_its_value(
