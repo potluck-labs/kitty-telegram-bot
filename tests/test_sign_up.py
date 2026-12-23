@@ -1,7 +1,6 @@
 """Whole updates with a tap on "I agree" go into the dispatcher, and the sender is signed up."""
 
 import json
-from collections.abc import AsyncIterator
 from typing import Any
 
 import httpx
@@ -11,12 +10,13 @@ from aiogram import Bot
 from aiogram.methods import AnswerCallbackQuery, SendMessage
 from aiogram.types import Message, Update
 
-from kitty_bot.backend import BackendClient, HttpBackendClient, open_http
+from kitty_bot.backend import BackendClient, HttpBackendClient
 from kitty_bot.dispatcher import build_dispatcher
 from tests.harness.backend import BACKEND_URL, CREATED_USER, FakeBackend, problem
 from tests.harness.contract import check_request, check_response
 from tests.harness.logs import LogOutput
 from tests.harness.telegram import FakeTelegram, buttons
+from tests.harness.time import FakeTime
 from tests.harness.updates import ANA, message
 
 
@@ -24,13 +24,6 @@ from tests.harness.updates import ANA, message
 def canned_answers(telegram: FakeTelegram) -> None:
     telegram.answer(SendMessage, Message.model_validate(message(None)))
     telegram.answer(AnswerCallbackQuery, True)
-
-
-@pytest.fixture
-async def http_backend() -> AsyncIterator[HttpBackendClient]:
-    """The real client, for the tests that look at the request."""
-    async with open_http(BACKEND_URL, "channel-key") as http:
-        yield HttpBackendClient(http)
 
 
 @pytest.fixture
@@ -124,7 +117,43 @@ async def test_a_failed_sign_up_gets_a_short_error(
     await tap_agree(bot, backend)
 
     [error] = replies(telegram)
-    assert error.text == "Something went wrong on our side. Please send /start again later."
+    assert error.text == "Something went wrong on our side. Please send /start again shortly."
+
+
+async def test_a_backend_that_stays_down_for_30_seconds_gets_a_short_error(
+    respx_mock: respx.MockRouter,
+    bot: Bot,
+    telegram: FakeTelegram,
+    http_backend: HttpBackendClient,
+    time: FakeTime,
+) -> None:
+    respx_mock.post(f"{BACKEND_URL}/v1/users").mock(side_effect=httpx.ConnectError("refused"))
+
+    await tap_agree(bot, http_backend)
+
+    assert 28 <= time.now <= 30
+    [error] = replies(telegram)
+    assert error.text == "Something went wrong on our side. Please send /start again shortly."
+
+
+async def test_a_backend_that_is_back_after_25_seconds_still_signs_the_sender_up(
+    respx_mock: respx.MockRouter,
+    bot: Bot,
+    telegram: FakeTelegram,
+    http_backend: HttpBackendClient,
+    time: FakeTime,
+) -> None:
+    def deploy(request: httpx.Request) -> httpx.Response:
+        if time.now < 25:
+            raise httpx.ConnectError("refused", request=request)
+        return CREATED_USER
+
+    respx_mock.post(f"{BACKEND_URL}/v1/users").mock(side_effect=deploy)
+
+    await tap_agree(bot, http_backend)
+
+    [welcome] = replies(telegram)
+    assert welcome.text == "You're signed up. Welcome to Kitty!"
 
 
 async def test_a_refusal_the_bot_has_no_reply_for_gets_a_short_error_and_logs_the_code(
@@ -135,7 +164,7 @@ async def test_a_refusal_the_bot_has_no_reply_for_gets_a_short_error_and_logs_th
     await tap_agree(bot, backend)
 
     [error] = replies(telegram)
-    assert error.text == "Something went wrong on our side. Please send /start again later."
+    assert error.text == "Something went wrong on our side. Please send /start again shortly."
     [line] = logs.lines()
     assert line["level"] == "WARNING"
     assert line["backend_code"] == "request_in_progress"
@@ -181,7 +210,7 @@ async def test_a_whole_sign_up_leaves_no_personal_data_in_the_logs(
 
     await tap_agree(bot, http_backend, sender)
 
-    assert route.call_count == 1
+    assert route.called
     assert logs.messages("WARNING") == warnings
     for personal in ("7391846205", "Zephyrine", "zeph_quill"):
         assert personal not in logs.getvalue()

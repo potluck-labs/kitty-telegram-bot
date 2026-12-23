@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import sys
+import time
 
 from aiogram import Bot, Dispatcher
 from pydantic import ValidationError
@@ -38,7 +39,7 @@ async def _run_with(settings: Settings) -> int:
     async with open_http(
         str(settings.backend_url), settings.channel_api_key.get_secret_value()
     ) as http:
-        backend = HttpBackendClient(http)
+        backend = HttpBackendClient(http, clock=time.monotonic, wait=asyncio.sleep)
         return await run(bot, build_dispatcher(settings.allowed_users, backend), backend)
 
 

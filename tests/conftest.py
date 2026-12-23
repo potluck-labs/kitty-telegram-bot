@@ -1,13 +1,15 @@
 import logging
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 
 import pytest
 from aiogram import Bot
 
+from kitty_bot.backend import HttpBackendClient, open_http
 from kitty_bot.logs import configure_logging
-from tests.harness.backend import FakeBackend
+from tests.harness.backend import BACKEND_URL, FakeBackend
 from tests.harness.logs import LogOutput
 from tests.harness.telegram import FakeTelegram
+from tests.harness.time import FakeTime
 
 
 @pytest.fixture
@@ -23,6 +25,18 @@ def bot(telegram: FakeTelegram) -> Bot:
 @pytest.fixture
 def backend() -> FakeBackend:
     return FakeBackend()
+
+
+@pytest.fixture
+def time() -> FakeTime:
+    return FakeTime()
+
+
+@pytest.fixture
+async def http_backend(time: FakeTime) -> AsyncIterator[HttpBackendClient]:
+    """The real client, for the tests that look at the requests."""
+    async with open_http(BACKEND_URL, "channel-key") as http:
+        yield HttpBackendClient(http, clock=time.clock, wait=time.wait)
 
 
 @pytest.fixture

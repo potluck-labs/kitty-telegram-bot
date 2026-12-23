@@ -64,7 +64,7 @@ async def test_start_shows_a_short_error_when_the_backend_fails(
     await send("/start", bot, backend)
 
     [error] = sent(telegram)
-    assert error.text == "Something went wrong on our side. Please send /start again later."
+    assert error.text == "Something went wrong on our side. Please send /start again shortly."
     assert buttons(error) == []
 
 
@@ -77,7 +77,7 @@ async def test_start_shows_a_short_error_when_the_notice_has_no_text(
     await send("/start", bot, backend)
 
     [error] = sent(telegram)
-    assert error.text == "Something went wrong on our side. Please send /start again later."
+    assert error.text == "Something went wrong on our side. Please send /start again shortly."
     assert buttons(error) == []
 
 

@@ -1,7 +1,7 @@
 """The client adapter for the Kitty backend, as contracts/channel-api.yaml describes it."""
 
 import re
-from collections.abc import Awaitable, Generator
+from collections.abc import Awaitable, Callable, Generator
 from dataclasses import dataclass, field
 from typing import NamedTuple, Protocol, Self
 
@@ -11,6 +11,12 @@ from pydantic import ValidationError
 from kitty_bot.channel_api.models import CreateUserRequest, NoticeVersion, PrivacyNotice, Problem
 
 TIMEOUT_SECONDS = 10.0
+
+# A backend deploy takes a few seconds (ADR 0006), so a failed call is worth trying again.
+RETRY_SECONDS = 30.0
+_FIRST_PAUSE_SECONDS = 0.5
+_LONGEST_PAUSE_SECONDS = 2.0
+_NO_ANSWER = (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError)
 
 
 class BackendError(Exception):
@@ -91,18 +97,30 @@ def open_http(backend_url: str, channel_api_key: str) -> httpx.AsyncClient:
 class HttpBackendClient:
     """Calls the backend over HTTP."""
 
-    def __init__(self, http: httpx.AsyncClient) -> None:
+    def __init__(
+        self,
+        http: httpx.AsyncClient,
+        *,
+        clock: Callable[[], float],
+        wait: Callable[[float], Awaitable[None]],
+    ) -> None:
         self._http = http
+        self._clock = clock
+        self._wait = wait
 
     async def get_health(self) -> Health:
-        # The contract sends no API key to /health.
-        response = await self._send(self._http.get("/health", auth=None))
+        # This asks how the backend is right now, so it is never retried. A 503 is an answer here.
+        try:
+            # The contract sends no API key to /health.
+            response = await self._http.get("/health", auth=None)
+        except httpx.RequestError as error:
+            raise _unreadable() from error
         if response.status_code not in (200, 503):
             raise BackendError(f"the contract has no status {response.status_code} here")
         return Health(ok=response.status_code == 200, api_version=_api_version(response))
 
     async def get_privacy_notice(self) -> PrivacyNotice:
-        response = await self._send(self._http.get("/v1/privacy-notice"))
+        response = await self._send("GET", "/v1/privacy-notice")
         if response.status_code != 200:
             raise _failure(response)
         try:
@@ -117,21 +135,53 @@ class HttpBackendClient:
             notice_version=NoticeVersion(notice_version), first_name=first_name
         )
         response = await self._send(
-            self._http.post(
-                "/v1/users",
-                headers=_actor_headers(actor) | {"Idempotency-Key": idempotency_key},
-                json=body.model_dump(mode="json"),
-            )
+            "POST",
+            "/v1/users",
+            headers=_actor_headers(actor) | {"Idempotency-Key": idempotency_key},
+            json=body.model_dump(mode="json"),
         )
         if response.status_code != 201:
             raise _failure(response)
 
-    @staticmethod
-    async def _send(request: Awaitable[httpx.Response]) -> httpx.Response:
-        try:
-            return await request
-        except httpx.RequestError as error:
-            raise BackendError("the backend gave no readable answer") from error
+    async def _send(
+        self,
+        method: str,
+        path: str,
+        *,
+        headers: dict[str, str] | None = None,
+        json: object = None,
+    ) -> httpx.Response:
+        """Send a request, and send the same one again while the call fails, for 30 seconds."""
+        deadline = self._clock() + RETRY_SECONDS
+        pause = _FIRST_PAUSE_SECONDS
+        while True:
+            try:
+                response = await self._http.request(
+                    method,
+                    path,
+                    headers=headers,
+                    json=json,
+                    timeout=min(TIMEOUT_SECONDS, deadline - self._clock()),
+                )
+            except httpx.RequestError as error:
+                if not isinstance(error, _NO_ANSWER) or self._clock() + pause >= deadline:
+                    raise _unreadable() from error
+            else:
+                if not _has_failed(response) or self._clock() + pause >= deadline:
+                    return response
+            await self._wait(pause)
+            pause = min(pause * 2, _LONGEST_PAUSE_SECONDS)
+
+
+def _has_failed(response: httpx.Response) -> bool:
+    """Say if the same request can still succeed later. Any other response is an answer."""
+    return response.status_code >= 500 or (
+        response.status_code == 409 and _failure(response).code == "request_in_progress"
+    )
+
+
+def _unreadable() -> BackendError:
+    return BackendError("the backend gave no readable answer")
 
 
 def _actor_headers(actor: Actor) -> dict[str, str]:
