@@ -5,12 +5,12 @@ from typing import Any
 import pytest
 from aiogram import Bot
 from aiogram.methods import SendMessage
-from aiogram.types import InlineKeyboardMarkup, Message, Update
+from aiogram.types import Message, Update
 
 from kitty_bot.dispatcher import build_dispatcher
 from tests.harness.backend import FakeBackend
 from tests.harness.logs import LogOutput
-from tests.harness.telegram import FakeTelegram
+from tests.harness.telegram import FakeTelegram, buttons
 from tests.harness.updates import ANA, PRIVATE, TELEGRAM_GROUP, assert_no_trace, message
 
 
@@ -30,13 +30,6 @@ def sent(telegram: FakeTelegram) -> list[SendMessage]:
     assert messages == telegram.calls
     assert {call.chat_id for call in messages} <= {5550001}
     return messages
-
-
-def buttons(call: SendMessage) -> list[tuple[str, str | None]]:
-    if call.reply_markup is None:
-        return []
-    assert isinstance(call.reply_markup, InlineKeyboardMarkup)
-    return [(b.text, b.callback_data) for row in call.reply_markup.inline_keyboard for b in row]
 
 
 @pytest.mark.parametrize("text", ["/start", "/start@kitty_test_bot", "/start from_a_link"])
