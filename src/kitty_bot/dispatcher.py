@@ -8,7 +8,11 @@ from aiogram.dispatcher.middlewares.user_context import EVENT_FROM_USER_KEY
 from aiogram.types import TelegramObject, Update
 
 from kitty_bot.backend import BackendClient
-from kitty_bot.sign_up import is_agree_tap, is_private_start, sign_up_router
+from kitty_bot.privacy_notice import AgreeToNewNotice, privacy_notice_router
+from kitty_bot.sign_up import AgreeToSignUp, is_private_start, sign_up_router
+from kitty_bot.taps import is_tap_on
+
+BUTTONS = (AgreeToSignUp, AgreeToNewNotice)
 
 
 def bot_acts_on(update: Update) -> bool:
@@ -17,7 +21,7 @@ def bot_acts_on(update: Update) -> bool:
     A ticket that adds a handler adds its updates here.
     """
     if update.callback_query is not None:
-        return is_agree_tap(update.callback_query)
+        return any(is_tap_on(button, update.callback_query) for button in BUTTONS)
     return update.message is not None and is_private_start(update.message)
 
 
@@ -52,5 +56,5 @@ def build_dispatcher(
     # aiogram's FSM middleware would read the storage before the first handler runs.
     dispatcher = Dispatcher(disable_fsm=True, backend=backend)
     dispatcher.update.outer_middleware(FirstHandler(allowed_users, acts_on))
-    dispatcher.include_router(sign_up_router())
+    dispatcher.include_routers(sign_up_router(), privacy_notice_router())
     return dispatcher
