@@ -9,7 +9,13 @@ from typing import NamedTuple, Protocol, Self
 import httpx
 from pydantic import ValidationError
 
-from kitty_bot.channel_api.models import CreateUserRequest, NoticeVersion, PrivacyNotice, Problem
+from kitty_bot.channel_api.models import (
+    AcceptNoticeRequest,
+    CreateUserRequest,
+    NoticeVersion,
+    PrivacyNotice,
+    Problem,
+)
 
 TIMEOUT_SECONDS = 10.0
 
@@ -30,6 +36,14 @@ class BackendError(Exception):
         super().__init__(message)
         self.code = problem.code if problem else None
         self.field_codes = {error.code for error in (problem and problem.errors) or []}
+
+
+class NoticeNotAccepted(Exception):
+    """The User must accept the current privacy notice before the backend answers this call.
+
+    It isn't a BackendError, so a handler that catches those lets this one through. The
+    dispatcher then shows the notice, for every handler (see privacy_notice.py).
+    """
 
 
 class ApiVersion(NamedTuple):
@@ -78,6 +92,10 @@ class BackendClient(Protocol):
         self, actor: Actor, *, notice_version: int, first_name: str, idempotency_key: str
     ) -> None: ...
 
+    async def accept_notice(
+        self, actor: Actor, *, notice_version: int, idempotency_key: str
+    ) -> None: ...
+
 
 class _ChannelApiKey(httpx.Auth):
     def __init__(self, key: str) -> None:
@@ -123,7 +141,7 @@ class HttpBackendClient:
     async def get_privacy_notice(self) -> PrivacyNotice:
         response = await self._send("GET", "/v1/privacy-notice")
         if response.status_code != 200:
-            raise _failure(response)
+            raise failure(response)
         try:
             return PrivacyNotice.model_validate_json(response.content)
         except ValidationError as error:
@@ -142,7 +160,20 @@ class HttpBackendClient:
             json=body.model_dump(mode="json"),
         )
         if response.status_code != 201:
-            raise _failure(response)
+            raise failure(response)
+
+    async def accept_notice(
+        self, actor: Actor, *, notice_version: int, idempotency_key: str
+    ) -> None:
+        body = AcceptNoticeRequest(version=NoticeVersion(notice_version))
+        response = await self._send(
+            "POST",
+            "/v1/me/notice-acceptances",
+            headers=_actor_headers(actor) | {"Idempotency-Key": idempotency_key},
+            json=body.model_dump(mode="json"),
+        )
+        if response.status_code != 204:
+            raise failure(response)
 
     async def _send(
         self,
@@ -172,8 +203,13 @@ class HttpBackendClient:
 
 def _can_succeed_later(response: httpx.Response) -> bool:
     """Say if the same request can still succeed later. Any other response is an answer."""
-    return response.status_code >= 500 or (
-        response.status_code == 409 and _failure(response).code == "request_in_progress"
+    if response.status_code >= 500:
+        return True
+    problem = _problem(response)
+    return (
+        response.status_code == 409
+        and problem is not None
+        and problem.code == "request_in_progress"
     )
 
 
@@ -189,12 +225,19 @@ def _actor_headers(actor: Actor) -> dict[str, str]:
     return headers
 
 
-def _failure(response: httpx.Response) -> BackendError:
-    message = f"the backend answered {response.status_code}"
+def failure(response: httpx.Response) -> BackendError | NoticeNotAccepted:
+    """Turn a response that isn't the one the call asked for into the exception it means."""
+    problem = _problem(response)
+    if problem is not None and problem.code == "notice_not_accepted":
+        return NoticeNotAccepted("the User hasn't accepted the current privacy notice")
+    return BackendError(f"the backend answered {response.status_code}", problem)
+
+
+def _problem(response: httpx.Response) -> Problem | None:
     try:
-        return BackendError(message, Problem.model_validate_json(response.content))
+        return Problem.model_validate_json(response.content)
     except ValidationError:
-        return BackendError(message)
+        return None
 
 
 def _api_version(response: httpx.Response) -> ApiVersion:
