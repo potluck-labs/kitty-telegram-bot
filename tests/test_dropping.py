@@ -158,3 +158,18 @@ async def test_an_update_the_bot_does_not_act_on_leaves_no_trace(
     await dispatcher.feed_update(bot, Update.model_validate(update))
 
     assert_no_trace(telegram, backend, logs)
+
+
+@pytest.mark.parametrize("data", ["sign_up:x", "sign_up:3:4", "sign_up"])
+async def test_a_tap_with_button_data_the_bot_never_made_leaves_no_trace(
+    data: str, bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
+) -> None:
+    query = {"id": "99", "from": ANA, "chat_instance": "1", "data": data, "message": message(None)}
+    dispatcher = build_dispatcher(frozenset({5550001}), backend)
+    dispatcher.include_router(acting_router())
+
+    await dispatcher.feed_update(
+        bot, Update.model_validate({"update_id": 1, "callback_query": query})
+    )
+
+    assert_no_trace(telegram, backend, logs)

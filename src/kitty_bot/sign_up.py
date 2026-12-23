@@ -33,7 +33,11 @@ def is_private_start(message: Message) -> bool:
 
 def is_agree_tap(query: CallbackQuery) -> bool:
     """Say if this is a tap on the "I agree" button."""
-    return (query.data or "").startswith(f"{AgreeToSignUp.__prefix__}:")
+    try:
+        AgreeToSignUp.unpack(query.data or "")
+    except TypeError, ValueError:
+        return False
+    return True
 
 
 def sign_up_router() -> Router:
@@ -86,7 +90,7 @@ async def sign_up(
     sender = query.from_user
     try:
         await backend.create_user(
-            Actor(user_id=str(sender.id), username=sender.username),
+            Actor(channel_user_id=str(sender.id), username=sender.username),
             notice_version=callback_data.notice_version,
             first_name=sender.first_name,
             idempotency_key=f"tg:cb:{query.id}",

@@ -56,7 +56,7 @@ class Health:
 class Actor:
     """The Channel identity that a request acts for. Personal data, so `repr` leaves it out."""
 
-    user_id: str = field(repr=False)
+    channel_user_id: str = field(repr=False)
     username: str | None = field(repr=False)
 
 
@@ -136,7 +136,7 @@ class HttpBackendClient:
 
 def _actor_headers(actor: Actor) -> dict[str, str]:
     """Name the acting Channel identity. Every request for a User sends these headers."""
-    headers = {"Kitty-Actor": actor.user_id}
+    headers = {"Kitty-Actor": actor.channel_user_id}
     if actor.username:
         headers["Kitty-Actor-Username"] = actor.username
     return headers

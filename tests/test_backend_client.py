@@ -16,15 +16,11 @@ from kitty_bot.backend import (
     open_http,
 )
 from kitty_bot.channel_api.models import NoticeVersion, PrivacyNotice
+from tests.harness.backend import BACKEND_URL, CREATED_USER, problem
 from tests.harness.contract import check_request, check_response
 
-BACKEND_URL = "http://backend:3000"
 VERSION = {"Kitty-API-Version": "1.0.0"}
-INVALID_API_KEY = httpx.Response(
-    401,
-    headers=VERSION | {"Content-Type": "application/problem+json"},
-    json={"status": 401, "code": "invalid_api_key"},
-)
+INVALID_API_KEY = problem(401, "invalid_api_key")
 
 
 @pytest.mark.parametrize(("status", "ok"), [(200, True), (503, False)])
@@ -115,15 +111,7 @@ async def test_a_privacy_notice_the_bot_cannot_read_is_a_backend_error(
             await HttpBackendClient(http).get_privacy_notice()
 
 
-ANA = Actor(user_id="5550001", username="ana_berlin")
-CREATED_USER = httpx.Response(
-    201,
-    headers=VERSION,
-    json={
-        "user_id": "01890a5d-ac96-774b-bcce-b302099a8057",
-        "personal_group": {"id": "01890a5d-ac96-774b-bcce-b302099a8058", "name": "Personal"},
-    },
-)
+ANA = Actor(channel_user_id="5550001", username="ana_berlin")
 
 
 async def sign_up(actor: Actor) -> None:
@@ -155,7 +143,7 @@ async def test_an_actor_with_no_username_sends_no_username_header(
 ) -> None:
     route = respx_mock.post(f"{BACKEND_URL}/v1/users").mock(return_value=CREATED_USER)
 
-    await sign_up(Actor(user_id="5550001", username=None))
+    await sign_up(Actor(channel_user_id="5550001", username=None))
 
     request = route.calls.last.request
     check_request("createUser", request)
@@ -163,35 +151,29 @@ async def test_an_actor_with_no_username_sends_no_username_header(
 
 
 @pytest.mark.parametrize(
-    ("body", "field_codes"),
+    ("response", "code", "field_codes"),
     [
-        pytest.param({"status": 409, "code": "already_registered"}, set(), id="registered"),
         pytest.param(
-            {
-                "status": 422,
-                "code": "validation_failed",
-                "errors": [{"field": "notice_version", "code": "notice_version_outdated"}],
-            },
+            problem(409, "already_registered"), "already_registered", set(), id="registered"
+        ),
+        pytest.param(
+            problem(422, "validation_failed", {"notice_version": "notice_version_outdated"}),
+            "validation_failed",
             {"notice_version_outdated"},
             id="outdated notice",
         ),
     ],
 )
 async def test_a_refused_sign_up_says_why(
-    respx_mock: respx.MockRouter, body: dict[str, Any], field_codes: set[str]
+    respx_mock: respx.MockRouter, response: httpx.Response, code: str, field_codes: set[str]
 ) -> None:
-    response = httpx.Response(
-        body["status"],
-        headers=VERSION | {"Content-Type": "application/problem+json"},
-        json=body,
-    )
     check_response("createUser", response)
     respx_mock.post(f"{BACKEND_URL}/v1/users").mock(return_value=response)
 
     with pytest.raises(BackendError) as refusal:
         await sign_up(ANA)
 
-    assert refusal.value.code == body["code"]
+    assert refusal.value.code == code
     assert refusal.value.field_codes == field_codes
 
 

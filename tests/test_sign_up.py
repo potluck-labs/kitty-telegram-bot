@@ -13,21 +13,11 @@ from aiogram.types import Message, Update
 
 from kitty_bot.backend import BackendClient, HttpBackendClient, open_http
 from kitty_bot.dispatcher import build_dispatcher
-from tests.harness.backend import FakeBackend
+from tests.harness.backend import BACKEND_URL, CREATED_USER, FakeBackend, problem
 from tests.harness.contract import check_request, check_response
 from tests.harness.logs import LogOutput
 from tests.harness.telegram import FakeTelegram, buttons
 from tests.harness.updates import ANA, message
-
-BACKEND_URL = "http://backend:3000"
-CREATED_USER = httpx.Response(
-    201,
-    headers={"Kitty-API-Version": "1.0.0"},
-    json={
-        "user_id": "01890a5d-ac96-774b-bcce-b302099a8057",
-        "personal_group": {"id": "01890a5d-ac96-774b-bcce-b302099a8058", "name": "Ana"},
-    },
-)
 
 
 @pytest.fixture(autouse=True)
@@ -101,7 +91,7 @@ async def test_a_sender_with_no_username_signs_up_without_one(
 async def test_a_sender_who_already_signed_up_is_told_so(
     bot: Bot, telegram: FakeTelegram, backend: FakeBackend
 ) -> None:
-    backend.refuse_sign_up(409, "already_registered")
+    backend.refuse_sign_up(problem(409, "already_registered"))
 
     await tap_agree(bot, backend)
 
@@ -113,7 +103,9 @@ async def test_a_sender_who_already_signed_up_is_told_so(
 async def test_an_outdated_notice_shows_the_current_one_with_a_new_button(
     bot: Bot, telegram: FakeTelegram, backend: FakeBackend
 ) -> None:
-    backend.refuse_sign_up(422, "validation_failed", "notice_version_outdated")
+    backend.refuse_sign_up(
+        problem(422, "validation_failed", {"notice_version": "notice_version_outdated"})
+    )
     backend.answer_privacy_notice(4, "Kitty keeps your name.")
 
     await tap_agree(bot, backend)
@@ -138,7 +130,7 @@ async def test_a_failed_sign_up_gets_a_short_error(
 async def test_a_refusal_the_bot_has_no_reply_for_gets_a_short_error_and_logs_the_code(
     bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
 ) -> None:
-    backend.refuse_sign_up(409, "request_in_progress")
+    backend.refuse_sign_up(problem(409, "request_in_progress"))
 
     await tap_agree(bot, backend)
 
