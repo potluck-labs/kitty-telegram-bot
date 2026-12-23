@@ -1,5 +1,6 @@
 """The client adapter, with each operation's request and response checked against the YAML."""
 
+import asyncio
 import json
 from typing import Any
 
@@ -215,13 +216,19 @@ async def test_every_attempt_of_one_call_sends_the_same_request_with_the_same_ke
     in_progress = problem(409, "request_in_progress")
     check_response("createUser", in_progress)
     route = respx_mock.post(f"{BACKEND_URL}/v1/users").mock(
-        side_effect=[httpx.ReadTimeout("slow"), in_progress, httpx.Response(503), CREATED_USER]
+        side_effect=[
+            httpx.ReadTimeout("slow"),
+            httpx.RemoteProtocolError("closed without an answer"),
+            in_progress,
+            httpx.Response(503),
+            CREATED_USER,
+        ]
     )
 
     await sign_up(http_backend)
 
     requests = [call.request for call in route.calls]
-    assert [request.headers["Idempotency-Key"] for request in requests] == ["tg:cb:99"] * 4
+    assert [request.headers["Idempotency-Key"] for request in requests] == ["tg:cb:99"] * 5
     for request in requests:
         check_request("createUser", request)
         assert request.content == requests[0].content
@@ -265,16 +272,55 @@ async def test_a_health_check_is_not_retried(
     assert time.now == 0
 
 
-async def test_a_backend_that_hangs_is_given_up_on_after_30_seconds(
+async def test_an_attempt_that_never_ends_is_cut_off_after_30_seconds(
     respx_mock: respx.MockRouter, http_backend: HttpBackendClient, time: FakeTime
 ) -> None:
-    def hang(request: httpx.Request) -> httpx.Response:
-        time.now += request.extensions["timeout"]["read"]
-        raise httpx.ReadTimeout("slow", request=request)
+    attempts: list[float] = []
 
-    respx_mock.post(f"{BACKEND_URL}/v1/users").mock(side_effect=hang)
+    async def hang_near_the_end(request: httpx.Request) -> httpx.Response:
+        attempts.append(time.now)
+        if len(attempts) == 1:
+            time.now = 29.49
+            raise httpx.ReadTimeout("slow", request=request)
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")
+
+    respx_mock.post(f"{BACKEND_URL}/v1/users").mock(side_effect=hang_near_the_end)
+
+    # The second attempt starts at 29.99, so the client cuts it off after 10 real milliseconds.
+    async with asyncio.timeout(2):
+        with pytest.raises(BackendError):
+            await sign_up(http_backend)
+
+    assert attempts == [0, 29.99]
+
+
+async def test_the_pause_between_attempts_grows_to_two_seconds(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient, time: FakeTime
+) -> None:
+    attempts: list[float] = []
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        attempts.append(time.now)
+        raise httpx.ConnectError("refused", request=request)
+
+    respx_mock.post(f"{BACKEND_URL}/v1/users").mock(side_effect=refuse)
 
     with pytest.raises(BackendError):
         await sign_up(http_backend)
 
-    assert time.now == 30
+    assert attempts[:5] == [0, 0.5, 1.5, 3.5, 5.5]
+    assert attempts[-1] == 29.5
+
+
+async def test_an_answer_that_cannot_be_decoded_is_not_retried(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    route = respx_mock.get(f"{BACKEND_URL}/v1/privacy-notice").mock(
+        side_effect=httpx.DecodingError("not gzip")
+    )
+
+    with pytest.raises(BackendError):
+        await http_backend.get_privacy_notice()
+
+    assert route.call_count == 1

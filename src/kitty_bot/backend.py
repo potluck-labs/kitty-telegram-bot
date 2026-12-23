@@ -1,5 +1,6 @@
 """The client adapter for the Kitty backend, as contracts/channel-api.yaml describes it."""
 
+import asyncio
 import re
 from collections.abc import Awaitable, Callable, Generator
 from dataclasses import dataclass, field
@@ -16,7 +17,7 @@ TIMEOUT_SECONDS = 10.0
 RETRY_SECONDS = 30.0
 _FIRST_PAUSE_SECONDS = 0.5
 _LONGEST_PAUSE_SECONDS = 2.0
-_NO_ANSWER = (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError)
+_RETRIED_ERRORS = (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError)
 
 
 class BackendError(Exception):
@@ -114,7 +115,7 @@ class HttpBackendClient:
             # The contract sends no API key to /health.
             response = await self._http.get("/health", auth=None)
         except httpx.RequestError as error:
-            raise _unreadable() from error
+            raise _no_readable_answer() from error
         if response.status_code not in (200, 503):
             raise BackendError(f"the contract has no status {response.status_code} here")
         return Health(ok=response.status_code == 200, api_version=_api_version(response))
@@ -156,31 +157,27 @@ class HttpBackendClient:
         pause = _FIRST_PAUSE_SECONDS
         while True:
             try:
-                response = await self._http.request(
-                    method,
-                    path,
-                    headers=headers,
-                    json=json,
-                    timeout=min(TIMEOUT_SECONDS, deadline - self._clock()),
-                )
-            except httpx.RequestError as error:
-                if not isinstance(error, _NO_ANSWER) or self._clock() + pause >= deadline:
-                    raise _unreadable() from error
+                # httpx times each step of a request, so a slow answer needs a limit on the whole.
+                async with asyncio.timeout(deadline - self._clock()):
+                    response = await self._http.request(method, path, headers=headers, json=json)
+            except (httpx.RequestError, TimeoutError) as error:
+                if not isinstance(error, _RETRIED_ERRORS) or self._clock() + pause >= deadline:
+                    raise _no_readable_answer() from error
             else:
-                if not _has_failed(response) or self._clock() + pause >= deadline:
+                if not _can_succeed_later(response) or self._clock() + pause >= deadline:
                     return response
             await self._wait(pause)
             pause = min(pause * 2, _LONGEST_PAUSE_SECONDS)
 
 
-def _has_failed(response: httpx.Response) -> bool:
+def _can_succeed_later(response: httpx.Response) -> bool:
     """Say if the same request can still succeed later. Any other response is an answer."""
     return response.status_code >= 500 or (
         response.status_code == 409 and _failure(response).code == "request_in_progress"
     )
 
 
-def _unreadable() -> BackendError:
+def _no_readable_answer() -> BackendError:
     return BackendError("the backend gave no readable answer")
 
 
