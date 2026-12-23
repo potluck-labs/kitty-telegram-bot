@@ -6,8 +6,9 @@ from typing import Any, cast
 
 from aiogram import Bot
 from aiogram.client.session.base import BaseSession
-from aiogram.methods import GetMe, GetUpdates, TelegramMethod
-from aiogram.types import BotFullInfo, Update
+from aiogram.exceptions import TelegramBadRequest
+from aiogram.methods import GetMe, GetUpdates, SendMessage, TelegramMethod
+from aiogram.types import BotFullInfo, InlineKeyboardMarkup, Update
 from pydantic import TypeAdapter
 
 
@@ -17,11 +18,16 @@ class FakeTelegram(BaseSession):
         self.calls: list[TelegramMethod[Any]] = []
         self.polled = asyncio.Event()
         self._answers: dict[type[TelegramMethod[Any]], object] = {}
+        self._refusals: dict[type[TelegramMethod[Any]], str] = {}
         self.answer(GetMe, bot_user(can_read_all_group_messages=False))
 
     def answer(self, method: type[TelegramMethod[Any]], result: object) -> None:
         """Set what one Bot API method returns. It must be what the real method returns."""
         self._answers[method] = TypeAdapter(method.__returning__).validate_python(result)
+
+    def refuse(self, method: type[TelegramMethod[Any]], description: str) -> None:
+        """Make one Bot API method fail with a 400."""
+        self._refusals[method] = description
 
     async def make_request[T](
         self, bot: Bot, method: TelegramMethod[T], timeout: int | None = None
@@ -29,6 +35,8 @@ class FakeTelegram(BaseSession):
         self.calls.append(method)
         if isinstance(method, GetUpdates):
             return cast(T, await self._long_poll())
+        if type(method) in self._refusals:
+            raise TelegramBadRequest(method, self._refusals[type(method)])
         if type(method) not in self._answers:
             raise AssertionError(f"The test sets no answer for {type(method).__name__}")
         return cast(T, self._answers[type(method)])
@@ -51,6 +59,13 @@ class FakeTelegram(BaseSession):
     ) -> AsyncGenerator[bytes]:
         raise AssertionError("The bot downloads no files")
         yield b""
+
+
+def buttons(call: SendMessage) -> list[tuple[str, str | None]]:
+    if call.reply_markup is None:
+        return []
+    assert isinstance(call.reply_markup, InlineKeyboardMarkup)
+    return [(b.text, b.callback_data) for row in call.reply_markup.inline_keyboard for b in row]
 
 
 def bot_user(*, can_read_all_group_messages: bool) -> BotFullInfo:

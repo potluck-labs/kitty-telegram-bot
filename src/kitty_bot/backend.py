@@ -2,19 +2,27 @@
 
 import re
 from collections.abc import Awaitable, Generator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import NamedTuple, Protocol, Self
 
 import httpx
 from pydantic import ValidationError
 
-from kitty_bot.channel_api.models import PrivacyNotice
+from kitty_bot.channel_api.models import CreateUserRequest, NoticeVersion, PrivacyNotice, Problem
 
 TIMEOUT_SECONDS = 10.0
 
 
 class BackendError(Exception):
-    """The backend didn't answer, or answered something the contract doesn't allow."""
+    """The backend didn't answer, refused, or answered something the contract doesn't allow.
+
+    A refusal has the `code` of its Problem Details, and the codes of the fields that failed.
+    """
+
+    def __init__(self, message: str, problem: Problem | None = None) -> None:
+        super().__init__(message)
+        self.code = problem.code if problem else None
+        self.field_codes = {error.code for error in (problem and problem.errors) or []}
 
 
 class ApiVersion(NamedTuple):
@@ -44,12 +52,24 @@ class Health:
     api_version: ApiVersion
 
 
+@dataclass(frozen=True)
+class Actor:
+    """The Channel identity that a request acts for. Personal data, so `repr` leaves it out."""
+
+    channel_user_id: str = field(repr=False)
+    username: str | None = field(repr=False)
+
+
 class BackendClient(Protocol):
     """Every call the bot makes to the backend."""
 
     async def get_health(self) -> Health: ...
 
     async def get_privacy_notice(self) -> PrivacyNotice: ...
+
+    async def create_user(
+        self, actor: Actor, *, notice_version: int, first_name: str, idempotency_key: str
+    ) -> None: ...
 
 
 class _ChannelApiKey(httpx.Auth):
@@ -84,11 +104,27 @@ class HttpBackendClient:
     async def get_privacy_notice(self) -> PrivacyNotice:
         response = await self._send(self._http.get("/v1/privacy-notice"))
         if response.status_code != 200:
-            raise BackendError(f"the backend answered {response.status_code}")
+            raise _failure(response)
         try:
             return PrivacyNotice.model_validate_json(response.content)
         except ValidationError as error:
             raise BackendError("the body isn't a privacy notice") from error
+
+    async def create_user(
+        self, actor: Actor, *, notice_version: int, first_name: str, idempotency_key: str
+    ) -> None:
+        body = CreateUserRequest(
+            notice_version=NoticeVersion(notice_version), first_name=first_name
+        )
+        response = await self._send(
+            self._http.post(
+                "/v1/users",
+                headers=_actor_headers(actor) | {"Idempotency-Key": idempotency_key},
+                json=body.model_dump(mode="json"),
+            )
+        )
+        if response.status_code != 201:
+            raise _failure(response)
 
     @staticmethod
     async def _send(request: Awaitable[httpx.Response]) -> httpx.Response:
@@ -96,6 +132,22 @@ class HttpBackendClient:
             return await request
         except httpx.RequestError as error:
             raise BackendError("the backend gave no readable answer") from error
+
+
+def _actor_headers(actor: Actor) -> dict[str, str]:
+    """Name the acting Channel identity. Every request for a User sends these headers."""
+    headers = {"Kitty-Actor": actor.channel_user_id}
+    if actor.username:
+        headers["Kitty-Actor-Username"] = actor.username
+    return headers
+
+
+def _failure(response: httpx.Response) -> BackendError:
+    message = f"the backend answered {response.status_code}"
+    try:
+        return BackendError(message, Problem.model_validate_json(response.content))
+    except ValidationError:
+        return BackendError(message)
 
 
 def _api_version(response: httpx.Response) -> ApiVersion:
