@@ -49,6 +49,16 @@ async def test_the_bot_polls_when_its_contract_equals_the_backends(
     assert {line["level"] for line in logs.lines()} == {"INFO"}
 
 
+async def test_polling_asks_for_each_kind_of_update_that_the_bot_acts_on(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    await start_and_stop(bot, telegram, backend)
+
+    [poll] = [call for call in telegram.calls if isinstance(call, GetUpdates)]
+    assert poll.allowed_updates is not None
+    assert set(poll.allowed_updates) == {"message", "edited_message", "callback_query"}
+
+
 async def test_an_older_backend_contract_logs_a_warning(
     bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
 ) -> None:
