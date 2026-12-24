@@ -50,7 +50,7 @@ async def test_a_handler_crash_is_reported_without_personal_data(
     sentry: FakeSentry,
     logs: LogOutput,
 ) -> None:
-    respx_mock.get("/health").respond(200, headers={"Kitty-API-Version": "1.0.0"})
+    respx_mock.get("/health").respond(200, headers={"Kitty-API-Version": "1.1.0"})
     respx_mock.post("/v1/users").mock(side_effect=ValueError("@zelda_porto is 7345550199"))
     router = Router()
     router.message.register(crash_in_a_backend_call)

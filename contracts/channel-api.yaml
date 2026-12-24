@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Kitty Channel API
-  version: 1.0.0
+  version: 1.1.0
   description: |
     Every endpoint and Notification type between a Channel, such as the Telegram bot, and the Kitty backend.
 
@@ -37,6 +37,8 @@ info:
 
     - Ids are UUIDv7 strings. A Channel id, such as a Telegram chat id, is never a Kitty id. It is always a string, such as `"-1001234567890"`.
     - Amounts are integer cents in EUR. €36.90 is `3690`.
+    - A Transaction `amount` is at most 99,999,999,999 cents (€999,999,999.99). An `opening_balance`, in `POST /v1/me/accounts` and `PATCH /v1/me/accounts/{account_id}`, is from -99,999,999,999 to 99,999,999,999.
+    - An amount outside these limits doesn't match the schema, so it gets `400 invalid_request`. The bot refuses such amounts in its parser first, so a User never causes this error. An `amount` of zero or below still gets `422 validation_failed` with `amount_not_positive`.
     - Timestamps are RFC 3339 in UTC. Dates are `YYYY-MM-DD`.
     - JSON fields use `snake_case`.
     - A Member, Category, Account, or Group in a response is an object with `id` and `name`, so one call is enough to write one message.
@@ -106,6 +108,35 @@ info:
     | `!!!` | (empty) | |
 
     A Telegram @username matches without the `@` and ignoring case. A Member with a username can be named by the username or by their Member name.
+
+    ## Dates
+
+    From ADR 0014. Both services must give the same result for every case below, and each service's CI runs this table.
+
+    - The backend computes a revision's `happened_on` once, from `happened_at` and the time zone of the User who sends the revision.
+    - The bot turns a local date and time into `happened_at` with the sender's time zone. A date with no time means 12:00 local time.
+    - A local time that doesn't exist, on the day clocks go forward, moves forward by the gap. When clocks jump from 02:00 to 03:00, 02:30 means 03:30.
+    - A local time that happens twice, on the day clocks go back, means the first one, before the clocks go back.
+
+    In Python, `datetime(..., tzinfo=ZoneInfo(zone), fold=0)` gives both of the last two rules.
+
+    Both services use IANA time zone data release 2026e. It is the release in the backend's Node version, `process.versions.tz` in Node 26. The bot pins the `tzdata` package to 2026.5, whose `tzdata.IANA_VERSION` is `2026e`, and runs with an empty `PYTHONTZPATH`, so that `zoneinfo` reads only that package and never the system's zone files. Each service's CI fails when `process.versions.tz` (Node) or `tzdata.IANA_VERSION` (Python) is not `2026e`. A time zone data upgrade is then one change to both services together, as for Unicode.
+
+    The backend checks the moment and the zone against the Transaction date. The bot checks the local date and time and the zone against the moment.
+
+    | Time zone | Local date and time | Moment (UTC) | Transaction date | Note |
+    |---|---|---|---|---|
+    | `Europe/Lisbon` | `2026-11-30 23:30` | `2026-11-30T23:30:00Z` | `2026-11-30` | The same moment as the next row, on another date. |
+    | `Europe/Berlin` | `2026-12-01 00:30` | `2026-11-30T23:30:00Z` | `2026-12-01` | It is already 1 December in Berlin. |
+    | `Europe/Berlin` | `2026-11-02` | `2026-11-02T11:00:00Z` | `2026-11-02` | A date with no time is 12:00 local time. |
+    | `Europe/Berlin` | `2026-11-18 18:30` | `2026-11-18T17:30:00Z` | `2026-11-18` | 18:30 in Berlin, in winter time. |
+    | `Europe/Berlin` | `2026-03-29 02:30` | `2026-03-29T01:30:00Z` | `2026-03-29` | Doesn't exist: clocks jump from 02:00 to 03:00. It moves forward by the gap, to 03:30 summer time. |
+    | `Europe/Berlin` | `2026-10-25 02:30` | `2026-10-25T00:30:00Z` | `2026-10-25` | Happens twice: clocks go back from 03:00 to 02:00. The first one, in summer time. |
+    | `America/Santiago` | `2026-09-06 00:00` | `2026-09-06T04:00:00Z` | `2026-09-06` | Doesn't exist: south of the equator, clocks go forward in September, and Chile changes them at midnight, from 00:00 to 01:00. It moves forward to 01:00. |
+    | `America/Santiago` | `2026-09-06` | `2026-09-06T15:00:00Z` | `2026-09-06` | A date with no time on the day clocks go forward: 12:00 summer time. |
+    | `America/Santiago` | `2026-04-04 23:30` | `2026-04-05T02:30:00Z` | `2026-04-04` | Happens twice: at midnight, clocks go back to 23:00 on 4 April. The first one, in summer time. The UTC date is a day later. |
+    | `America/Santiago` | `2026-04-05` | `2026-04-05T16:00:00Z` | `2026-04-05` | A date with no time on the first day after clocks go back: 12:00 winter time. |
+    | `Pacific/Kiritimati` | `2026-11-02` | `2026-11-01T22:00:00Z` | `2026-11-02` | UTC+14, so the UTC date is a day earlier. |
 
     ## Errors
 
@@ -1493,7 +1524,7 @@ paths:
                   - $ref: '#/components/schemas/Problem'
                   - properties: {code: {const: not_found}}
         '409':
-          description: '`untracked_money_restricted`, or `request_in_progress`.'
+          description: '`account_closed` when `account_id` is a Closed Account, `untracked_money_restricted`, or `request_in_progress`.'
           headers:
             Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
           content:
@@ -1501,7 +1532,7 @@ paths:
               schema:
                 allOf:
                   - $ref: '#/components/schemas/Problem'
-                  - properties: {code: {enum: [request_in_progress, untracked_money_restricted]}}
+                  - properties: {code: {enum: [request_in_progress, account_closed, untracked_money_restricted]}}
         '422': {$ref: '#/components/responses/IdempotencyKeyReused'}
 
   /v1/transactions:
@@ -2615,8 +2646,10 @@ components:
       properties:
         name: {type: string}
         opening_balance:
-          description: May be below zero.
+          description: May be below zero. From -99,999,999,999 to 99,999,999,999.
           type: integer
+          minimum: -99999999999
+          maximum: 99999999999
           default: 0
     UpdateAccountRequest:
       type: object
@@ -2625,8 +2658,10 @@ components:
       properties:
         name: {type: string}
         opening_balance:
-          description: May be below zero. Changes the amount only, never its timestamp.
+          description: May be below zero. From -99,999,999,999 to 99,999,999,999. Changes the amount only, never its timestamp.
           type: integer
+          minimum: -99999999999
+          maximum: 99999999999
     SetDefaultAccountRequest:
       type: object
       additionalProperties: false
@@ -2653,8 +2688,9 @@ components:
           transfer: '#/components/schemas/TransferRequest'
           income: '#/components/schemas/IncomeRequest'
     RequestAmount:
-      description: The amount in cents. Zero or below gets `amount_not_positive`.
+      description: The amount in cents, at most 99,999,999,999 (€999,999,999.99). Zero or below gets `amount_not_positive`. A larger value doesn't match this schema.
       type: integer
+      maximum: 99999999999
     RequestNote:
       description: Optional free text, up to 200 characters. A longer one gets `note_too_long`.
       type: [string, 'null']
@@ -2836,9 +2872,10 @@ components:
       type: integer
       minimum: 1
     TransactionAmount:
-      description: The amount in cents, above zero.
+      description: The amount in cents, above zero and at most 99,999,999,999.
       type: integer
       minimum: 1
+      maximum: 99999999999
     HappenedOn:
       description: The Transaction date, in the time zone of the User who sent the revision. Receipts show it as `20 Nov 2026`, with no time.
       $ref: '#/components/schemas/Date'

@@ -6,7 +6,7 @@ import pytest
 from kitty_bot.channel_api.models import NoticeVersion, PrivacyNotice
 from tests.harness.contract import ContractViolation, check_request, check_response
 
-VERSION = {"Kitty-API-Version": "1.0.0"}
+VERSION = {"Kitty-API-Version": "1.1.0"}
 NOTICE = PrivacyNotice(version=NoticeVersion(1), markdown="# Privacy").model_dump(mode="json")
 
 
