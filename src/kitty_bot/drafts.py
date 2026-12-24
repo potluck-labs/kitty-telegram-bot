@@ -37,7 +37,7 @@ class NameProblemKind(StrEnum):
     SEVERAL_GROUPS_HAVE_ALL = "several_groups_have_all"
 
 
-class Problem(BaseModel):
+class DraftProblem(BaseModel):
     """Why the bot can't use a draft. `repr` shows only the kind, so no log line shows the rest."""
 
     model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
@@ -58,7 +58,7 @@ class _Draft(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
 
-    problems: tuple[Problem, ...] = ()
+    problems: tuple[DraftProblem, ...] = ()
 
     def __repr_args__(self) -> Iterable[tuple[str | None, Any]]:
         """Show only the problems, so no log line shows what was typed."""

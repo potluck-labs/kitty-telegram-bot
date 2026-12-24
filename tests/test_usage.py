@@ -4,7 +4,7 @@ import re
 
 import pytest
 
-from kitty_bot.drafts import ExpenseDraft, NameProblemKind, Problem
+from kitty_bot.drafts import DraftProblem, ExpenseDraft, NameProblemKind
 from kitty_bot.parser import parse_command
 from kitty_bot.usage import usage_reply
 
@@ -133,7 +133,7 @@ def test_the_reply_starts_with_what_is_wrong(text: str, explanation: str) -> Non
     assert reply_to(text).partition("\n\n")[0] == explanation
 
 
-def reply_about(*problems: Problem) -> str:
+def reply_about(*problems: DraftProblem) -> str:
     return usage_reply(ExpenseDraft(problems=problems))
 
 
@@ -141,7 +141,7 @@ def reply_about(*problems: Problem) -> str:
     ("problem", "explanation"),
     [
         (
-            Problem(
+            DraftProblem(
                 kind=NameProblemKind.UNKNOWN_CATEGORY,
                 input="pharmacy",
                 candidates=("Health", "Groceries", "Gifts"),
@@ -149,52 +149,60 @@ def reply_about(*problems: Problem) -> str:
             'No Category is named "pharmacy". The closest are Health, Groceries, and Gifts.',
         ),
         (
-            Problem(kind=NameProblemKind.UNKNOWN_CATEGORY, input="pharmacy"),
+            DraftProblem(kind=NameProblemKind.UNKNOWN_CATEGORY, input="pharmacy"),
             'No Category is named "pharmacy".',
         ),
         (
-            Problem(kind=NameProblemKind.UNKNOWN_ACCOUNT, input="visa", candidates=("Bank",)),
+            DraftProblem(kind=NameProblemKind.UNKNOWN_ACCOUNT, input="visa", candidates=("Bank",)),
             'No Account is named "visa". The closest is Bank.',
         ),
         (
-            Problem(kind=NameProblemKind.UNKNOWN_ACCOUNT, input="visa"),
+            DraftProblem(kind=NameProblemKind.UNKNOWN_ACCOUNT, input="visa"),
             'No Account is named "visa". Add an Account with /account new.',
         ),
         (
-            Problem(kind=NameProblemKind.UNKNOWN_GROUP, input="work", candidates=("Personal",)),
+            DraftProblem(
+                kind=NameProblemKind.UNKNOWN_GROUP, input="work", candidates=("Personal",)
+            ),
             'No Group is named "work". The closest is Personal.',
         ),
         (
-            Problem(kind=NameProblemKind.UNKNOWN_MEMBER, input="jo", candidates=("Jonas", "Ana")),
+            DraftProblem(
+                kind=NameProblemKind.UNKNOWN_MEMBER, input="jo", candidates=("Jonas", "Ana")
+            ),
             'No Member is named "jo". Type the whole name or username.'
             " The closest are Jonas and Ana.",
         ),
         (
-            Problem(
+            DraftProblem(
                 kind=NameProblemKind.SEVERAL_MATCHES, input="h", candidates=("Household", "Health")
             ),
             '"h" could be Household or Health.',
         ),
         (
-            Problem(
+            DraftProblem(
                 kind=NameProblemKind.UNTRACKED_MONEY, input="untracked", candidates=("Cash", "Bank")
             ),
             "Untracked money can't be picked. You can pick Cash or Bank.",
         ),
         (
-            Problem(kind=NameProblemKind.UNTRACKED_MONEY, input="untracked", candidates=("Cash",)),
+            DraftProblem(
+                kind=NameProblemKind.UNTRACKED_MONEY, input="untracked", candidates=("Cash",)
+            ),
             "Untracked money can't be picked. You can pick Cash.",
         ),
         (
-            Problem(kind=NameProblemKind.UNTRACKED_MONEY, input="untracked"),
+            DraftProblem(kind=NameProblemKind.UNTRACKED_MONEY, input="untracked"),
             "Untracked money can't be picked. Add an Account with /account new.",
         ),
         (
-            Problem(kind=NameProblemKind.CLOSED_ACCOUNT, input="cred", candidates=("Credit card",)),
+            DraftProblem(
+                kind=NameProblemKind.CLOSED_ACCOUNT, input="cred", candidates=("Credit card",)
+            ),
             "Credit card is closed. Open it again with /account reopen credit-card.",
         ),
         (
-            Problem(
+            DraftProblem(
                 kind=NameProblemKind.NO_GROUP_HAS_ALL,
                 input="cara, dan",
                 candidates=("Flat 3B", "Work"),
@@ -202,7 +210,7 @@ def reply_about(*problems: Problem) -> str:
             'No Group has all of "cara, dan". Some of them are in Flat 3B and Work.',
         ),
         (
-            Problem(
+            DraftProblem(
                 kind=NameProblemKind.SEVERAL_GROUPS_HAVE_ALL,
                 input="@ben",
                 candidates=("Flat 3B", "Lisbon trip"),
@@ -212,14 +220,14 @@ def reply_about(*problems: Problem) -> str:
         ),
     ],
 )
-def test_the_reply_says_what_is_wrong_with_a_name(problem: Problem, explanation: str) -> None:
+def test_the_reply_says_what_is_wrong_with_a_name(problem: DraftProblem, explanation: str) -> None:
     assert reply_about(problem).partition("\n\n")[0] == explanation
 
 
 def test_a_long_list_of_long_names_still_fits_in_one_message() -> None:
     """A User can be in 50 Groups, and a name can have 64 characters."""
     names = tuple(f"{number} {'x' * 61}" for number in range(10, 60))
-    groups = Problem(
+    groups = DraftProblem(
         kind=NameProblemKind.SEVERAL_GROUPS_HAVE_ALL, input="x" * 4000, candidates=names
     )
 

@@ -9,9 +9,9 @@ from kitty_bot.drafts import (
     AccountDraft,
     CommandProblemKind,
     Draft,
+    DraftProblem,
     ExpenseDraft,
     IncomeDraft,
-    Problem,
     TimezoneDraft,
     TransferDraft,
 )
@@ -45,37 +45,45 @@ EXPENSE_KEYS = ("at:", "by:", "from:", "split:", "in:", "on:", "note:")
 @pytest.mark.parametrize(
     ("text", "problem"),
     [
-        ("/expense groceries 8", Problem(kind=AmountProblemKind.NOT_AN_AMOUNT, input="groceries")),
-        ("/expense 1,000 rent", Problem(kind=AmountProblemKind.THOUSANDS_SEPARATOR, input="1,000")),
-        ("/expense 0 rent", Problem(kind=AmountProblemKind.NOT_POSITIVE, input="0")),
+        (
+            "/expense groceries 8",
+            DraftProblem(kind=AmountProblemKind.NOT_AN_AMOUNT, input="groceries"),
+        ),
+        (
+            "/expense 1,000 rent",
+            DraftProblem(kind=AmountProblemKind.THOUSANDS_SEPARATOR, input="1,000"),
+        ),
+        ("/expense 0 rent", DraftProblem(kind=AmountProblemKind.NOT_POSITIVE, input="0")),
         (
             "/expense 12 groceries when:yesterday",
-            Problem(kind=CommandProblemKind.UNKNOWN_OPTION, input="when:", candidates=EXPENSE_KEYS),
+            DraftProblem(
+                kind=CommandProblemKind.UNKNOWN_OPTION, input="when:", candidates=EXPENSE_KEYS
+            ),
         ),
-        ("/expense", Problem(kind=CommandProblemKind.MISSING_ARGUMENT, input="")),
-        ("/expense 12", Problem(kind=CommandProblemKind.MISSING_ARGUMENT, input="")),
-        ("/expense 12 at:lidl", Problem(kind=CommandProblemKind.MISSING_ARGUMENT, input="")),
+        ("/expense", DraftProblem(kind=CommandProblemKind.MISSING_ARGUMENT, input="")),
+        ("/expense 12", DraftProblem(kind=CommandProblemKind.MISSING_ARGUMENT, input="")),
+        ("/expense 12 at:lidl", DraftProblem(kind=CommandProblemKind.MISSING_ARGUMENT, input="")),
         (
             "/expense 12 eating out late",
-            Problem(kind=CommandProblemKind.UNEXPECTED_ARGUMENT, input="out late"),
+            DraftProblem(kind=CommandProblemKind.UNEXPECTED_ARGUMENT, input="out late"),
         ),
         # Without this problem, the Expense would quietly leave the Default Account.
         (
             "/expense 12 groceries from: at:lidl",
-            Problem(kind=CommandProblemKind.EMPTY_OPTION, input="from:"),
+            DraftProblem(kind=CommandProblemKind.EMPTY_OPTION, input="from:"),
         ),
         (
             "/expense 12 groceries from:bank From:cash",
-            Problem(kind=CommandProblemKind.REPEATED_OPTION, input="From:"),
+            DraftProblem(kind=CommandProblemKind.REPEATED_OPTION, input="From:"),
         ),
         # Without this problem, the second Expense would be lost with no word about it.
         (
             "/expense 12 groceries\n/expense 5 household",
-            Problem(kind=CommandProblemKind.MORE_LINES, input="/expense 5 household"),
+            DraftProblem(kind=CommandProblemKind.MORE_LINES, input="/expense 5 household"),
         ),
     ],
 )
-def test_a_wrong_expense_has_one_problem(text: str, problem: Problem) -> None:
+def test_a_wrong_expense_has_one_problem(text: str, problem: DraftProblem) -> None:
     draft = parse_command(text)
 
     assert draft is not None
@@ -156,51 +164,51 @@ ACTIONS = ("new", "rename", "opening", "default", "close", "reopen", "delete")
 @pytest.mark.parametrize(
     ("text", "problem"),
     [
-        ("/transfer 200 bank", Problem(kind=CommandProblemKind.MISSING_ARGUMENT, input="")),
+        ("/transfer 200 bank", DraftProblem(kind=CommandProblemKind.MISSING_ARGUMENT, input="")),
         (
             "/transfer 200 bank cash from:visa",
-            Problem(
+            DraftProblem(
                 kind=CommandProblemKind.UNKNOWN_OPTION, input="from:", candidates=("on:", "note:")
             ),
         ),
-        ("/income", Problem(kind=CommandProblemKind.MISSING_ARGUMENT, input="")),
+        ("/income", DraftProblem(kind=CommandProblemKind.MISSING_ARGUMENT, input="")),
         (
             "/timezone New York",
-            Problem(kind=CommandProblemKind.UNEXPECTED_ARGUMENT, input="York"),
+            DraftProblem(kind=CommandProblemKind.UNEXPECTED_ARGUMENT, input="York"),
         ),
         (
             "/account bank 150",
-            Problem(kind=CommandProblemKind.UNKNOWN_ACTION, input="bank", candidates=ACTIONS),
+            DraftProblem(kind=CommandProblemKind.UNKNOWN_ACTION, input="bank", candidates=ACTIONS),
         ),
-        ("/account new", Problem(kind=CommandProblemKind.MISSING_ARGUMENT, input="")),
+        ("/account new", DraftProblem(kind=CommandProblemKind.MISSING_ARGUMENT, input="")),
         # The last word is the opening balance, so the name is what is missing.
-        ("/account new 150", Problem(kind=CommandProblemKind.MISSING_ARGUMENT, input="")),
+        ("/account new 150", DraftProblem(kind=CommandProblemKind.MISSING_ARGUMENT, input="")),
         # Without these two problems, the amount would quietly become part of the name.
         (
             "/account new bank 1,000",
-            Problem(kind=AmountProblemKind.THOUSANDS_SEPARATOR, input="1,000"),
+            DraftProblem(kind=AmountProblemKind.THOUSANDS_SEPARATOR, input="1,000"),
         ),
         (
             "/account new bank 1234567890",
-            Problem(kind=AmountProblemKind.TOO_LARGE, input="1234567890"),
+            DraftProblem(kind=AmountProblemKind.TOO_LARGE, input="1234567890"),
         ),
         (
             "/account new bank note:mine",
-            Problem(kind=CommandProblemKind.UNKNOWN_OPTION, input="note:"),
+            DraftProblem(kind=CommandProblemKind.UNKNOWN_OPTION, input="note:"),
         ),
-        ("/account rename visa", Problem(kind=CommandProblemKind.MISSING_ARGUMENT, input="")),
+        ("/account rename visa", DraftProblem(kind=CommandProblemKind.MISSING_ARGUMENT, input="")),
         (
             "/account opening cash lots",
-            Problem(kind=AmountProblemKind.NOT_AN_AMOUNT, input="lots"),
+            DraftProblem(kind=AmountProblemKind.NOT_AN_AMOUNT, input="lots"),
         ),
-        ("/account close", Problem(kind=CommandProblemKind.MISSING_ARGUMENT, input="")),
+        ("/account close", DraftProblem(kind=CommandProblemKind.MISSING_ARGUMENT, input="")),
         (
             "/account close credit card",
-            Problem(kind=CommandProblemKind.UNEXPECTED_ARGUMENT, input="card"),
+            DraftProblem(kind=CommandProblemKind.UNEXPECTED_ARGUMENT, input="card"),
         ),
     ],
 )
-def test_a_wrong_command_has_one_problem(text: str, problem: Problem) -> None:
+def test_a_wrong_command_has_one_problem(text: str, problem: DraftProblem) -> None:
     draft = parse_command(text)
 
     assert draft is not None

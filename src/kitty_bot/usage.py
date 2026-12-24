@@ -12,8 +12,8 @@ from kitty_bot.drafts import (
     AccountDraft,
     CommandProblemKind,
     Draft,
+    DraftProblem,
     NameProblemKind,
-    Problem,
 )
 from kitty_bot.match_key import as_one_word
 
@@ -68,7 +68,7 @@ def usage_reply(draft: Draft) -> str:
     return f"{explanations}\n\nUsage:{gap}{usage}\nExample: {example}"
 
 
-def _explain(problem: Problem) -> str:
+def _explain(problem: DraftProblem) -> str:
     typed = _quote(problem.input)
     match problem.kind:
         case AmountProblemKind.NOT_AN_AMOUNT:
