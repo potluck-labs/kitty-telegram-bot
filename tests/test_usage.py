@@ -65,6 +65,17 @@ def test_the_reply_ends_with_the_usage_line_and_an_example_that_works(
     assert draft.problems == ()
 
 
+@pytest.mark.parametrize("command", ["/expense", "/transfer", "/income", "/timezone"])
+def test_the_usage_line_names_every_option_of_the_command(command: str) -> None:
+    draft = parse_command(f"{command} x:1")
+    assert draft is not None
+    [options] = [problem.candidates for problem in draft.problems if problem.input == "x:"]
+
+    [usage] = re.findall(r"^Usage: (.*)$", usage_reply(draft), re.MULTILINE)
+
+    assert tuple(re.findall(r"\[(\w+:)\]", usage)) == options
+
+
 @pytest.mark.parametrize("text", ["/account bank", "/account when:now"])
 def test_account_without_a_known_action_gets_every_usage_line(text: str) -> None:
     usage = """
@@ -124,7 +135,7 @@ Example: /account new bank 150"""
         (
             "/account show",
             '"show" is not something /account does.'
-            " It has new, rename, opening, default, close, reopen, and delete.",
+            " Its actions are new, rename, opening, default, close, reopen, and delete.",
         ),
         (
             "/expense 12 rent\n/expense 5 household",

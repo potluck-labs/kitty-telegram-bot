@@ -130,7 +130,8 @@ class _Arguments:
         self._more_lines = "\n".join(more_lines).strip()
         self._problems: list[DraftProblem] = []
         self._is_missing_one = False
-        self._options: dict[str, str] = {}
+        # Every key is in here, so `option()` fails for one that the command doesn't have.
+        self._options: dict[str, str | None] = dict.fromkeys(keys)
         self._option_problems: list[DraftProblem] = []
         self._read_options(line, first_key, keys)
 
@@ -181,7 +182,7 @@ class _Arguments:
             return None
 
     def option(self, key: str) -> str | None:
-        return self._options.get(key)
+        return self._options[key]
 
     def problems(self) -> tuple[DraftProblem, ...]:
         """List every problem. Call it last, because a word that nothing took is one of them."""

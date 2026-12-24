@@ -117,7 +117,8 @@ def _explain(problem: DraftProblem) -> str:
         case CommandProblemKind.EMPTY_OPTION:
             return f"{typed} has nothing after it."
         case CommandProblemKind.UNKNOWN_ACTION:
-            return f"{typed} is not something /account does. It has {_list(problem.candidates)}."
+            actions = _list(problem.candidates)
+            return f"{typed} is not something /account does. Its actions are {actions}."
         case CommandProblemKind.MORE_LINES:
             return "A command is one line. Send each command as its own message."
         case NameProblemKind.UNKNOWN_CATEGORY:
