@@ -1,4 +1,4 @@
-"""Turns a name into the key that the bot and the backend compare names by."""
+"""Turns a name into the key that the bot and the backend compare names by, or into one word."""
 
 import re
 import unicodedata
@@ -19,5 +19,20 @@ def match_key(name: str) -> str:
     # `str.lower()` picks the final sigma by the characters around it, so without this step a
     # hyphen after a sigma would change the key.
     lowered = without_accents.lower().replace(_FINAL_SIGMA, _SIGMA)
-    kept = "".join(char for char in lowered if unicodedata.category(char)[0] in "LNM")
+    kept = "".join(char for char in lowered if _counts(char))
     return unicodedata.normalize("NFC", kept)
+
+
+def as_one_word(name: str) -> str:
+    """Write a name the way a command needs it, such as `credit-card` for "Credit card".
+
+    The word has the same match key as the name.
+    """
+    # NFKC turns a sign such as `№` into its letters, as the match key does, and keeps accents.
+    lowered = unicodedata.normalize("NFKC", name).lower()
+    return "-".join("".join(char if _counts(char) else " " for char in lowered).split())
+
+
+def _counts(char: str) -> bool:
+    """Say if a character is a letter, a number, or a mark. A key has no others."""
+    return unicodedata.category(char)[0] in "LNM"

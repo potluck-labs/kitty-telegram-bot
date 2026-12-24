@@ -19,15 +19,34 @@ class CommandProblemKind(StrEnum):
     MORE_LINES = "more_lines"
 
 
+class NameProblemKind(StrEnum):
+    """What the resolver finds. The candidates are names, as the directory spells them."""
+
+    # These four carry the closest names.
+    UNKNOWN_CATEGORY = "unknown_category"
+    UNKNOWN_ACCOUNT = "unknown_account"
+    UNKNOWN_GROUP = "unknown_group"
+    UNKNOWN_MEMBER = "unknown_member"
+    SEVERAL_MATCHES = "several_matches"
+    # The candidates are the Accounts that the command could name instead.
+    UNTRACKED_MONEY = "untracked_money"
+    # The only candidate is the Closed Account.
+    CLOSED_ACCOUNT = "closed_account"
+    # The input is the Members that the command names, and the candidates are Groups.
+    NO_GROUP_HAS_ALL = "no_group_has_all"
+    SEVERAL_GROUPS_HAVE_ALL = "several_groups_have_all"
+
+
 class Problem(BaseModel):
     """Why the bot can't use a draft. `repr` shows only the kind, so no log line shows the rest."""
 
     model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
 
-    kind: AmountProblemKind | CommandProblemKind
+    kind: AmountProblemKind | CommandProblemKind | NameProblemKind
     # What was typed. It is empty when something is missing.
     input: str = Field(repr=False)
-    # What the person could have meant, such as the keys that a command has.
+    # What the person could have meant, such as the keys that a command has,
+    # or the names that are close to the one typed.
     candidates: tuple[str, ...] = Field(default=(), repr=False)
 
 

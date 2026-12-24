@@ -7,7 +7,15 @@ from collections.abc import Sequence
 from typing import assert_never
 
 from kitty_bot.amounts import AmountProblemKind
-from kitty_bot.drafts import AccountAction, AccountDraft, CommandProblemKind, Draft, Problem
+from kitty_bot.drafts import (
+    AccountAction,
+    AccountDraft,
+    CommandProblemKind,
+    Draft,
+    NameProblemKind,
+    Problem,
+)
+from kitty_bot.match_key import as_one_word
 
 # Each one is the usage line and an example.
 _COMMANDS = {
@@ -41,6 +49,9 @@ _ACCOUNT_ACTIONS = {
 # A Telegram message can be 4096 characters, and a reply that repeats all of one wouldn't fit.
 _MOST_PROBLEMS = 5
 _MOST_CHARACTERS = 40
+_MOST_NAMES = 10
+
+_ADD_AN_ACCOUNT = "Add an Account with /account new."
 
 
 def usage_reply(draft: Draft) -> str:
@@ -93,16 +104,59 @@ def _explain(problem: Problem) -> str:
             return f"{typed} is not something /account does. It has {_list(problem.candidates)}."
         case CommandProblemKind.MORE_LINES:
             return "A command is one line. Send each command as its own message."
+        case NameProblemKind.UNKNOWN_CATEGORY:
+            return f"No Category is named {typed}.{_closest(problem.candidates)}"
+        case NameProblemKind.UNKNOWN_ACCOUNT:
+            closest = _closest(problem.candidates) or f" {_ADD_AN_ACCOUNT}"
+            return f"No Account is named {typed}.{closest}"
+        case NameProblemKind.UNKNOWN_GROUP:
+            return f"No Group is named {typed}.{_closest(problem.candidates)}"
+        case NameProblemKind.UNKNOWN_MEMBER:
+            closest = _closest(problem.candidates)
+            return f"No Member is named {typed}. Type the whole name or username.{closest}"
+        case NameProblemKind.SEVERAL_MATCHES:
+            return f"{typed} could be {_list(problem.candidates, 'or')}."
+        case NameProblemKind.UNTRACKED_MONEY:
+            names = problem.candidates
+            instead = f"You can pick {_list(names, 'or')}." if names else _ADD_AN_ACCOUNT
+            return f"Untracked money can't be picked. {instead}"
+        case NameProblemKind.CLOSED_ACCOUNT:
+            [name] = problem.candidates
+            return f"{name} is closed. Open it again with /account reopen {as_one_word(name)}."
+        case NameProblemKind.NO_GROUP_HAS_ALL:
+            groups = _list(problem.candidates)
+            return f"No Group has all of {typed}. Some of them are in {groups}."
+        case NameProblemKind.SEVERAL_GROUPS_HAVE_ALL:
+            groups = _list(problem.candidates)
+            example = as_one_word(problem.candidates[0])
+            return (
+                f"{typed} fits more than one Group: {groups}."
+                f" Name one with in:, such as in:{example}."
+            )
         case _:
             assert_never(problem.kind)
 
 
+def _closest(names: Sequence[str]) -> str:
+    if not names:
+        return ""
+    return f" The closest {'is' if len(names) == 1 else 'are'} {_list(names)}."
+
+
 def _quote(typed: str) -> str:
-    is_long = len(typed) > _MOST_CHARACTERS
-    return f'"{typed[:_MOST_CHARACTERS]}…"' if is_long else f'"{typed}"'
+    return f'"{_cut(typed)}"'
 
 
-def _list(words: Sequence[str]) -> str:
-    *first, last = words
+def _cut(text: str) -> str:
+    return f"{text[:_MOST_CHARACTERS]}…" if len(text) > _MOST_CHARACTERS else text
+
+
+def _list(words: Sequence[str], conjunction: str = "and") -> str:
+    shown = [_cut(word) for word in words[:_MOST_NAMES]]
+    if len(words) > _MOST_NAMES:
+        shown.append(f"{len(words) - _MOST_NAMES} more")
+    *first, last = shown
+    if not first:
+        return last
     comma = "," if len(first) > 1 else ""
-    return f"{', '.join(first)}{comma} and {last}"
+    return f"{', '.join(first)}{comma} {conjunction} {last}"
