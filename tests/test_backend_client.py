@@ -10,6 +10,7 @@ import respx
 
 from kitty_bot.backend import (
     Actor,
+    ActorNotRegistered,
     ApiVersion,
     BackendError,
     Health,
@@ -17,7 +18,7 @@ from kitty_bot.backend import (
     NoticeNotAccepted,
 )
 from kitty_bot.channel_api.models import NoticeVersion, PrivacyNotice
-from tests.harness.backend import ACCEPTED_NOTICE, BACKEND_URL, CREATED_USER, problem
+from tests.harness.backend import ACCEPTED_NOTICE, BACKEND_URL, CREATED_USER, DIRECTORY, problem
 from tests.harness.contract import check_request, check_response
 from tests.harness.time import FakeTime
 
@@ -228,16 +229,42 @@ async def test_a_refused_notice_acceptance_says_why(
     assert refusal.value.field_codes == {"notice_version_outdated"}
 
 
-async def test_a_notice_the_user_has_not_accepted_is_not_a_backend_error(
+async def test_the_directory_is_read_for_the_actor(
     respx_mock: respx.MockRouter, http_backend: HttpBackendClient
 ) -> None:
-    refusal = problem(403, "notice_not_accepted", current_version=4)
-    # No operation that the client has today can answer this, so any of them stands in.
-    check_response("getDirectory", refusal)
-    respx_mock.post(f"{BACKEND_URL}/v1/users").mock(return_value=refusal)
+    check_response("getDirectory", DIRECTORY)
+    route = respx_mock.get(f"{BACKEND_URL}/v1/me/directory").mock(return_value=DIRECTORY)
 
-    with pytest.raises(NoticeNotAccepted) as raised:
-        await sign_up(http_backend)
+    directory = await http_backend.get_directory(ANA)
+
+    request = route.calls.last.request
+    check_request("getDirectory", request)
+    assert request.headers["Authorization"] == "Bearer channel-key"
+    assert request.headers["Kitty-Actor"] == "5550001"
+    assert request.headers["Kitty-Actor-Username"] == "ana_berlin"
+    assert directory.model_dump(mode="json") == DIRECTORY.json()
+
+
+@pytest.mark.parametrize(
+    ("refusal", "exception"),
+    [
+        pytest.param(
+            problem(403, "notice_not_accepted", current_version=4), NoticeNotAccepted, id="notice"
+        ),
+        pytest.param(problem(403, "actor_not_registered"), ActorNotRegistered, id="sign-up"),
+    ],
+)
+async def test_a_refusal_that_the_dispatcher_answers_is_not_a_backend_error(
+    respx_mock: respx.MockRouter,
+    http_backend: HttpBackendClient,
+    refusal: httpx.Response,
+    exception: type[Exception],
+) -> None:
+    check_response("getDirectory", refusal)
+    respx_mock.get(f"{BACKEND_URL}/v1/me/directory").mock(return_value=refusal)
+
+    with pytest.raises(exception) as raised:
+        await http_backend.get_directory(ANA)
 
     # A handler that catches BackendError must let this one through to the dispatcher.
     assert not isinstance(raised.value, BackendError)
