@@ -17,6 +17,8 @@ class FakeTelegram(BaseSession):
         super().__init__()
         self.calls: list[TelegramMethod[Any]] = []
         self.polled = asyncio.Event()
+        # Set when a poll has nothing to return, so every poll before it was answered.
+        self.idle = asyncio.Event()
         self._answers: dict[type[TelegramMethod[Any]], object] = {}
         self._refusals: dict[type[TelegramMethod[Any]], str] = {}
         self._updates: list[Update] = []
@@ -39,18 +41,20 @@ class FakeTelegram(BaseSession):
     ) -> T:
         self.calls.append(method)
         if isinstance(method, GetUpdates):
-            return cast(T, await self._long_poll())
+            self.polled.set()
         if type(method) in self._refusals:
             raise TelegramBadRequest(method, self._refusals[type(method)])
+        if isinstance(method, GetUpdates):
+            return cast(T, await self._long_poll())
         if type(method) not in self._answers:
             raise AssertionError(f"The test sets no answer for {type(method).__name__}")
         return cast(T, self._answers[type(method)])
 
     async def _long_poll(self) -> list[Update]:
-        self.polled.set()
         if self._updates:
             updates, self._updates = self._updates, []
             return updates
+        self.idle.set()
         await asyncio.Event().wait()
         raise AssertionError("unreachable")
 

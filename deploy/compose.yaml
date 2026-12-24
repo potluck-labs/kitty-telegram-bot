@@ -1,0 +1,48 @@
+# The bot and its Redis on the Kitty server (ADR 0006). The deploy workflow copies this file into
+# the deploy user's ~/kitty-telegram-bot and runs deploy/deploy.sh there. docs/deploy.md lists the
+# secrets.
+#
+# No service publishes a port, because Docker-published ports bypass ufw. No service sets a
+# logging driver, so the server's 30-day log retention applies.
+
+# kitty-ops' alive job finds the bot by this project name (KITTY_BOT_PROJECT).
+name: kitty-telegram-bot
+
+services:
+  bot:
+    image: ghcr.io/potluck-labs/kitty-telegram-bot:${KITTY_BOT_VERSION:?}
+    # Only the deploy user can read the secret files, and a mounted file keeps its owner and mode.
+    user: ${KITTY_DEPLOY_UID:?}:${KITTY_DEPLOY_GID:?}
+    restart: unless-stopped
+    # The image has the health check, and `docker compose up --wait` waits for it.
+    environment:
+      BACKEND_URL: http://backend:3000
+    secrets: [telegram_bot_token, channel_api_key, allowed_users, sentry_dsn]
+    networks: [kitty]
+
+  # The bot stores nothing in it yet. It runs with persistence off, so no data is at rest
+  # (ADR 0010).
+  redis:
+    # The same Redis as local/compose.yaml in kitty-ops, pinned by digest.
+    image: redis:8.12.2-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    restart: unless-stopped
+    # The image declares a volume at /data, which Docker would make on the root disk.
+    tmpfs: [/data]
+    networks: [kitty]
+
+networks:
+  # Made by kitty-ops' server setup. The backend's stack joins it too.
+  kitty:
+    external: true
+
+# Written by the deploy workflow from the production environment's secrets.
+secrets:
+  telegram_bot_token:
+    file: ./secrets/telegram_bot_token
+  channel_api_key:
+    file: ./secrets/channel_api_key
+  allowed_users:
+    file: ./secrets/allowed_users
+  sentry_dsn:
+    file: ./secrets/sentry_dsn

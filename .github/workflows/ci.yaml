@@ -33,6 +33,13 @@ jobs:
           version: ${{ env.UV_VERSION }}
       - run: uv run ruff check
       - run: uv run ruff format --check
+      - run: shellcheck deploy/deploy.sh scripts/lint_commits.sh
+      - name: Check that Compose can read the stack, with stand-in settings
+        run: docker compose -f deploy/compose.yaml config --quiet
+        env:
+          KITTY_BOT_VERSION: 0.0.0
+          KITTY_DEPLOY_UID: 1000
+          KITTY_DEPLOY_GID: 1000
 
   typecheck:
     runs-on: ubuntu-24.04
