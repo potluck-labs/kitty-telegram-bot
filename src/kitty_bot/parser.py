@@ -24,7 +24,7 @@ from kitty_bot.drafts import (
     TransferDraft,
 )
 
-_COMMAND = re.compile(r"/(\w+)(?:@\w+)?(?!\S)")
+_COMMAND = re.compile(r"/(\w+)(?:@\w+)?(?!\S)", re.ASCII)
 # Letters and a colon at the start of a word. `18:30` is no key, because `18` is not letters.
 _KEY = re.compile(r"(?<!\S)([^\W\d_]+):")
 
