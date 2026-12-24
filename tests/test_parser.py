@@ -242,7 +242,18 @@ def test_account_actions_ignore_case() -> None:
 
 
 @pytest.mark.parametrize(
-    "text", ["", "37 lidl", "/start", "/expenses 12 rent", "/", " /expense 12 rent", "expense 12"]
+    "text",
+    [
+        "",
+        "37 lidl",
+        "/start",
+        "/expenses 12 rent",
+        "/",
+        " /expense 12 rent",
+        "expense 12",
+        # A bot's username has only ASCII letters, digits, and underscores.
+        "/expense@kítty_test_bot 12 rent",
+    ],
 )
 def test_other_texts_give_no_draft(text: str) -> None:
     assert parse_command(text) is None
