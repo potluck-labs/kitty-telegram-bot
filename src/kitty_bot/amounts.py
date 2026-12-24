@@ -33,7 +33,7 @@ class AmountProblem:
 
 def read_transaction_amount(text: str) -> int | AmountProblem:
     """Read the amount of a Transaction, which must be above zero."""
-    cents = read_opening_balance(text)
+    cents = _read_cents(text)
     if isinstance(cents, int) and cents <= 0:
         return AmountProblem(AmountProblemKind.NOT_POSITIVE, text)
     return cents
@@ -41,6 +41,10 @@ def read_transaction_amount(text: str) -> int | AmountProblem:
 
 def read_opening_balance(text: str) -> int | AmountProblem:
     """Read the opening balance of an Account. It is the only amount that may be zero or below."""
+    return _read_cents(text)
+
+
+def _read_cents(text: str) -> int | AmountProblem:
     number = _EURO_SIGN.sub(r"\1", text, count=1)
     match = _AMOUNT.fullmatch(number)
     if match is None:
