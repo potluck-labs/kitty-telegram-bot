@@ -6,7 +6,6 @@ the error handler here shows the notice.
 """
 
 import logging
-import re
 from typing import ClassVar
 
 from aiogram import Bot, Router
@@ -17,7 +16,7 @@ from aiogram.types import CallbackQuery, ErrorEvent, Message, User
 
 from kitty_bot.actors import actor_of
 from kitty_bot.backend import ActorNotRegistered, BackendClient, BackendError
-from kitty_bot.commands import list_commands
+from kitty_bot.commands import command_name, list_commands
 from kitty_bot.privacy_notice import BACKEND_FAILED as COMMAND_FAILED
 from kitty_bot.privacy_notice import send_notice
 from kitty_bot.taps import answer_tap, idempotency_key_of
@@ -51,8 +50,7 @@ class AgreeToSignUpForCommand(AgreeToSignUp, prefix="sign_up_command"):
 
 def is_private_start(message: Message) -> bool:
     """Say if this is `/start` in a private chat. Sign-up in a group comes later."""
-    is_start = re.match(r"/start(@\w+)?(\s|$)", message.text or "")
-    return message.chat.type == ChatType.PRIVATE and is_start is not None
+    return message.chat.type == ChatType.PRIVATE and command_name(message) == "start"
 
 
 def sign_up_router() -> Router:

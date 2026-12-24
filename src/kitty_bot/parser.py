@@ -12,6 +12,7 @@ from kitty_bot.amounts import (
     read_opening_balance,
     read_transaction_amount,
 )
+from kitty_bot.commands import match_command
 from kitty_bot.drafts import (
     AccountAction,
     AccountDraft,
@@ -24,7 +25,6 @@ from kitty_bot.drafts import (
     TransferDraft,
 )
 
-_COMMAND = re.compile(r"/(\w+)(?:@\w+)?(?!\S)", re.ASCII)
 # Letters and a colon at the start of a word. `18:30` is no key, because `18` is not letters.
 _KEY = re.compile(r"(?<!\S)([^\W\d_]+):")
 
@@ -35,7 +35,7 @@ def parse_command(text: str) -> Draft | None:
     Any name can follow the `@`. Whether a message is meant for this bot is for the first handler
     to say, before anything reads the message.
     """
-    command = _COMMAND.match(text)
+    command = match_command(text)
     parse = _PARSERS.get(command[1]) if command else None
     return parse(text[command.end() :]) if command and parse else None
 

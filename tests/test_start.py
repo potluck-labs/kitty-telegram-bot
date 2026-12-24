@@ -125,12 +125,14 @@ async def test_start_reads_the_directory_of_the_sender(
     assert reply.text.startswith("You're already signed up.")
 
 
+# A bot's username has only ASCII letters, digits, and underscores.
+@pytest.mark.parametrize("text", ["/start@other_bot", "/start@kítty_test_bot"])
 async def test_start_that_names_another_bot_leaves_no_trace(
-    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
+    text: str, bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
 ) -> None:
     await start_up(bot, telegram)
 
-    await send("/start@other_bot", bot, backend)
+    await send(text, bot, backend)
 
     assert_no_trace(telegram, backend, logs)
 
