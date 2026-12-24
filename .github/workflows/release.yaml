@@ -64,10 +64,26 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.version }}
 
+  # This departs from ADR 0006 until production day (kitty-ops#9). No server exists yet, so the
+  # deploy runs only when the repository variable KITTY_DEPLOY_ENABLED is true (docs/deploy.md).
   deploy:
     needs: publish
+    if: vars.KITTY_DEPLOY_ENABLED == 'true'
     uses: ./.github/workflows/deploy.yaml
     with:
       version: ${{ needs.publish.outputs.version }}
     # Without this, the secrets of the `production` environment reach the deploy job empty.
     secrets: inherit
+
+  deploy-skipped:
+    needs: publish
+    if: vars.KITTY_DEPLOY_ENABLED != 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Say that nothing was deployed
+        run: |
+          message="v$VERSION is released but not deployed, because the repository variable KITTY_DEPLOY_ENABLED is not true. See docs/deploy.md."
+          echo "::notice title=Deploy skipped::$message"
+          echo "$message" >> "$GITHUB_STEP_SUMMARY"
+        env:
+          VERSION: ${{ needs.publish.outputs.version }}
