@@ -4,7 +4,7 @@ The Telegram Channel for Kitty. It polls Telegram and calls the Kitty backend.
 
 ## Run it
 
-You need [uv](https://docs.astral.sh/uv/). It installs Python 3.14 and the dependencies.
+You need [uv](https://docs.astral.sh/uv/). It installs Python 3.15 and the dependencies.
 
 ```sh
 cp .env.example .env   # then fill it in
