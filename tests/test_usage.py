@@ -4,6 +4,7 @@ import re
 from datetime import datetime
 
 import pytest
+from aiogram.utils.formatting import sizeof
 
 from kitty_bot.drafts import DraftProblem, ExpenseDraft, NameProblemKind
 from kitty_bot.happened_at import DateProblem, read_happened_at
@@ -262,6 +263,42 @@ def test_a_long_list_of_long_names_still_fits_in_one_message() -> None:
 
     assert len(reply) < 4096
     assert "and 40 more" in reply
+
+
+def test_the_reply_about_untracked_money_lists_every_account() -> None:
+    names = [f"Account {number}" for number in range(1, 21)]
+    problem = DraftProblem(
+        kind=NameProblemKind.UNTRACKED_MONEY, input="untracked", candidates=tuple(names)
+    )
+
+    explanation = reply_about(problem).partition("\n\n")[0]
+
+    assert explanation == (
+        f"Untracked money can't be picked. You can pick {', '.join(names[:19])}, or Account 20."
+    )
+
+
+@pytest.mark.parametrize("letter", ["x", "\N{MONEY BAG}"])
+def test_the_longest_list_of_accounts_still_fits_in_one_message(letter: str) -> None:
+    """A User can have 20 Accounts. Telegram counts a money bag as two characters."""
+    accounts = tuple(f"{number} {letter * 61}" for number in range(10, 30))
+    untracked = DraftProblem(
+        kind=NameProblemKind.UNTRACKED_MONEY, input="untracked", candidates=accounts
+    )
+    others = [
+        DraftProblem(
+            kind=NameProblemKind.SEVERAL_GROUPS_HAVE_ALL,
+            input=f"{number}{letter * 2000}",
+            candidates=accounts,
+        )
+        for number in range(4)
+    ]
+
+    # `/transfer 5 untracked untracked` has the first problem twice.
+    for problems in ([untracked, untracked], [untracked, *others]):
+        reply = reply_about(*problems)
+        assert all(f"{number} {letter}" in reply for number in range(10, 30))
+        assert sizeof(reply) <= 4096
 
 
 def test_each_problem_gets_its_own_line() -> None:

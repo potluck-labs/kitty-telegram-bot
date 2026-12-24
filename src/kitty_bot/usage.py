@@ -47,9 +47,10 @@ _ACCOUNT_ACTIONS = {
     AccountAction.DELETE: ("/account delete <name>", "/account delete credit-card"),
 }
 
-# A Telegram message can be 4096 characters, and a reply that repeats all of one wouldn't fit.
+# A Telegram message can be 4096 UTF-16 code units, and a reply that repeats all of one wouldn't
+# fit. The 20 Accounts that a User can have do fit, because that list comes only once.
 _MOST_PROBLEMS = 5
-_MOST_CHARACTERS = 40
+_MOST_UNITS = 40
 _MOST_NAMES = 10
 
 _ADD_AN_ACCOUNT = "Add an Account with /account new."
@@ -64,7 +65,9 @@ def usage_reply(draft: Draft) -> str:
     else:
         usage = "\n/account\n" + "\n".join(usage for usage, _ in _ACCOUNT_ACTIONS.values())
         _, example = _ACCOUNT_ACTIONS[AccountAction.NEW]
-    explanations = "\n".join(_explain(problem) for problem in draft.problems[:_MOST_PROBLEMS])
+    # Two names in one command can both mean Untracked money, and one explanation is enough.
+    lines = dict.fromkeys(_explain(problem) for problem in draft.problems[:_MOST_PROBLEMS])
+    explanations = "\n".join(lines)
     gap = "" if usage.startswith("\n") else " "
     return f"{explanations}\n\nUsage:{gap}{usage}\nExample: {example}"
 
@@ -130,7 +133,7 @@ def _explain(problem: DraftProblem) -> str:
             return f"{typed} could be {_list(problem.candidates, 'or')}."
         case NameProblemKind.UNTRACKED_MONEY:
             names = problem.candidates
-            instead = f"You can pick {_list(names, 'or')}." if names else _ADD_AN_ACCOUNT
+            instead = f"You can pick {_list_all(names, 'or')}." if names else _ADD_AN_ACCOUNT
             return f"Untracked money can't be picked. {instead}"
         case NameProblemKind.CLOSED_ACCOUNT:
             [name] = problem.candidates
@@ -160,14 +163,20 @@ def _quote(typed: str) -> str:
 
 
 def _cut(text: str) -> str:
-    return f"{text[:_MOST_CHARACTERS]}…" if len(text) > _MOST_CHARACTERS else text
+    # `ignore` drops half an emoji at the end.
+    fitting = text.encode("utf-16-le")[: _MOST_UNITS * 2].decode("utf-16-le", "ignore")
+    return text if fitting == text else f"{fitting}…"
 
 
 def _list(words: Sequence[str], conjunction: str = "and") -> str:
-    shown = [_cut(word) for word in words[:_MOST_NAMES]]
-    if len(words) > _MOST_NAMES:
-        shown.append(f"{len(words) - _MOST_NAMES} more")
-    *first, last = shown
+    """List the first words, and say how many more there are."""
+    if len(words) <= _MOST_NAMES:
+        return _list_all(words, conjunction)
+    return _list_all([*words[:_MOST_NAMES], f"{len(words) - _MOST_NAMES} more"], conjunction)
+
+
+def _list_all(words: Sequence[str], conjunction: str) -> str:
+    *first, last = (_cut(word) for word in words)
     if not first:
         return last
     comma = "," if len(first) > 1 else ""
