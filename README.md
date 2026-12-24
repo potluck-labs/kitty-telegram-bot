@@ -25,6 +25,10 @@ Each setting can also be a file in `/run/secrets`, named like `channel_api_key`.
 
 A crash report says the type of each exception and the files, functions, and lines it went through. It leaves out exception messages, local variables, and log text, because they can hold personal data. A failed poll sends no report, even if it never recovers, so look for `Failed to fetch updates` in the logs.
 
+## Deploy it
+
+A merge to `main` releases and deploys the bot. **Deploy version** rolls it back. See [docs/deploy.md](docs/deploy.md), which also lists the secrets.
+
 ## Work on it
 
 ```sh

@@ -1,0 +1,72 @@
+# Every merge to `main` releases the version that the release PR set in pyproject.toml (ADR 0006).
+name: Release
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+# An explicit bash also sets pipefail.
+defaults:
+  run:
+    shell: bash
+
+env:
+  IMAGE: ghcr.io/potluck-labs/kitty-telegram-bot
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      packages: write
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Runs before the push, so a released version never gets a new image.
+      - name: Read the version from pyproject.toml
+        id: version
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          if [[ ! $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::The version in pyproject.toml must look like 1.2.3: $version"
+            exit 1
+          fi
+          tagged=$(git ls-remote --tags origin "refs/tags/v$version" | cut -f1)
+          # A rerun of this commit finds its own tag, and goes on.
+          if [[ -n $tagged && $tagged != "$GITHUB_SHA" ]]; then
+            echo "::error::v$version is already released from $tagged. The release PR must set a new version."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tagged=$tagged" >> "$GITHUB_OUTPUT"
+      - run: docker build --tag "$IMAGE:$VERSION" --tag "$IMAGE:$GITHUB_SHA" .
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+      - run: echo "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - run: docker push "$IMAGE:$VERSION" && docker push "$IMAGE:$GITHUB_SHA"
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+      - name: Tag the commit
+        if: steps.version.outputs.tagged == ''
+        run: gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/v$VERSION" -f sha="$GITHUB_SHA"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+
+  deploy:
+    needs: publish
+    uses: ./.github/workflows/deploy.yaml
+    with:
+      version: ${{ needs.publish.outputs.version }}
+    # Without this, the secrets of the `production` environment reach the deploy job empty.
+    secrets: inherit
