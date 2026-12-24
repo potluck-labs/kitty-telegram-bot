@@ -16,7 +16,7 @@ from kitty_bot.drafts import (
     NameProblemKind,
 )
 from kitty_bot.happened_at import DateProblemKind
-from kitty_bot.match_key import as_one_word
+from kitty_bot.match_key import as_one_word, match_key
 
 # Each one is the usage line and an example.
 _COMMANDS = {
@@ -54,6 +54,7 @@ _MOST_UNITS = 40
 _MOST_NAMES = 10
 
 _ADD_AN_ACCOUNT = "Add an Account with /account new."
+_RENAME_ONE = "Their names match, so one of them needs a new name."
 
 
 def usage_reply(draft: Draft) -> str:
@@ -130,7 +131,9 @@ def _explain(problem: DraftProblem) -> str:
             closest = _closest(problem.candidates)
             return f"No Member is named {typed}. Type the whole name or username.{closest}"
         case NameProblemKind.SEVERAL_MATCHES:
-            return f"{typed} could be {_list(problem.candidates, 'or')}."
+            names = problem.candidates
+            rename = "" if _name_with_its_own_key(names) else f" {_RENAME_ONE}"
+            return f"{typed} could be {_list(names, 'or')}.{rename}"
         case NameProblemKind.UNTRACKED_MONEY:
             names = problem.candidates
             instead = f"You can pick {_list_all(names, 'or')}." if names else _ADD_AN_ACCOUNT
@@ -142,14 +145,20 @@ def _explain(problem: DraftProblem) -> str:
             groups = _list(problem.candidates)
             return f"No Group has all of {typed}. Some of them are in {groups}."
         case NameProblemKind.SEVERAL_GROUPS_HAVE_ALL:
-            groups = _list(problem.candidates)
-            example = as_one_word(problem.candidates[0])
-            return (
-                f"{typed} fits more than one Group: {groups}."
-                f" Name one with in:, such as in:{example}."
+            names = problem.candidates
+            usable = _name_with_its_own_key(names)
+            instead = (
+                f"Name one with in:, such as in:{as_one_word(usable)}." if usable else _RENAME_ONE
             )
+            return f"{typed} fits more than one Group: {_list(names)}. {instead}"
         case _:
             assert_never(problem.kind)
+
+
+def _name_with_its_own_key(names: Sequence[str]) -> str | None:
+    """Find a name that a command can use. Two Groups can have names that match, and those can't."""
+    keys = [match_key(name) for name in names]
+    return next((name for name, key in zip(names, keys, strict=True) if keys.count(key) == 1), None)
 
 
 def _closest(names: Sequence[str]) -> str:

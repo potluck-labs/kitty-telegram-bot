@@ -252,6 +252,42 @@ def test_the_reply_says_what_is_wrong_with_a_date(text: str, explanation: str) -
     assert reply_about(DraftProblem.of(problem)).partition("\n\n")[0] == explanation
 
 
+@pytest.mark.parametrize(
+    ("problem", "explanation"),
+    [
+        (
+            DraftProblem(
+                kind=NameProblemKind.SEVERAL_GROUPS_HAVE_ALL,
+                input="@ben",
+                candidates=("Flat", "flat"),
+            ),
+            '"@ben" fits more than one Group: Flat and flat.'
+            " Their names match, so one of them needs a new name.",
+        ),
+        # `in:flat` still fits two Groups, but `in:lisbon-trip` fits one.
+        (
+            DraftProblem(
+                kind=NameProblemKind.SEVERAL_GROUPS_HAVE_ALL,
+                input="@ben",
+                candidates=("Flat", "flat", "Lisbon trip"),
+            ),
+            '"@ben" fits more than one Group: Flat, flat, and Lisbon trip.'
+            " Name one with in:, such as in:lisbon-trip.",
+        ),
+        (
+            DraftProblem(
+                kind=NameProblemKind.SEVERAL_MATCHES, input="flat", candidates=("Flat", "flat")
+            ),
+            '"flat" could be Flat or flat. Their names match, so one of them needs a new name.',
+        ),
+    ],
+)
+def test_the_reply_never_suggests_a_group_name_that_fits_two_groups(
+    problem: DraftProblem, explanation: str
+) -> None:
+    assert reply_about(problem).partition("\n\n")[0] == explanation
+
+
 def test_a_long_list_of_long_names_still_fits_in_one_message() -> None:
     """A User can be in 50 Groups, and a name can have 64 characters."""
     names = tuple(f"{number} {'x' * 61}" for number in range(10, 60))
