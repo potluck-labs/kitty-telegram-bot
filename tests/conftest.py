@@ -17,7 +17,7 @@ from tests.harness.time import FakeTime
 
 
 @pytest.fixture(autouse=True)
-def last_poll(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def no_poll_yet(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Start each test like a new container, where the bot hasn't polled yet."""
     monkeypatch.setattr(health, "LAST_POLL", tmp_path / "last-poll")
 

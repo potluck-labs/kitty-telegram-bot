@@ -29,10 +29,10 @@ jobs:
   deploy:
     runs-on: ubuntu-24.04
     environment: production
-    # One deploy at a time. A new one waits for the running one.
+    # One deploy at a time. The others wait in order, and none cancels another.
     concurrency:
       group: deploy-production
-      cancel-in-progress: false
+      queue: max
     env:
       VERSION: ${{ inputs.version }}
     steps:

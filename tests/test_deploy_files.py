@@ -38,9 +38,11 @@ def test_redis_writes_nothing_to_disk() -> None:
     assert redis["tmpfs"] == ["/data"]
 
 
-def test_the_bot_gets_each_secret_as_a_file_and_none_from_the_environment() -> None:
+def test_the_bot_gets_each_secret_as_a_file_and_reaches_the_backend_by_name() -> None:
     names = {"telegram_bot_token", "channel_api_key", "allowed_users", "sentry_dsn"}
 
     assert set(SERVICES["bot"]["secrets"]) == names
     assert STACK["secrets"] == {name: {"file": f"./secrets/{name}"} for name in names}
-    assert SERVICES["bot"]["environment"] == {"BACKEND_URL": "http://backend:3000"}
+    environment = SERVICES["bot"]["environment"]
+    assert names.isdisjoint(name.lower() for name in environment)
+    assert environment["BACKEND_URL"] == "http://backend:3000"

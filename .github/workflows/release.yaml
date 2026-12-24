@@ -10,7 +10,8 @@ permissions:
 
 concurrency:
   group: release
-  cancel-in-progress: false
+  # Without it, a new merge cancels a release that still waits.
+  queue: max
 
 # An explicit bash also sets pipefail.
 defaults:

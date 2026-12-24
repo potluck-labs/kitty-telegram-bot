@@ -1,7 +1,7 @@
-"""The health check of the bot's container: does the bot still poll Telegram?
+"""Checks that the bot still polls Telegram, for the health check of its container.
 
 Docker runs `main` in a process of its own every few seconds, so this module imports nothing big.
-The bot and the check share only a file. Its change time is the time of the last answered poll.
+The bot and the check share only a file. Telegram answered the last poll at its modification time.
 """
 
 import tempfile
