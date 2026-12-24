@@ -1,0 +1,278 @@
+"""What the parser makes of a command's text."""
+
+import pytest
+from pydantic import TypeAdapter
+
+from kitty_bot.amounts import AmountProblemKind
+from kitty_bot.drafts import (
+    AccountAction,
+    AccountDraft,
+    CommandProblemKind,
+    Draft,
+    ExpenseDraft,
+    IncomeDraft,
+    Problem,
+    TimezoneDraft,
+    TransferDraft,
+)
+from kitty_bot.parser import parse_command
+
+
+@pytest.mark.parametrize(
+    ("text", "draft"),
+    [
+        (
+            "/expense 36.90 eat at:Pizza Hut",
+            ExpenseDraft(amount=3690, category="eat", merchant="Pizza Hut"),
+        ),
+        (
+            "/expense 12 household note:light bulbs for the hall from:x",
+            ExpenseDraft(amount=1200, category="household", note="light bulbs for the hall from:x"),
+        ),
+        (
+            "/expense 12 groceries on:20.11 18:30",
+            ExpenseDraft(amount=1200, category="groceries", on="20.11 18:30"),
+        ),
+    ],
+)
+def test_an_expense_becomes_a_draft(text: str, draft: Draft) -> None:
+    assert parse_command(text) == draft
+
+
+EXPENSE_KEYS = ("at:", "by:", "from:", "split:", "in:", "on:", "note:")
+
+
+@pytest.mark.parametrize(
+    ("text", "problem"),
+    [
+        ("/expense groceries 8", Problem(kind=AmountProblemKind.NOT_AN_AMOUNT, input="groceries")),
+        ("/expense 1,000 rent", Problem(kind=AmountProblemKind.THOUSANDS_SEPARATOR, input="1,000")),
+        ("/expense 0 rent", Problem(kind=AmountProblemKind.NOT_POSITIVE, input="0")),
+        (
+            "/expense 12 groceries when:yesterday",
+            Problem(kind=CommandProblemKind.UNKNOWN_OPTION, input="when:", candidates=EXPENSE_KEYS),
+        ),
+        ("/expense", Problem(kind=CommandProblemKind.MISSING_ARGUMENT, input="")),
+        ("/expense 12", Problem(kind=CommandProblemKind.MISSING_ARGUMENT, input="")),
+        ("/expense 12 at:lidl", Problem(kind=CommandProblemKind.MISSING_ARGUMENT, input="")),
+        (
+            "/expense 12 eating out late",
+            Problem(kind=CommandProblemKind.UNEXPECTED_ARGUMENT, input="out late"),
+        ),
+        # Without this problem, the Expense would quietly leave the Default Account.
+        (
+            "/expense 12 groceries from: at:lidl",
+            Problem(kind=CommandProblemKind.EMPTY_OPTION, input="from:"),
+        ),
+        (
+            "/expense 12 groceries from:bank From:cash",
+            Problem(kind=CommandProblemKind.REPEATED_OPTION, input="From:"),
+        ),
+        # Without this problem, the second Expense would be lost with no word about it.
+        (
+            "/expense 12 groceries\n/expense 5 household",
+            Problem(kind=CommandProblemKind.MORE_LINES, input="/expense 5 household"),
+        ),
+    ],
+)
+def test_a_wrong_expense_has_one_problem(text: str, problem: Problem) -> None:
+    draft = parse_command(text)
+
+    assert draft is not None
+    assert draft.problems == (problem,)
+
+
+@pytest.mark.parametrize(
+    ("text", "draft"),
+    [
+        (
+            "/expense 12 rent by:@ben split:@ana=20,@ben=50% in:Flat 3B from:bank",
+            ExpenseDraft(
+                amount=1200,
+                category="rent",
+                payer="@ben",
+                split="@ana=20,@ben=50%",
+                group="Flat 3B",
+                from_account="bank",
+            ),
+        ),
+        (
+            "/transfer 200 bank cash note:for the market",
+            TransferDraft(
+                amount=20000, from_account="bank", to_account="cash", note="for the market"
+            ),
+        ),
+        (
+            "/transfer 200 bank cash on:yesterday",
+            TransferDraft(amount=20000, from_account="bank", to_account="cash", on="yesterday"),
+        ),
+        ("/income 50", IncomeDraft(amount=5000)),
+        (
+            "/income 2400 bank on:20.11 note:salary november",
+            IncomeDraft(amount=240000, account="bank", on="20.11", note="salary november"),
+        ),
+        ("/timezone", TimezoneDraft()),
+        ("/timezone Europe/Lisbon", TimezoneDraft(zone="Europe/Lisbon")),
+        ("/timezone +01:00", TimezoneDraft(zone="+01:00")),
+        ("/account", AccountDraft()),
+        (
+            "/account new Credit card",
+            AccountDraft(action=AccountAction.NEW, new_name="Credit card"),
+        ),
+        (
+            "/account new bank 150",
+            AccountDraft(action=AccountAction.NEW, new_name="bank", opening_balance=15000),
+        ),
+        (
+            "/account new visa -320",
+            AccountDraft(action=AccountAction.NEW, new_name="visa", opening_balance=-32000),
+        ),
+        (
+            "/account new cash 0",
+            AccountDraft(action=AccountAction.NEW, new_name="cash", opening_balance=0),
+        ),
+        (
+            "/account rename visa Credit card 2",
+            AccountDraft(action=AccountAction.RENAME, account="visa", new_name="Credit card 2"),
+        ),
+        (
+            "/account opening cash -40",
+            AccountDraft(action=AccountAction.OPENING, account="cash", opening_balance=-4000),
+        ),
+        ("/account default cash", AccountDraft(action=AccountAction.DEFAULT, account="cash")),
+        ("/account close bank", AccountDraft(action=AccountAction.CLOSE, account="bank")),
+        ("/account reopen bank", AccountDraft(action=AccountAction.REOPEN, account="bank")),
+        ("/account delete bank", AccountDraft(action=AccountAction.DELETE, account="bank")),
+    ],
+)
+def test_every_command_becomes_a_draft_without_problems(text: str, draft: Draft) -> None:
+    assert parse_command(text) == draft
+    assert draft.problems == ()
+
+
+ACTIONS = ("new", "rename", "opening", "default", "close", "reopen", "delete")
+
+
+@pytest.mark.parametrize(
+    ("text", "problem"),
+    [
+        ("/transfer 200 bank", Problem(kind=CommandProblemKind.MISSING_ARGUMENT, input="")),
+        (
+            "/transfer 200 bank cash from:visa",
+            Problem(
+                kind=CommandProblemKind.UNKNOWN_OPTION, input="from:", candidates=("on:", "note:")
+            ),
+        ),
+        ("/income", Problem(kind=CommandProblemKind.MISSING_ARGUMENT, input="")),
+        (
+            "/timezone New York",
+            Problem(kind=CommandProblemKind.UNEXPECTED_ARGUMENT, input="York"),
+        ),
+        (
+            "/account bank 150",
+            Problem(kind=CommandProblemKind.UNKNOWN_ACTION, input="bank", candidates=ACTIONS),
+        ),
+        ("/account new", Problem(kind=CommandProblemKind.MISSING_ARGUMENT, input="")),
+        # The last word is the opening balance, so the name is what is missing.
+        ("/account new 150", Problem(kind=CommandProblemKind.MISSING_ARGUMENT, input="")),
+        # Without these two problems, the amount would quietly become part of the name.
+        (
+            "/account new bank 1,000",
+            Problem(kind=AmountProblemKind.THOUSANDS_SEPARATOR, input="1,000"),
+        ),
+        (
+            "/account new bank 1234567890",
+            Problem(kind=AmountProblemKind.TOO_LARGE, input="1234567890"),
+        ),
+        (
+            "/account new bank note:mine",
+            Problem(kind=CommandProblemKind.UNKNOWN_OPTION, input="note:"),
+        ),
+        ("/account rename visa", Problem(kind=CommandProblemKind.MISSING_ARGUMENT, input="")),
+        (
+            "/account opening cash lots",
+            Problem(kind=AmountProblemKind.NOT_AN_AMOUNT, input="lots"),
+        ),
+        ("/account close", Problem(kind=CommandProblemKind.MISSING_ARGUMENT, input="")),
+        (
+            "/account close credit card",
+            Problem(kind=CommandProblemKind.UNEXPECTED_ARGUMENT, input="card"),
+        ),
+    ],
+)
+def test_a_wrong_command_has_one_problem(text: str, problem: Problem) -> None:
+    draft = parse_command(text)
+
+    assert draft is not None
+    assert draft.problems == (problem,)
+
+
+def test_a_draft_lists_every_problem_in_the_order_typed() -> None:
+    draft = parse_command("/expense 1,000 when:now from:")
+
+    assert draft is not None
+    assert [(problem.kind, problem.input) for problem in draft.problems] == [
+        (AmountProblemKind.THOUSANDS_SEPARATOR, "1,000"),
+        (CommandProblemKind.MISSING_ARGUMENT, ""),
+        (CommandProblemKind.UNKNOWN_OPTION, "when:"),
+        (CommandProblemKind.EMPTY_OPTION, "from:"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "/expense@kitty_test_bot 12 groceries at:lidl note:Milk: 2 litres",
+        "/expense 12 groceries AT:lidl Note:Milk: 2 litres",
+        "/expense  12   groceries  at: lidl  note: Milk: 2 litres \n",
+        "/expense 12 groceries note:Milk: 2 litres",
+    ],
+)
+def test_the_bot_name_key_case_and_extra_spaces_change_nothing(text: str) -> None:
+    draft = parse_command(text)
+
+    assert isinstance(draft, ExpenseDraft)
+    assert (draft.amount, draft.category) == (1200, "groceries")
+    assert draft.note == "Milk: 2 litres"
+    assert draft.problems == ()
+
+
+def test_account_actions_ignore_case() -> None:
+    assert parse_command("/account Close bank") == parse_command("/account close bank")
+
+
+@pytest.mark.parametrize(
+    "text", ["", "37 lidl", "/start", "/expenses 12 rent", "/", " /expense 12 rent", "expense 12"]
+)
+def test_other_texts_give_no_draft(text: str) -> None:
+    assert parse_command(text) is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "/expense 36.90 eat at:Pizza Hut from:bank on:20.11 18:30 note:with Ben",
+        "/expense 1,000 rent when:now",
+        "/transfer 200 bank cash",
+        "/income 50",
+        "/account",
+        "/account new visa -320",
+        "/account bank",
+        "/timezone lisbon",
+    ],
+)
+def test_a_draft_loads_back_unchanged(text: str) -> None:
+    draft = parse_command(text)
+    drafts: TypeAdapter[Draft] = TypeAdapter(Draft)
+
+    assert draft is not None
+    assert drafts.validate_json(draft.model_dump_json()) == draft
+
+
+def test_the_repr_of_a_draft_leaves_out_what_was_typed() -> None:
+    draft = parse_command("/expense 1,000 pharmacy at:Lidl secret:x")
+
+    for shown in (repr(draft), str(draft)):
+        assert "thousands_separator" in shown
+        for typed in ("1,000", "pharmacy", "Lidl", "secret"):
+            assert typed not in shown
