@@ -13,6 +13,8 @@ LABEL org.opencontainers.image.source=https://github.com/potluck-labs/kitty-tele
 RUN useradd --system --no-create-home kitty
 COPY --from=build /app/.venv /app/.venv
 ENV PATH=/app/.venv/bin:$PATH PYTHONUNBUFFERED=1
+# Empty, so Python reads time zones only from the pinned tzdata package, never from the system.
+ENV PYTHONTZPATH=
 USER kitty
 # Fails when Telegram has answered no poll for 90 seconds (src/kitty_bot/health.py).
 HEALTHCHECK --interval=15s --timeout=5s --retries=2 --start-period=60s --start-interval=2s \

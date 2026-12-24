@@ -12,6 +12,9 @@ dependencies = [
     "pydantic>=2.12",
     "pydantic-settings>=2.16",
     "sentry-sdk>=3.1",
+    # IANA release 2026e, the one contracts/channel-api.yaml names in "Dates". The backend has the
+    # same release, so change both together.
+    "tzdata==2026.5",
 ]
 
 [project.scripts]
@@ -32,6 +35,7 @@ dev = [
     "ruff>=0.17.7",
     "types-jsonschema",
     "types-pyyaml",
+    "types-tzdata",
 ]
 
 [build-system]
