@@ -200,7 +200,7 @@ class _Arguments:
 
     def _cents_or_record_problem(self, amount: int | AmountProblem) -> int | None:
         if isinstance(amount, AmountProblem):
-            self._problems.append(DraftProblem(kind=amount.kind, input=amount.input))
+            self._problems.append(DraftProblem.of(amount))
             return None
         return amount
 

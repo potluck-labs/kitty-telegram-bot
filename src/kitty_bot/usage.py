@@ -15,6 +15,7 @@ from kitty_bot.drafts import (
     DraftProblem,
     NameProblemKind,
 )
+from kitty_bot.happened_at import DateProblemKind
 from kitty_bot.match_key import as_one_word
 
 # Each one is the usage line and an example.
@@ -84,6 +85,17 @@ def _explain(problem: DraftProblem) -> str:
             return f"{typed} is too large. An amount has at most 9 digits before the decimals."
         case AmountProblemKind.NOT_POSITIVE:
             return f"{typed} is not above zero, and the amount must be."
+        case DateProblemKind.NOT_A_DATE:
+            return (
+                f"{typed} doesn't work as a date."
+                " Type it like 20.11 or 20.11 18:30, or type yesterday."
+            )
+        case DateProblemKind.NO_SUCH_DATE:
+            return (
+                f"No calendar or clock has {typed}. The day comes before the month, such as 20.11."
+            )
+        case DateProblemKind.IN_FUTURE:
+            return f"{typed} is in the future. A date without a time means 12:00."
         case CommandProblemKind.MISSING_ARGUMENT:
             return "Something is missing from the command."
         case CommandProblemKind.UNEXPECTED_ARGUMENT:

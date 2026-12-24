@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 import tzdata
 
-from kitty_bot.drafts import ExpenseDraft
+from kitty_bot.drafts import DraftProblem, ExpenseDraft
 from kitty_bot.happened_at import DateProblem, DateProblemKind, read_happened_at
 from kitty_bot.parser import parse_command
 from tests.harness.contract import document
@@ -128,6 +128,16 @@ def test_today_with_no_time_is_in_the_future_before_noon() -> None:
 
 def test_the_repr_of_a_problem_leaves_out_what_was_typed() -> None:
     assert "11/20" not in repr(read_happened_at("11/20", SENT_AT, "Europe/Berlin"))
+
+
+def test_a_draft_can_carry_a_date_problem() -> None:
+    problem = DraftProblem.of(DateProblem(DateProblemKind.NO_SUCH_DATE, "11/20"))
+    draft = ExpenseDraft(problems=(problem,))
+
+    assert problem == DraftProblem(kind=DateProblemKind.NO_SUCH_DATE, input="11/20")
+    assert ExpenseDraft.model_validate_json(draft.model_dump_json()) == draft
+    assert "no_such_date" in repr(draft)
+    assert "11/20" not in repr(draft)
 
 
 @pytest.mark.parametrize("row", read_table(CONTRACT_TEXT, "Dates"))

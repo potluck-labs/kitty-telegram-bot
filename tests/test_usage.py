@@ -1,10 +1,12 @@
 """The reply to a command that the bot can't use."""
 
 import re
+from datetime import datetime
 
 import pytest
 
 from kitty_bot.drafts import DraftProblem, ExpenseDraft, NameProblemKind
+from kitty_bot.happened_at import DateProblem, read_happened_at
 from kitty_bot.parser import parse_command
 from kitty_bot.usage import usage_reply
 
@@ -222,6 +224,31 @@ def reply_about(*problems: DraftProblem) -> str:
 )
 def test_the_reply_says_what_is_wrong_with_a_name(problem: DraftProblem, explanation: str) -> None:
     assert reply_about(problem).partition("\n\n")[0] == explanation
+
+
+@pytest.mark.parametrize(
+    ("text", "explanation"),
+    [
+        (
+            "tomorrow",
+            '"tomorrow" doesn\'t work as a date.'
+            " Type it like 20.11 or 20.11 18:30, or type yesterday.",
+        ),
+        (
+            "11/20",
+            'No calendar or clock has "11/20". The day comes before the month, such as 20.11.',
+        ),
+        # `today` gets this before 12:00.
+        ("today", '"today" is in the future. A date without a time means 12:00.'),
+    ],
+)
+def test_the_reply_says_what_is_wrong_with_a_date(text: str, explanation: str) -> None:
+    # 09:00 in Berlin.
+    sent_at = datetime.fromisoformat("2026-11-20T08:00:00Z")
+    problem = read_happened_at(text, sent_at, "Europe/Berlin")
+
+    assert isinstance(problem, DateProblem)
+    assert reply_about(DraftProblem.of(problem)).partition("\n\n")[0] == explanation
 
 
 def test_a_long_list_of_long_names_still_fits_in_one_message() -> None:
