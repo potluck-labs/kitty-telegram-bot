@@ -3,8 +3,8 @@ name = "kitty-telegram-bot"
 version = "0.1.0"
 description = "The Telegram Channel for Kitty"
 readme = "README.md"
-# 3.14 has Unicode 16.0, the version contracts/channel-api.yaml asks for in "Name matching".
-requires-python = "==3.14.*"
+# 3.15 has Unicode 17.0, the version contracts/channel-api.yaml asks for in "Name matching".
+requires-python = "==3.15.*"
 dependencies = [
     "aiogram>=3.34",
     "httpx>=0.29",
@@ -45,7 +45,7 @@ packages = ["src/kitty_bot"]
 input = "contracts/channel-api.yaml"
 output = "src/kitty_bot/channel_api/models.py"
 output-model-type = "pydantic_v2.BaseModel"
-target-python-version = "3.14"
+target-python-version = "3.15"
 disable-timestamp = true
 formatters = ["ruff-format"]
 field-constraints = true
