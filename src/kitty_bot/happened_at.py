@@ -36,10 +36,10 @@ def read_happened_at(text: str, sent_at: datetime, time_zone: str) -> datetime |
     `sent_at` is the send time of the Telegram message. `time_zone` is the sender's IANA zone.
     """
     zone = ZoneInfo(time_zone)
-    day_text, space, time_text = text.partition(" ")
+    day_text, *time_text = re.split(r"\s+", text, maxsplit=1)
     try:
         day = _read_day(day_text, today=sent_at.astimezone(zone).date())
-        local_time = _read_time(time_text) if space else time(12)
+        local_time = _read_time(time_text[0]) if time_text else time(12)
         if day is None or local_time is None:
             return DateProblem(DateProblemKind.NOT_A_DATE, text)
         # `fold` is 0. So a time that clocks skip moves forward by the gap, and a time that
