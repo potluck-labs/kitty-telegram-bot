@@ -6,17 +6,18 @@ from typing import Any
 import httpx
 import pytest
 import respx
-from aiogram import Bot, Router
+from aiogram import Bot
 from aiogram.methods import AnswerCallbackQuery, SendMessage
-from aiogram.types import Message, Update
+from aiogram.types import Message
 
-from kitty_bot.backend import BackendClient, BackendError, HttpBackendClient
+from kitty_bot.backend import BackendClient, HttpBackendClient
 from kitty_bot.dispatcher import build_dispatcher
 from tests.harness.backend import ACCEPTED_NOTICE, BACKEND_URL, FakeBackend, problem
+from tests.harness.commands import send_command
 from tests.harness.contract import check_request
 from tests.harness.logs import LogOutput
 from tests.harness.telegram import FakeTelegram, buttons
-from tests.harness.updates import ANA, PRIVATE, TELEGRAM_GROUP, message, tap
+from tests.harness.updates import ANA, TELEGRAM_GROUP, message, tap
 
 NOT_ACCEPTED = problem(403, "notice_not_accepted", current_version=4)
 OUTDATED = problem(422, "validation_failed", {"version": "notice_version_outdated"})
@@ -26,23 +27,6 @@ OUTDATED = problem(422, "validation_failed", {"version": "notice_version_outdate
 def canned_answers(telegram: FakeTelegram) -> None:
     telegram.answer(SendMessage, Message.model_validate(message(None)))
     telegram.answer(AnswerCallbackQuery, True)
-
-
-async def answer_command(message: Message, backend: FakeBackend) -> None:
-    """Stand in for a later command, which has its own answer to a failed call."""
-    try:
-        await backend.get_directory()
-    except BackendError:
-        await message.answer("The command failed.")
-
-
-async def send_command(bot: Bot, backend: FakeBackend, chat: dict[str, Any] = PRIVATE) -> None:
-    router = Router()
-    router.message.register(answer_command)
-    dispatcher = build_dispatcher(frozenset({5550001}), backend, acts_on=lambda _: True)
-    dispatcher.include_router(router)
-    update = {"update_id": 1, "message": message(ANA, chat, "/balance")}
-    await dispatcher.feed_update(bot, Update.model_validate(update))
 
 
 async def feed_tap(
@@ -148,7 +132,7 @@ async def test_a_notice_that_cannot_be_shown_gets_a_short_error(
     [
         pytest.param(ACCEPTED_NOTICE, [], id="accepted"),
         pytest.param(
-            problem(403, "actor_not_registered"), ["A notice acceptance failed"], id="refused"
+            problem(422, "idempotency_key_reused"), ["A notice acceptance failed"], id="refused"
         ),
     ],
 )
@@ -187,3 +171,16 @@ async def test_a_failed_acceptance_gets_a_short_error_and_logs_the_code(
     [line] = logs.lines()
     assert line["level"] == "WARNING"
     assert line["backend_code"] == "request_in_progress"
+
+
+async def test_a_tap_from_someone_who_is_no_longer_a_user_shows_the_sign_up_notice(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    backend.refuse_notice_acceptance(problem(403, "actor_not_registered"))
+    backend.answer_privacy_notice(4, "Kitty keeps your name.")
+
+    await feed_tap("accept_notice:4", bot, backend)
+
+    assert backend.calls == ["acceptNotice", "getPrivacyNotice"]
+    [notice] = sent(telegram)
+    assert buttons(notice) == [("I agree", "sign_up_command:4")]

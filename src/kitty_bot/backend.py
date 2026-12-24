@@ -7,11 +7,12 @@ from dataclasses import dataclass, field
 from typing import NamedTuple, Protocol, Self
 
 import httpx
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from kitty_bot.channel_api.models import (
     AcceptNoticeRequest,
     CreateUserRequest,
+    Directory,
     NoticeVersion,
     PrivacyNotice,
     Problem,
@@ -43,6 +44,14 @@ class NoticeNotAccepted(Exception):
 
     It isn't a BackendError, so a handler that catches those lets this one through. The
     dispatcher then shows the notice, for every handler (see privacy_notice.py).
+    """
+
+
+class ActorNotRegistered(Exception):
+    """The sender must sign up before the backend answers this call.
+
+    Like NoticeNotAccepted, it isn't a BackendError. The dispatcher then shows the notice with
+    the button that signs the sender up (see sign_up.py).
     """
 
 
@@ -96,6 +105,8 @@ class BackendClient(Protocol):
         self, actor: Actor, *, notice_version: int, idempotency_key: str
     ) -> None: ...
 
+    async def get_directory(self, actor: Actor) -> Directory: ...
+
 
 class _ChannelApiKey(httpx.Auth):
     def __init__(self, key: str) -> None:
@@ -139,13 +150,7 @@ class HttpBackendClient:
         return Health(ok=response.status_code == 200, api_version=_api_version(response))
 
     async def get_privacy_notice(self) -> PrivacyNotice:
-        response = await self._send("GET", "/v1/privacy-notice")
-        if response.status_code != 200:
-            raise failure(response)
-        try:
-            return PrivacyNotice.model_validate_json(response.content)
-        except ValidationError as error:
-            raise BackendError("the body isn't a privacy notice") from error
+        return await self._read(PrivacyNotice, "/v1/privacy-notice")
 
     async def create_user(
         self, actor: Actor, *, notice_version: int, first_name: str, idempotency_key: str
@@ -174,6 +179,21 @@ class HttpBackendClient:
         )
         if response.status_code != 204:
             raise failure(response)
+
+    async def get_directory(self, actor: Actor) -> Directory:
+        """Read everything that the User can name in a command."""
+        return await self._read(Directory, "/v1/me/directory", headers=_actor_headers(actor))
+
+    async def _read[T: BaseModel](
+        self, model: type[T], path: str, *, headers: dict[str, str] | None = None
+    ) -> T:
+        response = await self._send("GET", path, headers=headers)
+        if response.status_code != 200:
+            raise failure(response)
+        try:
+            return model.model_validate_json(response.content)
+        except ValidationError as error:
+            raise BackendError(f"the body isn't a {model.__name__}") from error
 
     async def _send(
         self,
@@ -221,11 +241,13 @@ def _actor_headers(actor: Actor) -> dict[str, str]:
     return headers
 
 
-def failure(response: httpx.Response) -> BackendError | NoticeNotAccepted:
+def failure(response: httpx.Response) -> BackendError | NoticeNotAccepted | ActorNotRegistered:
     """Turn a response that isn't the one the call asked for into the exception it means."""
     problem = _problem(response)
     if problem is not None and problem.code == "notice_not_accepted":
         return NoticeNotAccepted("the User hasn't accepted the current privacy notice")
+    if problem is not None and problem.code == "actor_not_registered":
+        return ActorNotRegistered("the sender hasn't signed up")
     return BackendError(f"the backend answered {response.status_code}", problem)
 
 

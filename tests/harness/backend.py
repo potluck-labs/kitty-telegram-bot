@@ -4,13 +4,14 @@ import httpx
 
 from kitty_bot.backend import (
     Actor,
+    ActorNotRegistered,
     ApiVersion,
     BackendError,
     Health,
     NoticeNotAccepted,
     failure,
 )
-from kitty_bot.channel_api.models import PrivacyNotice
+from kitty_bot.channel_api.models import Directory, PrivacyNotice
 from tests.harness.contract import check_response, document
 
 BACKEND_URL = "http://backend:3000"
@@ -20,6 +21,42 @@ CREATED_USER = httpx.Response(
     json={
         "user_id": "01890a5d-ac96-774b-bcce-b302099a8057",
         "personal_group": {"id": "01890a5d-ac96-774b-bcce-b302099a8058", "name": "Ana"},
+    },
+)
+
+DIRECTORY = httpx.Response(
+    200,
+    headers={"Kitty-API-Version": "1.1.0"},
+    json={
+        "user_id": "01890a5d-ac96-774b-bcce-b302099a8057",
+        "time_zone": "Europe/Berlin",
+        "groups": [
+            {
+                "id": "01890a5d-ac96-774b-bcce-b302099a8058",
+                "name": "Ana",
+                "is_personal": True,
+                "has_chat": False,
+                "members": [
+                    {
+                        "id": "01890a5d-ac96-774b-bcce-b302099a8059",
+                        "name": "Ana",
+                        "username": "ana_berlin",
+                        "is_me": True,
+                        "is_placeholder": False,
+                    }
+                ],
+                "categories": [{"id": "01890a5d-ac96-774b-bcce-b302099a805a", "name": "Groceries"}],
+            }
+        ],
+        "accounts": [
+            {
+                "id": "01890a5d-ac96-774b-bcce-b302099a805b",
+                "name": "Bank",
+                "is_default": True,
+                "is_untracked": False,
+                "is_closed": False,
+            }
+        ],
     },
 )
 
@@ -46,12 +83,17 @@ def problem(
     )
 
 
+type Refusal = BackendError | NoticeNotAccepted | ActorNotRegistered
+
+
 class FakeBackend:
+    """A backend where the sender is a User, until the test says otherwise."""
+
     def __init__(self) -> None:
         self.calls: list[str] = []
-        self._sign_up_error: BackendError | NoticeNotAccepted | None = None
-        self._acceptance_error: BackendError | NoticeNotAccepted | None = None
-        self._directory_error: BackendError | NoticeNotAccepted | None = None
+        self._sign_up_error: Refusal | None = None
+        self._acceptance_error: Refusal | None = None
+        self._directory: Directory | Refusal = Directory.model_validate_json(DIRECTORY.content)
         self.answer_health(document()["info"]["version"])
         self.answer_privacy_notice(1, "# Privacy")
 
@@ -83,11 +125,11 @@ class FakeBackend:
 
     def refuse_directory(self, response: httpx.Response) -> None:
         check_response("getDirectory", response)
-        self._directory_error = failure(response)
+        self._directory = failure(response)
 
     def stop_answering(self) -> None:
         no_answer = BackendError("the backend didn't answer")
-        self._health = self._privacy_notice = no_answer
+        self._health = self._privacy_notice = self._directory = no_answer
         self._sign_up_error = self._acceptance_error = no_answer
 
     async def get_health(self) -> Health:
@@ -116,8 +158,8 @@ class FakeBackend:
         if self._acceptance_error is not None:
             raise self._acceptance_error
 
-    async def get_directory(self) -> None:
-        """Stand in for the calls of later commands. The real client doesn't have it yet."""
+    async def get_directory(self, actor: Actor) -> Directory:
         self.calls.append("getDirectory")
-        if self._directory_error is not None:
-            raise self._directory_error
+        if isinstance(self._directory, Exception):
+            raise self._directory
+        return self._directory

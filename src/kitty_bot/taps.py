@@ -6,8 +6,6 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.filters.callback_data import CallbackData
 from aiogram.types import CallbackQuery
 
-from kitty_bot.backend import Actor
-
 logger = logging.getLogger(__name__)
 
 
@@ -18,12 +16,6 @@ def is_tap_with(data_type: type[CallbackData], query: CallbackQuery) -> bool:
     except TypeError, ValueError:
         return False
     return True
-
-
-def actor_of(query: CallbackQuery) -> Actor:
-    """Name the person who tapped, for a request to the backend."""
-    sender = query.from_user
-    return Actor(channel_user_id=str(sender.id), username=sender.username)
 
 
 def idempotency_key_of(query: CallbackQuery) -> str:
