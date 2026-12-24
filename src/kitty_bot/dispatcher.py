@@ -11,6 +11,7 @@ from kitty_bot.backend import BackendClient
 from kitty_bot.commands import names_another_bot
 from kitty_bot.edited_commands import edited_commands_router, is_edit_to_answer
 from kitty_bot.privacy_notice import AgreeToNewNotice, privacy_notice_router
+from kitty_bot.private_only import is_private_only_in_group, private_only_router
 from kitty_bot.sign_up import (
     AgreeToSignUp,
     AgreeToSignUpForCommand,
@@ -31,7 +32,9 @@ def bot_acts_on(update: Update) -> bool:
         return any(is_tap_with(data_type, update.callback_query) for data_type in BUTTON_DATA)
     if update.edited_message is not None:
         return is_edit_to_answer(update.edited_message)
-    return update.message is not None and is_private_start(update.message)
+    if update.message is None:
+        return False
+    return is_private_start(update.message) or is_private_only_in_group(update.message)
 
 
 class FirstHandler(BaseMiddleware):
@@ -68,5 +71,10 @@ def build_dispatcher(
     # aiogram's FSM middleware would read the storage before the first handler runs.
     dispatcher = Dispatcher(disable_fsm=True, backend=backend)
     dispatcher.update.outer_middleware(FirstHandler(allowed_users, acts_on))
-    dispatcher.include_routers(sign_up_router(), privacy_notice_router(), edited_commands_router())
+    dispatcher.include_routers(
+        sign_up_router(),
+        privacy_notice_router(),
+        edited_commands_router(),
+        private_only_router(),
+    )
     return dispatcher
