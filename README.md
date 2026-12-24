@@ -44,4 +44,4 @@ Commit messages follow [Conventional Commits](https://www.conventionalcommits.or
 
 ## Tests
 
-Tests send real aiogram `Update` objects into the dispatcher. `tests/harness` has the fake Bot API session, the fake backend client, the fake Sentry transport, and the checks against the contract. Each backend operation also has a `respx` test of the HTTP client in `tests/test_backend_client.py`. `tests/test_deploy_files.py` checks the rules for the Compose stack on the server.
+Tests send real aiogram `Update` objects into the dispatcher. `tests/harness` has the fake Bot API session, the fake backend client, the fake Sentry transport, and the checks against the contract. `harness/tables.py` reads the tables in the contract as test cases. `harness/commands.py` has a command that exists only in the tests, for what the bot does with every command. Each backend operation also has a `respx` test of the HTTP client in `tests/test_backend_client.py`. `tests/test_deploy_files.py` checks the rules for the Compose stack on the server.

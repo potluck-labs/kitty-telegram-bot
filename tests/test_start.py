@@ -3,22 +3,19 @@
 The privacy notice comes out for an unknown person, and the command list for a User.
 """
 
-from typing import Any
-
 import pytest
 import respx
 from aiogram import Bot
 from aiogram.methods import SendMessage
-from aiogram.types import BotCommand, Message, Update
+from aiogram.types import BotCommand, Message
 
 from kitty_bot import commands
-from kitty_bot.backend import BackendClient, HttpBackendClient
-from kitty_bot.dispatcher import build_dispatcher
+from kitty_bot.backend import HttpBackendClient
 from tests.harness.backend import BACKEND_URL, DIRECTORY, FakeBackend, problem
 from tests.harness.contract import check_request, check_response
 from tests.harness.logs import LogOutput
 from tests.harness.telegram import FakeTelegram, buttons, start_up
-from tests.harness.updates import ANA, PRIVATE, TELEGRAM_GROUP, assert_no_trace, message
+from tests.harness.updates import TELEGRAM_GROUP, assert_no_trace, message, send, sent
 
 
 @pytest.fixture(autouse=True)
@@ -32,19 +29,6 @@ def backend() -> FakeBackend:
     backend = FakeBackend()
     backend.refuse_directory(problem(403, "actor_not_registered"))
     return backend
-
-
-async def send(text: str, bot: Bot, backend: BackendClient, chat: dict[str, Any] = PRIVATE) -> None:
-    update = Update.model_validate({"update_id": 1, "message": message(ANA, chat, text)})
-    await build_dispatcher(frozenset({5550001}), backend).feed_update(bot, update)
-
-
-def sent(telegram: FakeTelegram) -> list[SendMessage]:
-    """Every call the bot made. Each one must send a message to Ana."""
-    messages = [call for call in telegram.calls if isinstance(call, SendMessage)]
-    assert messages == telegram.calls
-    assert {call.chat_id for call in messages} <= {5550001}
-    return messages
 
 
 @pytest.mark.parametrize("text", ["/start", "/start@kitty_test_bot", "/start from_a_link"])
