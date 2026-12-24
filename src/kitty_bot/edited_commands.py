@@ -5,10 +5,9 @@ from aiogram.enums import ChatType
 from aiogram.types import Message
 
 from kitty_bot.commands import command_name
+from kitty_bot.private_only import PRIVATE_ONLY
 
 EDIT_CHANGES_NOTHING = "Editing a sent command changes nothing. Send it again as a new message."
-# The bot does nothing with any other command in a group chat, so it is silent about edits too.
-ANSWERED_IN_GROUP_CHATS = frozenset({"transfer", "income", "account", "timezone"})
 
 
 def is_edit_to_answer(edited: Message) -> bool:
@@ -16,7 +15,8 @@ def is_edit_to_answer(edited: Message) -> bool:
     name = command_name(edited)
     if edited.chat.type == ChatType.PRIVATE:
         return name is not None
-    return name in ANSWERED_IN_GROUP_CHATS
+    # The bot does nothing with any other command in a group chat, so it is silent about edits too.
+    return name in PRIVATE_ONLY
 
 
 def edited_commands_router() -> Router:
