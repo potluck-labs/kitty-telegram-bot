@@ -10,7 +10,7 @@ from aiogram.types import Message, Update
 from kitty_bot.dispatcher import build_dispatcher
 from tests.harness.backend import FakeBackend
 from tests.harness.logs import LogOutput
-from tests.harness.telegram import FakeTelegram, buttons
+from tests.harness.telegram import FakeTelegram, buttons, start_up
 from tests.harness.updates import ANA, PRIVATE, TELEGRAM_GROUP, assert_no_trace, message
 
 
@@ -37,6 +37,7 @@ async def test_start_in_a_private_chat_shows_the_notice_with_an_agree_button(
     text: str, bot: Bot, telegram: FakeTelegram, backend: FakeBackend
 ) -> None:
     backend.answer_privacy_notice(3, "Kitty keeps your name.")
+    await start_up(bot, telegram)
 
     await send(text, bot, backend)
 
@@ -44,6 +45,16 @@ async def test_start_in_a_private_chat_shows_the_notice_with_an_agree_button(
     [notice] = sent(telegram)
     assert notice.text == "Kitty keeps your name."
     assert buttons(notice) == [("I agree", "sign_up:3")]
+
+
+async def test_start_that_names_another_bot_leaves_no_trace(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
+) -> None:
+    await start_up(bot, telegram)
+
+    await send("/start@other_bot", bot, backend)
+
+    assert_no_trace(telegram, backend, logs)
 
 
 @pytest.mark.parametrize("text", ["/start", "/start@kitty_test_bot"])
