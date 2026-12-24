@@ -73,6 +73,12 @@ class FakeTelegram(BaseSession):
         yield b""
 
 
+async def start_up(bot: Bot, telegram: FakeTelegram) -> None:
+    """Let the bot learn its username, as it does before it polls. Forget the call it took."""
+    await bot.me()
+    telegram.calls.clear()
+
+
 def buttons(call: SendMessage) -> list[tuple[str, str | None]]:
     if call.reply_markup is None:
         return []

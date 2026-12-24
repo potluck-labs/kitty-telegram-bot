@@ -1,0 +1,23 @@
+"""How the bot reads a command from the text of a message."""
+
+import re
+
+from aiogram import Bot
+from aiogram.types import Message
+
+_COMMAND = re.compile(r"/(\w+)(?:@(\w+))?(?!\S)", re.ASCII)
+
+
+def command_name(message: Message) -> str | None:
+    """Return `expense` for `/expense 12` and `/expense@some_bot 12`, or None for other text."""
+    command = _COMMAND.match(message.text or "")
+    return command[1] if command else None
+
+
+async def names_another_bot(message: Message, bot: Bot) -> bool:
+    """Say if this is a command such as `/expense@other_bot`, which is not for Kitty."""
+    command = _COMMAND.match(message.text or "")
+    if command is None or command[2] is None:
+        return False
+    # The bot learned its usernames at startup, so this calls Telegram only in a test.
+    return command[2].lower() not in {name.lower() for name in await bot.usernames()}

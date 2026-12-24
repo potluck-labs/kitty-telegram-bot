@@ -8,6 +8,8 @@ from aiogram.dispatcher.middlewares.user_context import EVENT_FROM_USER_KEY
 from aiogram.types import TelegramObject, Update
 
 from kitty_bot.backend import BackendClient
+from kitty_bot.commands import names_another_bot
+from kitty_bot.edited_commands import edited_commands_router, is_edit_to_answer
 from kitty_bot.privacy_notice import AgreeToNewNotice, privacy_notice_router
 from kitty_bot.sign_up import AgreeToSignUp, is_private_start, sign_up_router
 from kitty_bot.taps import is_tap_with
@@ -22,6 +24,8 @@ def bot_acts_on(update: Update) -> bool:
     """
     if update.callback_query is not None:
         return any(is_tap_with(data_type, update.callback_query) for data_type in BUTTON_DATA)
+    if update.edited_message is not None:
+        return is_edit_to_answer(update.edited_message)
     return update.message is not None and is_private_start(update.message)
 
 
@@ -43,6 +47,9 @@ class FirstHandler(BaseMiddleware):
             return None
         if not isinstance(event, Update) or not self._acts_on(event):
             return None
+        message = event.message or event.edited_message
+        if message is not None and await names_another_bot(message, data["bot"]):
+            return None
         return await handler(event, data)
 
 
@@ -56,5 +63,5 @@ def build_dispatcher(
     # aiogram's FSM middleware would read the storage before the first handler runs.
     dispatcher = Dispatcher(disable_fsm=True, backend=backend)
     dispatcher.update.outer_middleware(FirstHandler(allowed_users, acts_on))
-    dispatcher.include_routers(sign_up_router(), privacy_notice_router())
+    dispatcher.include_routers(sign_up_router(), privacy_notice_router(), edited_commands_router())
     return dispatcher
