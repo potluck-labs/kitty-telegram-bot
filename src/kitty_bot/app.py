@@ -6,6 +6,8 @@ import sys
 import time
 
 from aiogram import Bot, Dispatcher
+from aiogram.client.session.middlewares.base import NextRequestMiddlewareType
+from aiogram.methods import GetUpdates, Response, TelegramMethod
 from pydantic import ValidationError
 from sentry_sdk.transport import Transport
 
@@ -14,6 +16,7 @@ from kitty_bot.channel_api import CONTRACT_VERSION
 from kitty_bot.config import Settings
 from kitty_bot.dispatcher import build_dispatcher
 from kitty_bot.error_tracker import start_error_tracker
+from kitty_bot.health import record_poll
 from kitty_bot.logs import configure_logging
 from kitty_bot.telegram import TelegramSession
 
@@ -60,11 +63,21 @@ async def run(bot: Bot, dispatcher: Dispatcher, backend: BackendClient) -> int:
             )
             return 1
         await _check_backend(backend)
+        bot.session.middleware(_record_answered_polls)
         logger.info("The bot starts polling", extra={"contract_version": CONTRACT_VERSION})
         await dispatcher.start_polling(bot, close_bot_session=False)
         return 0
     finally:
         await bot.session.close()
+
+
+async def _record_answered_polls[T](
+    make_request: NextRequestMiddlewareType[T], bot: Bot, method: TelegramMethod[T]
+) -> Response[T]:
+    response = await make_request(bot, method)
+    if isinstance(method, GetUpdates):
+        record_poll()
+    return response
 
 
 async def _check_backend(backend: BackendClient) -> None:

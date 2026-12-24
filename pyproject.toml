@@ -16,6 +16,7 @@ dependencies = [
 
 [project.scripts]
 kitty-bot = "kitty_bot.app:main"
+kitty-bot-healthy = "kitty_bot.health:main"
 
 [dependency-groups]
 dev = [

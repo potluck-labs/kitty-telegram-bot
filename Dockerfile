@@ -14,4 +14,7 @@ RUN useradd --system --no-create-home kitty
 COPY --from=build /app/.venv /app/.venv
 ENV PATH=/app/.venv/bin:$PATH PYTHONUNBUFFERED=1
 USER kitty
+# Fails when Telegram has answered no poll for 90 seconds (src/kitty_bot/health.py).
+HEALTHCHECK --interval=15s --timeout=5s --retries=2 --start-period=60s --start-interval=2s \
+  CMD ["kitty-bot-healthy"]
 CMD ["kitty-bot"]

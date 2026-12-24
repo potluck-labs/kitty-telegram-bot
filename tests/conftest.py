@@ -1,10 +1,12 @@
 import logging
 from collections.abc import AsyncIterator, Iterator
+from pathlib import Path
 
 import pytest
 import sentry_sdk
 from aiogram import Bot
 
+from kitty_bot import health
 from kitty_bot.backend import HttpBackendClient, open_http
 from kitty_bot.logs import configure_logging
 from tests.harness.backend import BACKEND_URL, FakeBackend
@@ -12,6 +14,12 @@ from tests.harness.error_tracker import FakeSentry
 from tests.harness.logs import LogOutput
 from tests.harness.telegram import FakeTelegram
 from tests.harness.time import FakeTime
+
+
+@pytest.fixture(autouse=True)
+def last_poll(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Start each test like a new container, where the bot hasn't polled yet."""
+    monkeypatch.setattr(health, "LAST_POLL", tmp_path / "last-poll")
 
 
 @pytest.fixture
