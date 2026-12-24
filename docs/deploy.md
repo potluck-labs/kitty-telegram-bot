@@ -1,6 +1,8 @@
 # Deploying the bot
 
-Every merge to `main` releases and deploys the bot with no manual step (ADR 0006):
+Every merge to `main` releases and deploys the bot with no manual step (ADR 0006). Until production day, it releases without deploying. See [Before production day](#before-production-day).
+
+The steps are:
 
 1. `release.yaml` reads the version from `pyproject.toml`, pushes the image to GHCR as `ghcr.io/potluck-labs/kitty-telegram-bot:X.Y.Z` and `:<commit SHA>`, and tags the commit `vX.Y.Z`. It stops if another commit already has that tag.
 2. It calls `deploy.yaml`, "Deploy version", which logs in to the server over SSH as `deploy`, with the server's host key pinned. It copies `deploy/compose.yaml`, `deploy/deploy.sh`, and the secrets into `~/kitty-telegram-bot`, then runs `deploy.sh`. The script pulls the images, starts Redis if it isn't running, recreates the bot, and waits until the bot is healthy.
@@ -8,6 +10,15 @@ Every merge to `main` releases and deploys the bot with no manual step (ADR 0006
 The bot is down for a few seconds. Telegram keeps its updates for 24 hours, so it loses none. If the new version doesn't turn healthy, the workflow fails and the new version stays in place. Roll back within a day.
 
 To release, run `uv version X.Y.Z` on a branch, merge it into `develop`, then open a release PR with the release template: `https://github.com/potluck-labs/kitty-telegram-bot/compare/main...develop?template=release.md&expand=1`.
+
+## Before production day
+
+No server exists until production day (kitty-ops#9), so for now a merge to `main` departs from ADR 0006 and deploys nothing. Step 2 runs only when the repository variable `KITTY_DEPLOY_ENABLED` is `true`. While it is unset, a merge to `main` still pushes the image and the tag. The workflow passes, and its run summary says that nothing was deployed.
+
+On production day, once the `production` environment has every secret below and the backend runs:
+
+1. Set `KITTY_DEPLOY_ENABLED` to `true` in the repo's settings, under **Secrets and variables**, **Actions**, **Variables**. Set it for the repository, not for the `production` environment. The release workflow reads it before any job enters that environment.
+2. Run **Deploy version** with the latest released version for the first deploy.
 
 ## Roll back
 

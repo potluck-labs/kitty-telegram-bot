@@ -1,5 +1,6 @@
 <!--
-The release PR, from develop into main. Merging it releases and deploys the bot (docs/deploy.md).
+The release PR, from develop into main. Merging it releases the bot, and deploys it once the
+repository variable KITTY_DEPLOY_ENABLED is true (docs/deploy.md).
 Open it with: https://github.com/potluck-labs/kitty-telegram-bot/compare/main...develop?template=release.md&expand=1
 -->
 

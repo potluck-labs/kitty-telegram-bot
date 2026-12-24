@@ -27,7 +27,7 @@ A crash report says the type of each exception and the files, functions, and lin
 
 ## Deploy it
 
-A merge to `main` releases and deploys the bot. **Deploy version** rolls it back. See [docs/deploy.md](docs/deploy.md), which also lists the secrets.
+A merge to `main` releases the bot, and deploys it once production day has set up the server. **Deploy version** rolls it back. See [docs/deploy.md](docs/deploy.md), which also lists the secrets.
 
 ## Work on it
 
