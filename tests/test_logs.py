@@ -7,13 +7,13 @@ from tests.harness.logs import LogOutput
 
 
 def test_a_line_from_the_bot_is_json_with_its_fields(logs: LogOutput) -> None:
-    logging.getLogger("kitty_bot.x").info("checked %d", 3, extra={"backend_version": "1.0.0"})
+    logging.getLogger("kitty_bot.x").info("checked %d", 3, extra={"backend_version": "1.1.0"})
 
     [line] = logs.lines()
     assert line["level"] == "INFO"
     assert line["logger"] == "kitty_bot.x"
     assert line["message"] == "checked 3"
-    assert line["backend_version"] == "1.0.0"
+    assert line["backend_version"] == "1.1.0"
     assert line["time"].endswith("+00:00")
 
 
