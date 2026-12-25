@@ -248,14 +248,14 @@ async def test_a_time_zone_change_sends_the_actor_the_key_and_the_zone(
     check_response("setTimeZone", CHANGED_TIME_ZONE)
     route = respx_mock.put(f"{BACKEND_URL}/v1/me/time-zone").mock(return_value=CHANGED_TIME_ZONE)
 
-    await http_backend.set_time_zone(ANA, time_zone="Europe/Lisbon", idempotency_key="tg:msg:7")
+    await http_backend.set_time_zone(ANA, time_zone="Europe/Lisbon", idempotency_key="tg:5550001:7")
 
     request = route.calls.last.request
     check_request("setTimeZone", request)
     assert request.headers["Authorization"] == "Bearer channel-key"
     assert request.headers["Kitty-Actor"] == "5550001"
     assert request.headers["Kitty-Actor-Username"] == "ana_berlin"
-    assert request.headers["Idempotency-Key"] == "tg:msg:7"
+    assert request.headers["Idempotency-Key"] == "tg:5550001:7"
     assert json.loads(request.content) == {"time_zone": "Europe/Lisbon"}
 
 
@@ -267,7 +267,9 @@ async def test_a_refused_time_zone_change_says_why(
     respx_mock.put(f"{BACKEND_URL}/v1/me/time-zone").mock(return_value=unknown)
 
     with pytest.raises(BackendError) as refusal:
-        await http_backend.set_time_zone(ANA, time_zone="Europe/Lisbon", idempotency_key="tg:msg:7")
+        await http_backend.set_time_zone(
+            ANA, time_zone="Europe/Lisbon", idempotency_key="tg:5550001:7"
+        )
 
     assert refusal.value.field_codes == {"time_zone_unknown"}
 
