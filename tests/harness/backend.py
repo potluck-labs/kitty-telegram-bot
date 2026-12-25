@@ -43,6 +43,14 @@ CREATED_USER = httpx.Response(
     },
 )
 
+PERSONAL_GROUP_ID = "01890a5d-ac96-774b-bcce-b302099a8058"
+ANAS_MEMBER_ID = "01890a5d-ac96-774b-bcce-b302099a8059"
+
+
+def category(name: str) -> dict[str, object]:
+    return {"id": str(uuid5(NAMESPACE_OID, name)), "name": name}
+
+
 DIRECTORY = httpx.Response(
     200,
     headers={"Kitty-API-Version": "1.2.0"},
@@ -51,20 +59,24 @@ DIRECTORY = httpx.Response(
         "time_zone": "Europe/Berlin",
         "groups": [
             {
-                "id": "01890a5d-ac96-774b-bcce-b302099a8058",
-                "name": "Ana",
+                "id": PERSONAL_GROUP_ID,
+                "name": "Personal",
                 "is_personal": True,
                 "has_chat": False,
                 "members": [
                     {
-                        "id": "01890a5d-ac96-774b-bcce-b302099a8059",
+                        "id": ANAS_MEMBER_ID,
                         "name": "Ana",
                         "username": "ana_berlin",
                         "is_me": True,
                         "is_placeholder": False,
                     }
                 ],
-                "categories": [{"id": "01890a5d-ac96-774b-bcce-b302099a805a", "name": "Groceries"}],
+                "categories": [
+                    category("Groceries"),
+                    category("Eating out"),
+                    category("Household"),
+                ],
             }
         ],
         "accounts": [
@@ -128,20 +140,50 @@ def income(
 ) -> dict[str, object]:
     """Build an Income at revision 1. `account()` makes the Account that it goes into."""
     side = _side(into)
+    return _first_revision(amount, happened_on, note) | {
+        "kind": "income",
+        "recorded_by": None,
+        "my_account": side,
+        "account": side,
+    }
+
+
+def expense(
+    category_name: str,
+    paid_from: dict[str, object] | None,
+    *,
+    amount: int = 5000,
+    merchant: str | None = None,
+    happened_on: str = "2026-11-20",
+    note: str | None = None,
+) -> dict[str, object]:
+    """Build an Expense of Ana alone at revision 1. `account()` makes the Account that paid."""
+    ana = {"id": ANAS_MEMBER_ID, "name": "Ana"}
+    return _first_revision(amount, happened_on, note) | {
+        "kind": "expense",
+        "group": {"id": PERSONAL_GROUP_ID, "name": "Personal"},
+        "recorded_by": ana,
+        "my_account": _side(paid_from) if paid_from else None,
+        "category": category(category_name),
+        "payer": ana,
+        "merchant": merchant,
+        "split": {"kind": "equal", "member_ids": [ANAS_MEMBER_ID]},
+        "shares": [{"member": ana, "amount": amount}],
+    }
+
+
+def _first_revision(amount: int, happened_on: str, note: str | None) -> dict[str, object]:
+    """Build the fields that a Transaction of every kind has."""
     return {
         "id": "01890a5d-ac96-774b-bcce-b302099a805d",
-        "kind": "income",
         "revision": 1,
-        "recorded_by": None,
         "recorded_at": "2026-11-20T17:30:00Z",
         "happened_at": "2026-11-20T17:30:00Z",
         "happened_on": happened_on,
         "amount": amount,
         "note": note,
-        "my_account": side,
         "can_change": True,
         "deleted_at": None,
-        "account": side,
     }
 
 

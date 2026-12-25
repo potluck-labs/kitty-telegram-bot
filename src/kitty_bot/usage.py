@@ -8,6 +8,7 @@ from typing import assert_never
 
 from kitty_bot.amounts import AmountProblemKind
 from kitty_bot.drafts import (
+    MOST_NOTE_CHARACTERS,
     AccountAction,
     AccountDraft,
     CommandProblemKind,
@@ -132,6 +133,10 @@ def _explain(problem: DraftProblem, actions: Container[AccountAction | None]) ->
             return f"{typed} is not something /account does. Its actions are {working}."
         case CommandProblemKind.MORE_LINES:
             return "A command is one line. Send each command as its own message."
+        case CommandProblemKind.NOTE_TOO_LONG:
+            return f"A Note has at most {MOST_NOTE_CHARACTERS} characters, and this one is longer."
+        case CommandProblemKind.UNSUPPORTED_OPTION:
+            return f"{typed} is not supported yet."
         case NameProblemKind.UNKNOWN_CATEGORY:
             return f"No Category is named {typed}.{_closest(problem.candidates)}"
         case NameProblemKind.UNKNOWN_ACCOUNT:

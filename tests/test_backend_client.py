@@ -37,6 +37,7 @@ from tests.harness.backend import (
     accounts,
     created_account,
     created_transaction,
+    expense,
     income,
     problem,
     transfer,
@@ -742,6 +743,17 @@ INCOME_BODY = {
     "happened_at": "2026-11-20T17:30:00Z",
     "account_id": VISA_ID,
 }
+MEMBER_ID = "01890a5d-ac96-774b-bcce-b302099a8059"
+EXPENSE_BODY = {
+    "kind": "expense",
+    "amount": 3690,
+    "group_id": "01890a5d-ac96-774b-bcce-b302099a8058",
+    "category_id": "01890a5d-ac96-774b-bcce-b302099a805a",
+    "payer_member_id": MEMBER_ID,
+    "split": {"kind": "equal", "member_ids": [MEMBER_ID]},
+    "happened_at": "2026-11-20T17:30:00Z",
+    "origin_chat_id": "5550001",
+}
 VISA = account("Visa", 0) | {"id": VISA_ID}
 CASH = account("Cash", 0)
 
@@ -771,6 +783,14 @@ async def record_transaction(backend: HttpBackendClient, body: dict[str, object]
             },
             transfer(VISA, CASH, note="for the market"),
             id="transfer",
+        ),
+        pytest.param(
+            EXPENSE_BODY | {"account_id": VISA_ID, "merchant": "Lidl", "note": "milk"},
+            expense("Groceries", VISA, merchant="Lidl", note="milk"),
+            id="expense with every field",
+        ),
+        pytest.param(
+            EXPENSE_BODY, expense("Groceries", VISA), id="expense without its optional fields"
         ),
     ],
 )

@@ -9,6 +9,10 @@ from pydantic import BaseModel, ConfigDict, Field
 from kitty_bot.amounts import AmountProblem, AmountProblemKind
 from kitty_bot.happened_at import DateProblem, DateProblemKind
 
+# The contract doesn't say how it counts a character. This is the limit in Unicode code points. A
+# count in UTF-16 units is never lower, so with either count the bot refuses no Note that fits.
+MOST_NOTE_CHARACTERS = 200
+
 
 class CommandProblemKind(StrEnum):
     MISSING_ARGUMENT = "missing_argument"
@@ -18,6 +22,8 @@ class CommandProblemKind(StrEnum):
     EMPTY_OPTION = "empty_option"
     UNKNOWN_ACTION = "unknown_action"
     MORE_LINES = "more_lines"
+    NOTE_TOO_LONG = "note_too_long"
+    UNSUPPORTED_OPTION = "unsupported_option"
 
 
 class NameProblemKind(StrEnum):

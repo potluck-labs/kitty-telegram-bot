@@ -42,7 +42,7 @@ def find_account(directory: Directory, name: str) -> DirectoryAccount | DraftPro
 
 def find_open_account(directory: Directory, name: str) -> DirectoryAccount | DraftProblem:
     """Find an Account for a command that needs an open one, such as to record on it."""
-    found = _find_account(directory, name, can_use=lambda account: not account.is_closed)
+    found = _find_account(directory, name, can_use=_is_open)
     if isinstance(found, DirectoryAccount) and found.is_closed:
         return closed_account(found, name)
     return found
@@ -55,9 +55,22 @@ def closed_account(account: DirectoryAccount, name: str) -> DraftProblem:
     )
 
 
+def untracked_money(directory: Directory, name: str) -> DraftProblem:
+    """Give the problem of Untracked money, for a command that needs an open Account.
+
+    `name` is what was typed. The candidates are the open Accounts.
+    """
+    return _untracked_money(directory, name, can_use=_is_open)
+
+
 def default_account(directory: Directory) -> DirectoryAccount | None:
     """Give the Account that a command uses when it names none. A new User doesn't have one."""
     return next((account for account in directory.accounts if account.is_default), None)
+
+
+def own_member(group: DirectoryGroup) -> DirectoryMember:
+    """Give the sender's Member. The directory has only Groups that the sender is in."""
+    return next(member for member in group.members if member.is_me)
 
 
 def find_member(group: DirectoryGroup, name: str) -> DirectoryMember | DraftProblem:
@@ -122,13 +135,22 @@ def _find_account(
     untracked = [account for account in directory.accounts if account.is_untracked]
     # This comes first, because `untracked` is also a prefix of a name like "Untracked savings".
     if match_key(name) == UNTRACKED_KEY or _by_key(name, untracked):
-        return DraftProblem(
-            kind=NameProblemKind.UNTRACKED_MONEY,
-            input=name,
-            candidates=_names([account for account in accounts if can_use(account)]),
-        )
+        return _untracked_money(directory, name, can_use=can_use)
     matches = _by_key_or_prefix(name, accounts)
     return _only_one(name, matches, accounts, NameProblemKind.UNKNOWN_ACCOUNT)
+
+
+def _untracked_money(
+    directory: Directory, name: str, *, can_use: Callable[[DirectoryAccount], bool]
+) -> DraftProblem:
+    usable = [
+        account for account in directory.accounts if not account.is_untracked and can_use(account)
+    ]
+    return DraftProblem(kind=NameProblemKind.UNTRACKED_MONEY, input=name, candidates=_names(usable))
+
+
+def _is_open(account: DirectoryAccount) -> bool:
+    return not account.is_closed
 
 
 def _is_me(typed: str) -> bool:

@@ -14,6 +14,7 @@ from kitty_bot.amounts import (
 )
 from kitty_bot.commands import match_command
 from kitty_bot.drafts import (
+    MOST_NOTE_CHARACTERS,
     AccountAction,
     AccountDraft,
     CommandProblemKind,
@@ -223,6 +224,8 @@ class _Arguments:
                 )
             elif key in seen:
                 self._add_option_problem(CommandProblemKind.REPEATED_OPTION, match[0])
+            elif key == "note" and len(value) > MOST_NOTE_CHARACTERS:
+                self._add_option_problem(CommandProblemKind.NOTE_TOO_LONG, match[0])
             elif value:
                 self._options[key] = value
             else:

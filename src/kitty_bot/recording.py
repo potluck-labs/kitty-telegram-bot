@@ -10,7 +10,13 @@ from datetime import datetime
 from kitty_bot.backend import BackendError
 from kitty_bot.channel_api.models import Directory, TransactionRequest
 from kitty_bot.command_call import CommandCall
-from kitty_bot.drafts import DraftProblem, ExpenseDraft, IncomeDraft, TransferDraft
+from kitty_bot.drafts import (
+    CommandProblemKind,
+    DraftProblem,
+    ExpenseDraft,
+    IncomeDraft,
+    TransferDraft,
+)
 from kitty_bot.happened_at import DateProblem, DateProblemKind, read_happened_at
 from kitty_bot.receipts import write_receipt
 from kitty_bot.usage import usage_reply
@@ -32,7 +38,8 @@ async def record(
     """Record the Transaction, and reply with its receipt.
 
     `refusals` has the reply to each code, of the answer or of a field, that the command explains.
-    This adds the reply to `happened_at_in_future`. Any other code raises the BackendError again.
+    This adds the replies to `happened_at_in_future` and `note_too_long`. Any other code raises the
+    BackendError again.
     """
     try:
         transaction = await call.backend.create_transaction(
@@ -44,6 +51,9 @@ async def record(
         if call.draft.on is not None and "happened_at_in_future" in error.field_codes:
             in_future = DraftProblem(kind=DateProblemKind.IN_FUTURE, input=call.draft.on)
             return usage_reply(call.draft, in_future)
+        if "note_too_long" in error.field_codes:
+            too_long = DraftProblem(kind=CommandProblemKind.NOTE_TOO_LONG, input="note:")
+            return usage_reply(call.draft, too_long)
         for code, reply in refusals.items():
             if code == error.code or code in error.field_codes:
                 return reply

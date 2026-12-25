@@ -217,6 +217,28 @@ def test_a_wrong_command_has_one_problem(text: str, problem: DraftProblem) -> No
     assert draft.problems == (problem,)
 
 
+RECORDING_COMMANDS = ("/expense 12 groceries", "/transfer 200 bank cash", "/income 50")
+
+
+@pytest.mark.parametrize("command", RECORDING_COMMANDS)
+def test_a_note_over_200_characters_is_a_problem(command: str) -> None:
+    draft = parse_command(f"{command} note:{'x' * 201}")
+
+    assert draft is not None
+    assert draft.problems == (DraftProblem(kind=CommandProblemKind.NOTE_TOO_LONG, input="note:"),)
+
+
+# Telegram counts a money bag as two characters.
+@pytest.mark.parametrize("letter", ["x", "\N{MONEY BAG}"])
+@pytest.mark.parametrize("command", RECORDING_COMMANDS)
+def test_a_note_of_200_characters_fits(command: str, letter: str) -> None:
+    draft = parse_command(f"{command} note: {letter * 200} ")
+
+    assert isinstance(draft, ExpenseDraft | TransferDraft | IncomeDraft)
+    assert draft.problems == ()
+    assert draft.note == letter * 200
+
+
 def test_a_draft_lists_every_problem_in_the_order_typed() -> None:
     draft = parse_command("/expense 1,000 when:now from:")
 

@@ -4,7 +4,7 @@ import pytest
 
 from kitty_bot.channel_api.models import Transaction
 from kitty_bot.receipts import write_receipt
-from tests.harness.backend import account, income, transfer
+from tests.harness.backend import account, expense, income, transfer, untracked_money
 
 BANK = account("Bank", 0)
 CASH = account("Cash", 0)
@@ -32,6 +32,41 @@ REVOLUT = account("Revolut", 0, is_closed=True)
     ],
 )
 def test_the_receipt_of_an_income(item: dict[str, object], text: str) -> None:
+    assert write_receipt(Transaction.model_validate(item)) == text
+
+
+@pytest.mark.parametrize(
+    ("item", "text"),
+    [
+        pytest.param(
+            expense("Eating out", BANK, amount=3690, merchant="Pizza Hut", note="with Ben"),
+            "Expense €36.90 for Eating out at Pizza Hut from Bank\n20 Nov 2026\nNote: with Ben",
+            id="every field",
+        ),
+        pytest.param(
+            expense("Groceries", BANK, amount=1200),
+            "Expense €12.00 for Groceries from Bank\n20 Nov 2026",
+            id="no merchant and no note",
+        ),
+        pytest.param(
+            expense("Groceries", REVOLUT, amount=1200),
+            "Expense €12.00 for Groceries from Revolut (closed)\n20 Nov 2026",
+            id="closed account",
+        ),
+        pytest.param(
+            expense("Groceries", untracked_money(0), amount=1200, note="milk"),
+            "Expense €12.00 for Groceries from Untracked money\n20 Nov 2026\nNote: milk\n"
+            "From Untracked money. Add your Accounts with /account new.",
+            id="untracked money",
+        ),
+        pytest.param(
+            expense("Groceries", None, amount=1200),
+            "Expense €12.00 for Groceries\n20 Nov 2026",
+            id="no account of the sender",
+        ),
+    ],
+)
+def test_the_receipt_of_an_expense(item: dict[str, object], text: str) -> None:
     assert write_receipt(Transaction.model_validate(item)) == text
 
 
