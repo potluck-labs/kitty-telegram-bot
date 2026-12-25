@@ -15,7 +15,7 @@ from kitty_bot.backend import (
     NoticeNotAccepted,
     failure,
 )
-from kitty_bot.channel_api.models import Account, Directory, PrivacyNotice
+from kitty_bot.channel_api.models import Account, Directory, Id, PrivacyNotice
 from tests.harness.contract import check_response, document
 
 BACKEND_URL = "http://backend:3000"
@@ -140,6 +140,8 @@ class Write(NamedTuple):
 
     body: dict[str, object]
     idempotency_key: str
+    # The id in the path, if the request names an Account there.
+    account_id: str | None = None
 
 
 class FakeBackend:
@@ -154,6 +156,7 @@ class FakeBackend:
         self._directory: Directory | Refusal = Directory.model_validate_json(DIRECTORY.content)
         self.answer_accounts(account("Bank", 15000, is_default=True), untracked_money(0))
         self.answer_new_account(account("Cash", 0))
+        self.answer_account_update(account("Bank", 15000, is_default=True))
         self.answer_health(document()["info"]["version"])
         self.answer_privacy_notice(1, "# Privacy")
 
@@ -195,6 +198,15 @@ class FakeBackend:
         check_response("createAccount", response)
         self._new_account = failure(response)
 
+    def answer_account_update(self, item: dict[str, object]) -> None:
+        response = updated_account(item)
+        check_response("updateAccount", response)
+        self._updated_account: Account | Refusal = Account.model_validate_json(response.content)
+
+    def refuse_account_update(self, response: httpx.Response) -> None:
+        check_response("updateAccount", response)
+        self._updated_account = failure(response)
+
     def answer_directory_accounts(self, *listed: dict[str, object]) -> None:
         """Answer `getDirectory` with these Accounts. `account()` makes the items."""
         items = [
@@ -227,7 +239,7 @@ class FakeBackend:
     def stop_answering(self) -> None:
         no_answer = BackendError("the backend didn't answer")
         self._health = self._privacy_notice = self._directory = self._accounts = no_answer
-        self._new_account = no_answer
+        self._new_account = self._updated_account = no_answer
         self._sign_up_error = self._acceptance_error = self._time_zone_error = no_answer
 
     async def get_health(self) -> Health:
@@ -283,3 +295,22 @@ class FakeBackend:
         if isinstance(self._new_account, Exception):
             raise self._new_account
         return self._new_account
+
+    async def update_account(
+        self,
+        actor: Actor,
+        account_id: Id,
+        *,
+        name: str | None = None,
+        opening_balance: int | None = None,
+        idempotency_key: str,
+    ) -> Account:
+        self.calls.append("updateAccount")
+        changes = {"name": name, "opening_balance": opening_balance}
+        body: dict[str, object] = {
+            field: value for field, value in changes.items() if value is not None
+        }
+        self.account_writes.append(Write(body, idempotency_key, str(account_id.root)))
+        if isinstance(self._updated_account, Exception):
+            raise self._updated_account
+        return self._updated_account
