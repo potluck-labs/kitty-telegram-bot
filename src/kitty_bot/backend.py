@@ -15,10 +15,12 @@ from kitty_bot.channel_api.models import (
     CreateAccountRequest,
     CreateUserRequest,
     Directory,
+    Id,
     NoticeVersion,
     PrivacyNotice,
     Problem,
     SetTimeZoneRequest,
+    UpdateAccountRequest,
 )
 
 TIMEOUT_SECONDS = 10.0
@@ -118,6 +120,16 @@ class BackendClient(Protocol):
 
     async def create_account(
         self, actor: Actor, *, name: str, opening_balance: int, idempotency_key: str
+    ) -> Account: ...
+
+    async def update_account(
+        self,
+        actor: Actor,
+        account_id: Id,
+        *,
+        name: str | None = None,
+        opening_balance: int | None = None,
+        idempotency_key: str,
     ) -> Account: ...
 
 
@@ -227,6 +239,27 @@ class HttpBackendClient:
             json=body.model_dump(mode="json"),
         )
         if response.status_code != 201:
+            raise failure(response)
+        return _parse(Account, response)
+
+    async def update_account(
+        self,
+        actor: Actor,
+        account_id: Id,
+        *,
+        name: str | None = None,
+        opening_balance: int | None = None,
+        idempotency_key: str,
+    ) -> Account:
+        """Change the name of an Account, its opening balance, or both. `None` changes nothing."""
+        body = UpdateAccountRequest(name=name, opening_balance=opening_balance)
+        response = await self._send(
+            "PATCH",
+            f"/v1/me/accounts/{account_id.root}",
+            headers=_actor_headers(actor) | {"Idempotency-Key": idempotency_key},
+            json=body.model_dump(mode="json", exclude_none=True),
+        )
+        if response.status_code != 200:
             raise failure(response)
         return _parse(Account, response)
 

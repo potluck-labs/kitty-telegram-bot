@@ -3,6 +3,7 @@
 import asyncio
 import json
 from typing import Any
+from uuid import UUID
 
 import httpx
 import pytest
@@ -17,7 +18,7 @@ from kitty_bot.backend import (
     HttpBackendClient,
     NoticeNotAccepted,
 )
-from kitty_bot.channel_api.models import Account, NoticeVersion, PrivacyNotice
+from kitty_bot.channel_api.models import Account, Id, NoticeVersion, PrivacyNotice
 from tests.harness.backend import (
     ACCEPTED_NOTICE,
     BACKEND_URL,
@@ -29,6 +30,7 @@ from tests.harness.backend import (
     created_account,
     problem,
     untracked_money,
+    updated_account,
 )
 from tests.harness.contract import check_request, check_response
 from tests.harness.time import FakeTime
@@ -383,6 +385,64 @@ async def test_a_new_account_the_bot_cannot_read_is_a_backend_error(
 
     with pytest.raises(BackendError):
         await add_visa(http_backend)
+
+
+VISA_ID = "01890a5d-ac96-774b-bcce-b302099a805c"
+VISA_URL = f"{BACKEND_URL}/v1/me/accounts/{VISA_ID}"
+
+
+async def test_a_renamed_account_sends_the_actor_the_key_and_only_the_name(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    response = updated_account(account("Credit card", -32000) | {"id": VISA_ID})
+    check_response("updateAccount", response)
+    route = respx_mock.patch(VISA_URL).mock(return_value=response)
+
+    updated = await http_backend.update_account(
+        ANA, Id(UUID(VISA_ID)), name="Credit card", idempotency_key="tg:5550001:7"
+    )
+
+    request = route.calls.last.request
+    check_request("updateAccount", request)
+    assert request.headers["Authorization"] == "Bearer channel-key"
+    assert request.headers["Kitty-Actor"] == "5550001"
+    assert request.headers["Kitty-Actor-Username"] == "ana_berlin"
+    assert request.headers["Idempotency-Key"] == "tg:5550001:7"
+    assert json.loads(request.content) == {"name": "Credit card"}
+    assert updated.model_dump(mode="json") == response.json()
+
+
+@pytest.mark.parametrize("cents", [4000, 0, -32000])
+async def test_a_changed_opening_balance_sends_only_the_cents(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient, cents: int
+) -> None:
+    response = updated_account(account("Visa", cents) | {"id": VISA_ID, "opening_balance": cents})
+    check_response("updateAccount", response)
+    route = respx_mock.patch(VISA_URL).mock(return_value=response)
+
+    updated = await http_backend.update_account(
+        ANA, Id(UUID(VISA_ID)), opening_balance=cents, idempotency_key="tg:5550001:7"
+    )
+
+    request = route.calls.last.request
+    check_request("updateAccount", request)
+    assert json.loads(request.content) == {"opening_balance": cents}
+    assert updated.opening_balance == cents
+
+
+async def test_a_refused_account_update_says_why(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    response = problem(409, "untracked_money_restricted")
+    check_response("updateAccount", response)
+    respx_mock.patch(VISA_URL).mock(return_value=response)
+
+    with pytest.raises(BackendError) as refusal:
+        await http_backend.update_account(
+            ANA, Id(UUID(VISA_ID)), opening_balance=0, idempotency_key="tg:5550001:7"
+        )
+
+    assert refusal.value.code == "untracked_money_restricted"
 
 
 @pytest.mark.parametrize(
