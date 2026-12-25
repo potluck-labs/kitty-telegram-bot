@@ -48,9 +48,13 @@ async def send(
     sender: dict[str, Any] = ANA,
     clock: Callable[[], datetime] = utc_now,
     commands: Sequence[PrivateCommand] = PRIVATE_CHAT_COMMANDS,
+    sent_at: datetime | None = None,
 ) -> None:
-    """Send a message to a bot with only Ana on the allowlist."""
-    update = Update.model_validate({"update_id": 1, "message": message(sender, chat, text)})
+    """Send a message to a bot with only Ana on the allowlist. `message()` has its send time."""
+    raw = message(sender, chat, text)
+    if sent_at is not None:
+        raw["date"] = int(sent_at.timestamp())
+    update = Update.model_validate({"update_id": 1, "message": raw})
     dispatcher = build_dispatcher(frozenset({5550001}), backend, clock=clock, commands=commands)
     await dispatcher.feed_update(bot, update)
 

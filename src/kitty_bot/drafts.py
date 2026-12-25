@@ -23,6 +23,7 @@ class CommandProblemKind(StrEnum):
     UNKNOWN_ACTION = "unknown_action"
     MORE_LINES = "more_lines"
     NOTE_TOO_LONG = "note_too_long"
+    UNSUPPORTED_OPTION = "unsupported_option"
 
 
 class NameProblemKind(StrEnum):
