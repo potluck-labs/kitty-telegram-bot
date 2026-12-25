@@ -52,7 +52,7 @@ class PrivateCommand:
 
     name: str
     description: str
-    # The handler of each action that works. `None` is the command without an action, and only
+    # The handler of each action. `None` is the command without an action, and only
     # `/account` has any others.
     handlers: Mapping[AccountAction | None, Handler]
 
@@ -123,13 +123,9 @@ async def answer_command(
 ) -> None:
     """Run the handler of the command, and reply with what it returns."""
     action = draft.action if isinstance(draft, AccountDraft) else None
-    handler = command.handlers.get(action)
-    if handler is None:
-        # The parser knows every action, also the ones that a later ticket makes work.
-        await message.answer(f"/{command.name} {action} doesn't work yet.")
-        return
+    handler = command.handlers[action]
     if draft.problems:
-        await message.answer(usage_reply(draft, actions=command.handlers))
+        await message.answer(usage_reply(draft))
         return
     call = CommandCall(draft, message, actor_of(event_from_user), clock, backend)
     try:
