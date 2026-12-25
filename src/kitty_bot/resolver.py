@@ -17,7 +17,7 @@ from kitty_bot.channel_api.models import (
     DirectoryMember,
 )
 from kitty_bot.drafts import DraftProblem, NameProblemKind
-from kitty_bot.match_key import match_key
+from kitty_bot.match_key import match_key, username_key
 
 # How many names a problem lists when nothing has the name that was typed.
 MOST_CLOSE_NAMES = 5
@@ -158,12 +158,12 @@ def _members_named(typed: str, group: DirectoryGroup) -> list[DirectoryMember]:
     """List each Member that a name fits. One Member's Username can be another one's name."""
     if _is_me(typed):
         return [member for member in group.members if member.is_me]
-    username = typed.removeprefix("@").lower()
+    username = username_key(typed)
     by_name = _by_key(typed, group.members)
     return [
         member
         for member in group.members
-        if member in by_name or (member.username and member.username.lower() == username)
+        if member in by_name or (member.username and username_key(member.username) == username)
     ]
 
 

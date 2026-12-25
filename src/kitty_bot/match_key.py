@@ -23,6 +23,11 @@ def match_key(name: str) -> str:
     return unicodedata.normalize("NFC", kept)
 
 
+def username_key(username: str) -> str:
+    """Give the form that Usernames are compared by, without the `@` and in lower case."""
+    return username.removeprefix("@").lower()
+
+
 def as_one_word(name: str) -> str:
     """Write a name the way a command needs it, such as `credit-card` for "Credit card".
 
