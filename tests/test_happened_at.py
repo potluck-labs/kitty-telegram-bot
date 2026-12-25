@@ -10,7 +10,9 @@ from pathlib import Path
 import pytest
 import tzdata
 
+from kitty_bot.drafts import DraftProblem, ExpenseDraft
 from kitty_bot.happened_at import DateProblem, DateProblemKind, read_happened_at
+from kitty_bot.parser import parse_command
 from tests.harness.contract import document
 from tests.harness.tables import read_table
 
@@ -36,6 +38,10 @@ SENT_AT = datetime.fromisoformat("2026-11-20T14:00:00Z")
         ("2026-11-18 18:30", "2026-11-18T17:30:00Z"),
         ("18/11/2026 18:30", "2026-11-18T17:30:00Z"),
         ("20.11 15:00", "2026-11-20T14:00:00Z"),
+        # Any white space can stand before the time.
+        ("18.11  18:30", "2026-11-18T17:30:00Z"),
+        ("18.11\t18:30", "2026-11-18T17:30:00Z"),
+        ("18.11\N{NO-BREAK SPACE}18:30", "2026-11-18T17:30:00Z"),
         # With no year, a date after today is last year's.
         ("25.12", "2025-12-25T11:00:00Z"),
         ("21.11", "2025-11-21T11:00:00Z"),
@@ -101,6 +107,16 @@ def test_a_wrong_date_is_a_problem_with_its_input(text: str, kind: DateProblemKi
     assert read_happened_at(text, SENT_AT, "Europe/Berlin") == DateProblem(kind, text)
 
 
+@pytest.mark.parametrize("space", ["  ", "\t", "\N{NO-BREAK SPACE}"])
+def test_any_white_space_typed_before_the_time_reaches_the_date(space: str) -> None:
+    draft = parse_command(f"/expense 12 groceries on:18.11{space}14:30 at:lidl")
+
+    assert isinstance(draft, ExpenseDraft)
+    assert draft.on is not None
+    happened_at = read_happened_at(draft.on, SENT_AT, "Europe/Berlin")
+    assert happened_at == datetime.fromisoformat("2026-11-18T13:30:00Z")
+
+
 def test_today_with_no_time_is_in_the_future_before_noon() -> None:
     # 09:00 in Berlin.
     sent_at = datetime.fromisoformat("2026-11-20T08:00:00Z")
@@ -112,6 +128,16 @@ def test_today_with_no_time_is_in_the_future_before_noon() -> None:
 
 def test_the_repr_of_a_problem_leaves_out_what_was_typed() -> None:
     assert "11/20" not in repr(read_happened_at("11/20", SENT_AT, "Europe/Berlin"))
+
+
+def test_a_draft_can_carry_a_date_problem() -> None:
+    problem = DraftProblem.of(DateProblem(DateProblemKind.NO_SUCH_DATE, "11/20"))
+    draft = ExpenseDraft(problems=(problem,))
+
+    assert problem == DraftProblem(kind=DateProblemKind.NO_SUCH_DATE, input="11/20")
+    assert ExpenseDraft.model_validate_json(draft.model_dump_json()) == draft
+    assert "no_such_date" in repr(draft)
+    assert "11/20" not in repr(draft)
 
 
 @pytest.mark.parametrize("row", read_table(CONTRACT_TEXT, "Dates"))

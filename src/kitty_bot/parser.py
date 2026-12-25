@@ -12,19 +12,19 @@ from kitty_bot.amounts import (
     read_opening_balance,
     read_transaction_amount,
 )
+from kitty_bot.commands import match_command
 from kitty_bot.drafts import (
     AccountAction,
     AccountDraft,
     CommandProblemKind,
     Draft,
+    DraftProblem,
     ExpenseDraft,
     IncomeDraft,
-    Problem,
     TimezoneDraft,
     TransferDraft,
 )
 
-_COMMAND = re.compile(r"/(\w+)(?:@\w+)?(?!\S)", re.ASCII)
 # Letters and a colon at the start of a word. `18:30` is no key, because `18` is not letters.
 _KEY = re.compile(r"(?<!\S)([^\W\d_]+):")
 
@@ -35,7 +35,7 @@ def parse_command(text: str) -> Draft | None:
     Any name can follow the `@`. Whether a message is meant for this bot is for the first handler
     to say, before anything reads the message.
     """
-    command = _COMMAND.match(text)
+    command = match_command(text)
     parse = _PARSERS.get(command[1]) if command else None
     return parse(text[command.end() :]) if command and parse else None
 
@@ -128,10 +128,11 @@ class _Arguments:
         first_key = _KEY.search(line)
         self._words = line[: first_key.start() if first_key else None].split()
         self._more_lines = "\n".join(more_lines).strip()
-        self._problems: list[Problem] = []
+        self._problems: list[DraftProblem] = []
         self._is_missing_one = False
-        self._options: dict[str, str] = {}
-        self._option_problems: list[Problem] = []
+        # Every key is in here, so `option()` fails for one that the command doesn't have.
+        self._options: dict[str, str | None] = dict.fromkeys(keys)
+        self._option_problems: list[DraftProblem] = []
         self._read_options(line, first_key, keys)
 
     def optional_word(self) -> str | None:
@@ -152,7 +153,7 @@ class _Arguments:
 
     def amount(self, read: Callable[[str], int | AmountProblem]) -> int | None:
         word = self.word()
-        return None if word is None else self._cents_or_problem(read(word))
+        return None if word is None else self._cents_or_record_problem(read(word))
 
     def last_word_as_opening_balance(self) -> int | None:
         """Take the last word if it is an amount, also one that the bot can't use, as in `1,000`."""
@@ -160,7 +161,7 @@ class _Arguments:
         if isinstance(amount, AmountProblem) and amount.kind is AmountProblemKind.NOT_AN_AMOUNT:
             return None
         self._words.pop()
-        return self._cents_or_problem(amount)
+        return self._cents_or_record_problem(amount)
 
     def action(self) -> AccountAction | None:
         word = self.optional_word()
@@ -172,7 +173,7 @@ class _Arguments:
             # Nobody can say what the words after an unknown action mean.
             self._words = []
             self._problems.append(
-                Problem(
+                DraftProblem(
                     kind=CommandProblemKind.UNKNOWN_ACTION,
                     input=word,
                     candidates=tuple(AccountAction),
@@ -181,24 +182,26 @@ class _Arguments:
             return None
 
     def option(self, key: str) -> str | None:
-        return self._options.get(key)
+        return self._options[key]
 
-    def problems(self) -> tuple[Problem, ...]:
+    def problems(self) -> tuple[DraftProblem, ...]:
         """List every problem. Call it last, because a word that nothing took is one of them."""
         problems = list(self._problems)
         if self._is_missing_one:
-            problems.append(Problem(kind=CommandProblemKind.MISSING_ARGUMENT, input=""))
+            problems.append(DraftProblem(kind=CommandProblemKind.MISSING_ARGUMENT, input=""))
         if self._words:
             extra = " ".join(self._words)
-            problems.append(Problem(kind=CommandProblemKind.UNEXPECTED_ARGUMENT, input=extra))
+            problems.append(DraftProblem(kind=CommandProblemKind.UNEXPECTED_ARGUMENT, input=extra))
         problems += self._option_problems
         if self._more_lines:
-            problems.append(Problem(kind=CommandProblemKind.MORE_LINES, input=self._more_lines))
+            problems.append(
+                DraftProblem(kind=CommandProblemKind.MORE_LINES, input=self._more_lines)
+            )
         return tuple(problems)
 
-    def _cents_or_problem(self, amount: int | AmountProblem) -> int | None:
+    def _cents_or_record_problem(self, amount: int | AmountProblem) -> int | None:
         if isinstance(amount, AmountProblem):
-            self._problems.append(Problem(kind=amount.kind, input=amount.input))
+            self._problems.append(DraftProblem.of(amount))
             return None
         return amount
 
@@ -225,4 +228,4 @@ class _Arguments:
     def _add_option_problem(
         self, kind: CommandProblemKind, key: str, candidates: tuple[str, ...] = ()
     ) -> None:
-        self._option_problems.append(Problem(kind=kind, input=key, candidates=candidates))
+        self._option_problems.append(DraftProblem(kind=kind, input=key, candidates=candidates))

@@ -2,11 +2,12 @@
 
 from collections.abc import Iterable
 from enum import StrEnum
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from kitty_bot.amounts import AmountProblemKind
+from kitty_bot.amounts import AmountProblem, AmountProblemKind
+from kitty_bot.happened_at import DateProblem, DateProblemKind
 
 
 class CommandProblemKind(StrEnum):
@@ -37,17 +38,22 @@ class NameProblemKind(StrEnum):
     SEVERAL_GROUPS_HAVE_ALL = "several_groups_have_all"
 
 
-class Problem(BaseModel):
+class DraftProblem(BaseModel):
     """Why the bot can't use a draft. `repr` shows only the kind, so no log line shows the rest."""
 
     model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
 
-    kind: AmountProblemKind | CommandProblemKind | NameProblemKind
+    kind: AmountProblemKind | DateProblemKind | CommandProblemKind | NameProblemKind
     # What was typed. It is empty when something is missing.
     input: str = Field(repr=False)
     # What the person could have meant, such as the keys that a command has,
     # or the names that are close to the one typed.
     candidates: tuple[str, ...] = Field(default=(), repr=False)
+
+    @classmethod
+    def of(cls, problem: AmountProblem | DateProblem) -> Self:
+        """Take over a problem that the reader of an amount or a date found."""
+        return cls(kind=problem.kind, input=problem.input)
 
 
 class _Draft(BaseModel):
@@ -58,7 +64,7 @@ class _Draft(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
 
-    problems: tuple[Problem, ...] = ()
+    problems: tuple[DraftProblem, ...] = ()
 
     def __repr_args__(self) -> Iterable[tuple[str | None, Any]]:
         """Show only the problems, so no log line shows what was typed."""

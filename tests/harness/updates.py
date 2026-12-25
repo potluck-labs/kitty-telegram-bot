@@ -1,9 +1,13 @@
-"""People, chats, and messages to build updates from, and the check for a dropped update."""
+"""People, chats, and messages to build updates from, and checks on what the bot did with one."""
 
 from typing import Any
 
+from aiogram import Bot
+from aiogram.methods import AnswerCallbackQuery, SendMessage
 from aiogram.types import Update
 
+from kitty_bot.backend import BackendClient
+from kitty_bot.dispatcher import build_dispatcher
 from tests.harness.backend import FakeBackend
 from tests.harness.logs import LogOutput
 from tests.harness.telegram import FakeTelegram
@@ -31,6 +35,27 @@ def tap(data: str | None, sender: dict[str, Any] = ANA) -> Update:
         "message": message(None, {"id": sender["id"], "type": "private"}),
     }
     return Update.model_validate({"update_id": 1, "callback_query": query})
+
+
+async def send(
+    text: str,
+    bot: Bot,
+    backend: BackendClient,
+    chat: dict[str, Any] = PRIVATE,
+    sender: dict[str, Any] = ANA,
+) -> None:
+    """Send a message to a bot with only Ana on the allowlist."""
+    update = Update.model_validate({"update_id": 1, "message": message(sender, chat, text)})
+    await build_dispatcher(frozenset({5550001}), backend).feed_update(bot, update)
+
+
+def sent(telegram: FakeTelegram) -> list[SendMessage]:
+    """The messages the bot sent, all to Ana. It may answer taps, and must do nothing else."""
+    calls = [call for call in telegram.calls if not isinstance(call, AnswerCallbackQuery)]
+    messages = [call for call in calls if isinstance(call, SendMessage)]
+    assert messages == calls
+    assert {call.chat_id for call in messages} <= {5550001}
+    return messages
 
 
 def assert_no_trace(telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput) -> None:

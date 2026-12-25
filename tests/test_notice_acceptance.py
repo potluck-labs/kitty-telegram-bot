@@ -17,7 +17,7 @@ from tests.harness.commands import send_command
 from tests.harness.contract import check_request
 from tests.harness.logs import LogOutput
 from tests.harness.telegram import FakeTelegram, buttons
-from tests.harness.updates import ANA, TELEGRAM_GROUP, message, tap
+from tests.harness.updates import ANA, TELEGRAM_GROUP, message, sent, tap
 
 NOT_ACCEPTED = problem(403, "notice_not_accepted", current_version=4)
 OUTDATED = problem(422, "validation_failed", {"version": "notice_version_outdated"})
@@ -34,13 +34,6 @@ async def feed_tap(
 ) -> None:
     dispatcher = build_dispatcher(frozenset({sender["id"]}), backend)
     await dispatcher.feed_update(bot, tap(data, sender))
-
-
-def sent(telegram: FakeTelegram) -> list[SendMessage]:
-    """The messages the bot sent. Each one must go to Ana's private chat."""
-    messages = [call for call in telegram.calls if isinstance(call, SendMessage)]
-    assert {call.chat_id for call in messages} <= {5550001}
-    return messages
 
 
 async def test_a_user_who_must_accept_the_notice_sees_it_agrees_and_is_asked_to_resend(

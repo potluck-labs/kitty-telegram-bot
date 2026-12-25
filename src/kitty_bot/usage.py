@@ -12,10 +12,11 @@ from kitty_bot.drafts import (
     AccountDraft,
     CommandProblemKind,
     Draft,
+    DraftProblem,
     NameProblemKind,
-    Problem,
 )
-from kitty_bot.match_key import as_one_word
+from kitty_bot.happened_at import DateProblemKind
+from kitty_bot.match_key import as_one_word, match_key
 
 # Each one is the usage line and an example.
 _COMMANDS = {
@@ -46,12 +47,14 @@ _ACCOUNT_ACTIONS = {
     AccountAction.DELETE: ("/account delete <name>", "/account delete credit-card"),
 }
 
-# A Telegram message can be 4096 characters, and a reply that repeats all of one wouldn't fit.
+# A Telegram message can be 4096 UTF-16 code units, and a reply that repeats all of one wouldn't
+# fit. The 20 Accounts that a User can have do fit, because that list comes only once.
 _MOST_PROBLEMS = 5
-_MOST_CHARACTERS = 40
+_MOST_UNITS = 40
 _MOST_NAMES = 10
 
 _ADD_AN_ACCOUNT = "Add an Account with /account new."
+_RENAME_ONE = "Their names match, so one of them needs a new name."
 
 
 def usage_reply(draft: Draft) -> str:
@@ -63,12 +66,14 @@ def usage_reply(draft: Draft) -> str:
     else:
         usage = "\n/account\n" + "\n".join(usage for usage, _ in _ACCOUNT_ACTIONS.values())
         _, example = _ACCOUNT_ACTIONS[AccountAction.NEW]
-    explanations = "\n".join(_explain(problem) for problem in draft.problems[:_MOST_PROBLEMS])
+    # Two names in one command can both mean Untracked money, and one explanation is enough.
+    lines = dict.fromkeys(_explain(problem) for problem in draft.problems[:_MOST_PROBLEMS])
+    explanations = "\n".join(lines)
     gap = "" if usage.startswith("\n") else " "
     return f"{explanations}\n\nUsage:{gap}{usage}\nExample: {example}"
 
 
-def _explain(problem: Problem) -> str:
+def _explain(problem: DraftProblem) -> str:
     typed = _quote(problem.input)
     match problem.kind:
         case AmountProblemKind.NOT_AN_AMOUNT:
@@ -84,6 +89,17 @@ def _explain(problem: Problem) -> str:
             return f"{typed} is too large. An amount has at most 9 digits before the decimals."
         case AmountProblemKind.NOT_POSITIVE:
             return f"{typed} is not above zero, and the amount must be."
+        case DateProblemKind.NOT_A_DATE:
+            return (
+                f"{typed} doesn't work as a date."
+                " Type it like 20.11 or 20.11 18:30, or type yesterday."
+            )
+        case DateProblemKind.NO_SUCH_DATE:
+            return (
+                f"No calendar or clock has {typed}. The day comes before the month, such as 20.11."
+            )
+        case DateProblemKind.IN_FUTURE:
+            return f"{typed} is in the future. A date without a time means 12:00."
         case CommandProblemKind.MISSING_ARGUMENT:
             return "Something is missing from the command."
         case CommandProblemKind.UNEXPECTED_ARGUMENT:
@@ -101,7 +117,8 @@ def _explain(problem: Problem) -> str:
         case CommandProblemKind.EMPTY_OPTION:
             return f"{typed} has nothing after it."
         case CommandProblemKind.UNKNOWN_ACTION:
-            return f"{typed} is not something /account does. It has {_list(problem.candidates)}."
+            actions = _list(problem.candidates)
+            return f"{typed} is not something /account does. Its actions are {actions}."
         case CommandProblemKind.MORE_LINES:
             return "A command is one line. Send each command as its own message."
         case NameProblemKind.UNKNOWN_CATEGORY:
@@ -115,10 +132,12 @@ def _explain(problem: Problem) -> str:
             closest = _closest(problem.candidates)
             return f"No Member is named {typed}. Type the whole name or username.{closest}"
         case NameProblemKind.SEVERAL_MATCHES:
-            return f"{typed} could be {_list(problem.candidates, 'or')}."
+            names = problem.candidates
+            rename = "" if _name_with_its_own_key(names) else f" {_RENAME_ONE}"
+            return f"{typed} could be {_list(names, 'or')}.{rename}"
         case NameProblemKind.UNTRACKED_MONEY:
             names = problem.candidates
-            instead = f"You can pick {_list(names, 'or')}." if names else _ADD_AN_ACCOUNT
+            instead = f"You can pick {_list_all(names, 'or')}." if names else _ADD_AN_ACCOUNT
             return f"Untracked money can't be picked. {instead}"
         case NameProblemKind.CLOSED_ACCOUNT:
             [name] = problem.candidates
@@ -127,14 +146,20 @@ def _explain(problem: Problem) -> str:
             groups = _list(problem.candidates)
             return f"No Group has all of {typed}. Some of them are in {groups}."
         case NameProblemKind.SEVERAL_GROUPS_HAVE_ALL:
-            groups = _list(problem.candidates)
-            example = as_one_word(problem.candidates[0])
-            return (
-                f"{typed} fits more than one Group: {groups}."
-                f" Name one with in:, such as in:{example}."
+            names = problem.candidates
+            usable = _name_with_its_own_key(names)
+            instead = (
+                f"Name one with in:, such as in:{as_one_word(usable)}." if usable else _RENAME_ONE
             )
+            return f"{typed} fits more than one Group: {_list(names)}. {instead}"
         case _:
             assert_never(problem.kind)
+
+
+def _name_with_its_own_key(names: Sequence[str]) -> str | None:
+    """Find a name that a command can use. Two Groups can have names that match, and those can't."""
+    keys = [match_key(name) for name in names]
+    return next((name for name, key in zip(names, keys, strict=True) if keys.count(key) == 1), None)
 
 
 def _closest(names: Sequence[str]) -> str:
@@ -148,14 +173,20 @@ def _quote(typed: str) -> str:
 
 
 def _cut(text: str) -> str:
-    return f"{text[:_MOST_CHARACTERS]}…" if len(text) > _MOST_CHARACTERS else text
+    # `ignore` drops half an emoji at the end.
+    fitting = text.encode("utf-16-le")[: _MOST_UNITS * 2].decode("utf-16-le", "ignore")
+    return text if fitting == text else f"{fitting}…"
 
 
 def _list(words: Sequence[str], conjunction: str = "and") -> str:
-    shown = [_cut(word) for word in words[:_MOST_NAMES]]
-    if len(words) > _MOST_NAMES:
-        shown.append(f"{len(words) - _MOST_NAMES} more")
-    *first, last = shown
+    """List the first words, and say how many more there are."""
+    if len(words) <= _MOST_NAMES:
+        return _list_all(words, conjunction)
+    return _list_all([*words[:_MOST_NAMES], f"{len(words) - _MOST_NAMES} more"], conjunction)
+
+
+def _list_all(words: Sequence[str], conjunction: str) -> str:
+    *first, last = (_cut(word) for word in words)
     if not first:
         return last
     comma = "," if len(first) > 1 else ""

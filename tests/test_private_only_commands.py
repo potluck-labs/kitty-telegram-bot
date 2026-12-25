@@ -3,13 +3,12 @@
 import pytest
 from aiogram import Bot
 from aiogram.methods import SendMessage
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
-from kitty_bot.dispatcher import build_dispatcher
 from tests.harness.backend import FakeBackend
 from tests.harness.logs import LogOutput
 from tests.harness.telegram import FakeTelegram, start_up
-from tests.harness.updates import ANA, BEN, TELEGRAM_GROUP, assert_no_trace, message
+from tests.harness.updates import BEN, TELEGRAM_GROUP, assert_no_trace, message, send
 
 BASIC_GROUP = {"id": -4001234567, "type": "group", "title": "Trip"}
 
@@ -18,19 +17,6 @@ BASIC_GROUP = {"id": -4001234567, "type": "group", "title": "Trip"}
 async def started_bot(bot: Bot, telegram: FakeTelegram) -> None:
     telegram.answer(SendMessage, Message.model_validate(message(None)))
     await start_up(bot, telegram)
-
-
-async def send(
-    text: str,
-    bot: Bot,
-    backend: FakeBackend,
-    *,
-    chat: dict[str, object] = TELEGRAM_GROUP,
-    sender: dict[str, object] = ANA,
-) -> None:
-    """Send a message to a bot with only Ana on the allowlist."""
-    update = Update.model_validate({"update_id": 1, "message": message(sender, chat, text)})
-    await build_dispatcher(frozenset({5550001}), backend).feed_update(bot, update)
 
 
 @pytest.mark.parametrize("chat", [TELEGRAM_GROUP, BASIC_GROUP], ids=["supergroup", "group"])
@@ -52,7 +38,7 @@ async def test_a_private_only_command_in_a_group_chat_gets_a_button_to_the_priva
     telegram: FakeTelegram,
     backend: FakeBackend,
 ) -> None:
-    await send(text, bot, backend, chat=chat)
+    await send(text, bot, backend, chat)
 
     [reply] = telegram.calls
     assert isinstance(reply, SendMessage)
@@ -81,7 +67,7 @@ async def test_a_private_only_command_in_a_group_chat_gets_a_button_to_the_priva
 async def test_a_message_with_no_answer_in_a_group_chat_leaves_no_trace(
     text: str, bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
 ) -> None:
-    await send(text, bot, backend)
+    await send(text, bot, backend, TELEGRAM_GROUP)
 
     assert_no_trace(telegram, backend, logs)
 
@@ -90,6 +76,6 @@ async def test_a_message_with_no_answer_in_a_group_chat_leaves_no_trace(
 async def test_a_command_in_a_group_chat_from_outside_the_allowlist_leaves_no_trace(
     text: str, bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
 ) -> None:
-    await send(text, bot, backend, sender=BEN)
+    await send(text, bot, backend, TELEGRAM_GROUP, sender=BEN)
 
     assert_no_trace(telegram, backend, logs)

@@ -1,10 +1,13 @@
 """The reply to a command that the bot can't use."""
 
 import re
+from datetime import datetime
 
 import pytest
+from aiogram.utils.formatting import sizeof
 
-from kitty_bot.drafts import ExpenseDraft, NameProblemKind, Problem
+from kitty_bot.drafts import DraftProblem, ExpenseDraft, NameProblemKind
+from kitty_bot.happened_at import DateProblem, read_happened_at
 from kitty_bot.parser import parse_command
 from kitty_bot.usage import usage_reply
 
@@ -60,6 +63,17 @@ def test_the_reply_ends_with_the_usage_line_and_an_example_that_works(
     draft = parse_command(example)
     assert draft is not None
     assert draft.problems == ()
+
+
+@pytest.mark.parametrize("command", ["/expense", "/transfer", "/income", "/timezone"])
+def test_the_usage_line_names_every_option_of_the_command(command: str) -> None:
+    draft = parse_command(f"{command} x:1")
+    assert draft is not None
+    [options] = [problem.candidates for problem in draft.problems if problem.input == "x:"]
+
+    [usage] = re.findall(r"^Usage: (.*)$", usage_reply(draft), re.MULTILINE)
+
+    assert tuple(re.findall(r"\[(\w+:)\]", usage)) == options
 
 
 @pytest.mark.parametrize("text", ["/account bank", "/account when:now"])
@@ -121,7 +135,7 @@ Example: /account new bank 150"""
         (
             "/account show",
             '"show" is not something /account does.'
-            " It has new, rename, opening, default, close, reopen, and delete.",
+            " Its actions are new, rename, opening, default, close, reopen, and delete.",
         ),
         (
             "/expense 12 rent\n/expense 5 household",
@@ -133,7 +147,7 @@ def test_the_reply_starts_with_what_is_wrong(text: str, explanation: str) -> Non
     assert reply_to(text).partition("\n\n")[0] == explanation
 
 
-def reply_about(*problems: Problem) -> str:
+def reply_about(*problems: DraftProblem) -> str:
     return usage_reply(ExpenseDraft(problems=problems))
 
 
@@ -141,7 +155,7 @@ def reply_about(*problems: Problem) -> str:
     ("problem", "explanation"),
     [
         (
-            Problem(
+            DraftProblem(
                 kind=NameProblemKind.UNKNOWN_CATEGORY,
                 input="pharmacy",
                 candidates=("Health", "Groceries", "Gifts"),
@@ -149,52 +163,60 @@ def reply_about(*problems: Problem) -> str:
             'No Category is named "pharmacy". The closest are Health, Groceries, and Gifts.',
         ),
         (
-            Problem(kind=NameProblemKind.UNKNOWN_CATEGORY, input="pharmacy"),
+            DraftProblem(kind=NameProblemKind.UNKNOWN_CATEGORY, input="pharmacy"),
             'No Category is named "pharmacy".',
         ),
         (
-            Problem(kind=NameProblemKind.UNKNOWN_ACCOUNT, input="visa", candidates=("Bank",)),
+            DraftProblem(kind=NameProblemKind.UNKNOWN_ACCOUNT, input="visa", candidates=("Bank",)),
             'No Account is named "visa". The closest is Bank.',
         ),
         (
-            Problem(kind=NameProblemKind.UNKNOWN_ACCOUNT, input="visa"),
+            DraftProblem(kind=NameProblemKind.UNKNOWN_ACCOUNT, input="visa"),
             'No Account is named "visa". Add an Account with /account new.',
         ),
         (
-            Problem(kind=NameProblemKind.UNKNOWN_GROUP, input="work", candidates=("Personal",)),
+            DraftProblem(
+                kind=NameProblemKind.UNKNOWN_GROUP, input="work", candidates=("Personal",)
+            ),
             'No Group is named "work". The closest is Personal.',
         ),
         (
-            Problem(kind=NameProblemKind.UNKNOWN_MEMBER, input="jo", candidates=("Jonas", "Ana")),
+            DraftProblem(
+                kind=NameProblemKind.UNKNOWN_MEMBER, input="jo", candidates=("Jonas", "Ana")
+            ),
             'No Member is named "jo". Type the whole name or username.'
             " The closest are Jonas and Ana.",
         ),
         (
-            Problem(
+            DraftProblem(
                 kind=NameProblemKind.SEVERAL_MATCHES, input="h", candidates=("Household", "Health")
             ),
             '"h" could be Household or Health.',
         ),
         (
-            Problem(
+            DraftProblem(
                 kind=NameProblemKind.UNTRACKED_MONEY, input="untracked", candidates=("Cash", "Bank")
             ),
             "Untracked money can't be picked. You can pick Cash or Bank.",
         ),
         (
-            Problem(kind=NameProblemKind.UNTRACKED_MONEY, input="untracked", candidates=("Cash",)),
+            DraftProblem(
+                kind=NameProblemKind.UNTRACKED_MONEY, input="untracked", candidates=("Cash",)
+            ),
             "Untracked money can't be picked. You can pick Cash.",
         ),
         (
-            Problem(kind=NameProblemKind.UNTRACKED_MONEY, input="untracked"),
+            DraftProblem(kind=NameProblemKind.UNTRACKED_MONEY, input="untracked"),
             "Untracked money can't be picked. Add an Account with /account new.",
         ),
         (
-            Problem(kind=NameProblemKind.CLOSED_ACCOUNT, input="cred", candidates=("Credit card",)),
+            DraftProblem(
+                kind=NameProblemKind.CLOSED_ACCOUNT, input="cred", candidates=("Credit card",)
+            ),
             "Credit card is closed. Open it again with /account reopen credit-card.",
         ),
         (
-            Problem(
+            DraftProblem(
                 kind=NameProblemKind.NO_GROUP_HAS_ALL,
                 input="cara, dan",
                 candidates=("Flat 3B", "Work"),
@@ -202,7 +224,7 @@ def reply_about(*problems: Problem) -> str:
             'No Group has all of "cara, dan". Some of them are in Flat 3B and Work.',
         ),
         (
-            Problem(
+            DraftProblem(
                 kind=NameProblemKind.SEVERAL_GROUPS_HAVE_ALL,
                 input="@ben",
                 candidates=("Flat 3B", "Lisbon trip"),
@@ -212,14 +234,75 @@ def reply_about(*problems: Problem) -> str:
         ),
     ],
 )
-def test_the_reply_says_what_is_wrong_with_a_name(problem: Problem, explanation: str) -> None:
+def test_the_reply_says_what_is_wrong_with_a_name(problem: DraftProblem, explanation: str) -> None:
+    assert reply_about(problem).partition("\n\n")[0] == explanation
+
+
+@pytest.mark.parametrize(
+    ("text", "explanation"),
+    [
+        (
+            "tomorrow",
+            '"tomorrow" doesn\'t work as a date.'
+            " Type it like 20.11 or 20.11 18:30, or type yesterday.",
+        ),
+        (
+            "11/20",
+            'No calendar or clock has "11/20". The day comes before the month, such as 20.11.',
+        ),
+        # `today` gets this before 12:00.
+        ("today", '"today" is in the future. A date without a time means 12:00.'),
+    ],
+)
+def test_the_reply_says_what_is_wrong_with_a_date(text: str, explanation: str) -> None:
+    # 09:00 in Berlin.
+    sent_at = datetime.fromisoformat("2026-11-20T08:00:00Z")
+    problem = read_happened_at(text, sent_at, "Europe/Berlin")
+
+    assert isinstance(problem, DateProblem)
+    assert reply_about(DraftProblem.of(problem)).partition("\n\n")[0] == explanation
+
+
+@pytest.mark.parametrize(
+    ("problem", "explanation"),
+    [
+        (
+            DraftProblem(
+                kind=NameProblemKind.SEVERAL_GROUPS_HAVE_ALL,
+                input="@ben",
+                candidates=("Flat", "flat"),
+            ),
+            '"@ben" fits more than one Group: Flat and flat.'
+            " Their names match, so one of them needs a new name.",
+        ),
+        # `in:flat` still fits two Groups, but `in:lisbon-trip` fits one.
+        (
+            DraftProblem(
+                kind=NameProblemKind.SEVERAL_GROUPS_HAVE_ALL,
+                input="@ben",
+                candidates=("Flat", "flat", "Lisbon trip"),
+            ),
+            '"@ben" fits more than one Group: Flat, flat, and Lisbon trip.'
+            " Name one with in:, such as in:lisbon-trip.",
+        ),
+        (
+            DraftProblem(
+                kind=NameProblemKind.SEVERAL_MATCHES, input="flat", candidates=("Flat", "flat")
+            ),
+            '"flat" could be Flat or flat. Their names match, so one of them needs a new name.',
+        ),
+    ],
+)
+def test_the_reply_never_suggests_a_group_name_that_fits_two_groups(
+    problem: DraftProblem, explanation: str
+) -> None:
     assert reply_about(problem).partition("\n\n")[0] == explanation
 
 
 def test_a_long_list_of_long_names_still_fits_in_one_message() -> None:
     """A User can be in 50 Groups, and a name can have 64 characters."""
     names = tuple(f"{number} {'x' * 61}" for number in range(10, 60))
-    groups = Problem(
+    groups = DraftProblem(
         kind=NameProblemKind.SEVERAL_GROUPS_HAVE_ALL, input="x" * 4000, candidates=names
     )
 
@@ -227,6 +310,42 @@ def test_a_long_list_of_long_names_still_fits_in_one_message() -> None:
 
     assert len(reply) < 4096
     assert "and 40 more" in reply
+
+
+def test_the_reply_about_untracked_money_lists_every_account() -> None:
+    names = [f"Account {number}" for number in range(1, 21)]
+    problem = DraftProblem(
+        kind=NameProblemKind.UNTRACKED_MONEY, input="untracked", candidates=tuple(names)
+    )
+
+    explanation = reply_about(problem).partition("\n\n")[0]
+
+    assert explanation == (
+        f"Untracked money can't be picked. You can pick {', '.join(names[:19])}, or Account 20."
+    )
+
+
+@pytest.mark.parametrize("letter", ["x", "\N{MONEY BAG}"])
+def test_the_longest_list_of_accounts_still_fits_in_one_message(letter: str) -> None:
+    """A User can have 20 Accounts. Telegram counts a money bag as two characters."""
+    accounts = tuple(f"{number} {letter * 61}" for number in range(10, 30))
+    untracked = DraftProblem(
+        kind=NameProblemKind.UNTRACKED_MONEY, input="untracked", candidates=accounts
+    )
+    others = [
+        DraftProblem(
+            kind=NameProblemKind.SEVERAL_GROUPS_HAVE_ALL,
+            input=f"{number}{letter * 2000}",
+            candidates=accounts,
+        )
+        for number in range(4)
+    ]
+
+    # `/transfer 5 untracked untracked` has the first problem twice.
+    for problems in ([untracked, untracked], [untracked, *others]):
+        reply = reply_about(*problems)
+        assert all(f"{number} {letter}" in reply for number in range(10, 30))
+        assert sizeof(reply) <= 4096
 
 
 def test_each_problem_gets_its_own_line() -> None:

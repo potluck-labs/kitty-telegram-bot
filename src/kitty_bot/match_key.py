@@ -19,7 +19,7 @@ def match_key(name: str) -> str:
     # `str.lower()` picks the final sigma by the characters around it, so without this step a
     # hyphen after a sigma would change the key.
     lowered = without_accents.lower().replace(_FINAL_SIGMA, _SIGMA)
-    kept = "".join(char for char in lowered if _counts(char))
+    kept = "".join(char for char in lowered if _is_kept_in_key(char))
     return unicodedata.normalize("NFC", kept)
 
 
@@ -30,9 +30,9 @@ def as_one_word(name: str) -> str:
     """
     # NFKC turns a sign such as `№` into its letters, as the match key does, and keeps accents.
     lowered = unicodedata.normalize("NFKC", name).lower()
-    return "-".join("".join(char if _counts(char) else " " for char in lowered).split())
+    return "-".join("".join(char if _is_kept_in_key(char) else " " for char in lowered).split())
 
 
-def _counts(char: str) -> bool:
+def _is_kept_in_key(char: str) -> bool:
     """Say if a character is a letter, a number, or a mark. A key has no others."""
     return unicodedata.category(char)[0] in "LNM"
