@@ -19,3 +19,8 @@ class CommandCall[D: Draft]:
     message: Message
     actor: Actor
     backend: BackendClient
+
+    @property
+    def idempotency_key(self) -> str:
+        """Make the key that the contract asks for on a command."""
+        return f"tg:{self.message.chat.id}:{self.message.message_id}"
