@@ -232,6 +232,18 @@ def reply_about(*problems: DraftProblem) -> str:
             '"@ben" fits more than one Group: Flat 3B and Lisbon trip.'
             " Name one with in:, such as in:flat-3b.",
         ),
+        (
+            DraftProblem(
+                kind=NameProblemKind.UNKNOWN_TIME_ZONE,
+                input="lisboa",
+                candidates=("Europe/Lisbon", "Africa/Lagos"),
+            ),
+            'No time zone is named "lisboa". The closest are Europe/Lisbon and Africa/Lagos.',
+        ),
+        (
+            DraftProblem(kind=NameProblemKind.UTC_OFFSET, input="+01:00"),
+            "UTC offsets don't follow summer time. Send a city, such as /timezone lisbon.",
+        ),
     ],
 )
 def test_the_reply_says_what_is_wrong_with_a_name(problem: DraftProblem, explanation: str) -> None:
