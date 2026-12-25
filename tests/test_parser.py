@@ -12,6 +12,9 @@ from kitty_bot.drafts import (
     DraftProblem,
     ExpenseDraft,
     IncomeDraft,
+    SplitDraft,
+    SplitKind,
+    SplitProblemKind,
     TimezoneDraft,
     TransferDraft,
 )
@@ -94,12 +97,12 @@ def test_a_wrong_expense_has_one_problem(text: str, problem: DraftProblem) -> No
     ("text", "draft"),
     [
         (
-            "/expense 12 rent by:@ben split:@ana=20,@ben=50% in:Flat 3B from:bank",
+            "/expense 12 rent by:@ben split:@ana,@ben in:Flat 3B from:bank",
             ExpenseDraft(
                 amount=1200,
                 category="rent",
                 payer="@ben",
-                split="@ana=20,@ben=50%",
+                split=SplitDraft(kind=SplitKind.EQUAL, members=("@ana", "@ben")),
                 group="Flat 3B",
                 from_account="bank",
             ),
@@ -217,6 +220,89 @@ def test_a_wrong_command_has_one_problem(text: str, problem: DraftProblem) -> No
     assert draft.problems == (problem,)
 
 
+@pytest.mark.parametrize(
+    ("typed", "split"),
+    [
+        ("@ana,@ben", SplitDraft(kind=SplitKind.EQUAL, members=("@ana", "@ben"))),
+        ("Ana Maria, me", SplitDraft(kind=SplitKind.EQUAL, members=("Ana Maria", "me"))),
+        (
+            "@ana=20,@ben=16.90",
+            SplitDraft(kind=SplitKind.EXACT, members=("@ana", "@ben"), numbers=(2000, 1690)),
+        ),
+        # A decimal comma works in every amount, so it works here too.
+        (
+            "@ana=16,90,@ben=€18,50, me=1,5",
+            SplitDraft(
+                kind=SplitKind.EXACT, members=("@ana", "@ben", "me"), numbers=(1690, 1850, 150)
+            ),
+        ),
+        (
+            "@ana=60%,@ben=40%",
+            SplitDraft(kind=SplitKind.PERCENT, members=("@ana", "@ben"), numbers=(60, 40)),
+        ),
+        ("me=100%", SplitDraft(kind=SplitKind.PERCENT, members=("me",), numbers=(100,))),
+    ],
+)
+def test_a_split_has_one_of_three_forms(typed: str, split: SplitDraft) -> None:
+    draft = parse_command(f"/expense 36.90 groceries split:{typed}")
+
+    assert draft == ExpenseDraft(amount=3690, category="groceries", split=split)
+
+
+@pytest.mark.parametrize(
+    ("typed", "problem"),
+    [
+        (
+            "@ana=20,@ben=50%",
+            DraftProblem(kind=SplitProblemKind.MIXED, input="@ana=20,@ben=50%"),
+        ),
+        ("@ana=20,@ben", DraftProblem(kind=SplitProblemKind.UNCLEAR, input="@ana=20,@ben")),
+        ("@ana,", DraftProblem(kind=SplitProblemKind.UNCLEAR, input="@ana,")),
+        ("=36.90", DraftProblem(kind=SplitProblemKind.UNCLEAR, input="=36.90")),
+        ("@ana=", DraftProblem(kind=SplitProblemKind.UNCLEAR, input="@ana=")),
+        ("@ana,@ben,Ana", DraftProblem(kind=SplitProblemKind.LISTED_TWICE, input="Ana")),
+        (
+            "@ana=20,@ana=16.90",
+            DraftProblem(kind=SplitProblemKind.LISTED_TWICE, input="@ana"),
+        ),
+        (
+            "@ana=20,@ben=16.89",
+            DraftProblem(kind=SplitProblemKind.DOES_NOT_ADD_UP, input="@ana=20,@ben=16.89"),
+        ),
+        (
+            "@ana=60%,@ben=39%",
+            DraftProblem(kind=SplitProblemKind.DOES_NOT_ADD_UP, input="@ana=60%,@ben=39%"),
+        ),
+        (
+            "@ana=36.90,@ben=0",
+            DraftProblem(kind=AmountProblemKind.NOT_POSITIVE, input="0"),
+        ),
+        (
+            "@ana=1,000,@ben=5",
+            DraftProblem(kind=AmountProblemKind.THOUSANDS_SEPARATOR, input="1,000"),
+        ),
+        (
+            "@ana=33.5%,@ben=66%",
+            DraftProblem(kind=SplitProblemKind.INVALID_PERCENT, input="33.5%"),
+        ),
+        ("@ana=100%,@ben=0%", DraftProblem(kind=SplitProblemKind.INVALID_PERCENT, input="0%")),
+    ],
+)
+def test_a_wrong_split_has_one_problem(typed: str, problem: DraftProblem) -> None:
+    draft = parse_command(f"/expense 36.90 groceries split:{typed}")
+
+    assert isinstance(draft, ExpenseDraft)
+    assert draft.problems == (problem,)
+    assert draft.split is None
+
+
+def test_a_split_is_not_added_up_without_the_amount_of_the_expense() -> None:
+    draft = parse_command("/expense 0 groceries split:@ana=20,@ben=16.90")
+
+    assert draft is not None
+    assert draft.problems == (DraftProblem(kind=AmountProblemKind.NOT_POSITIVE, input="0"),)
+
+
 RECORDING_COMMANDS = ("/expense 12 groceries", "/transfer 200 bank cash", "/income 50")
 
 
@@ -296,6 +382,7 @@ def test_other_texts_give_no_draft(text: str) -> None:
     [
         "/expense 36.90 eat at:Pizza Hut from:bank on:20.11 18:30 note:with Ben",
         "/expense 1,000 rent when:now",
+        "/expense 12 rent split:@ana=4,@ben=8",
         "/transfer 200 bank cash",
         "/income 50",
         "/account",
@@ -319,3 +406,10 @@ def test_the_repr_of_a_draft_leaves_out_what_was_typed() -> None:
         assert "thousands_separator" in shown
         for typed in ("1,000", "pharmacy", "Lidl", "secret"):
             assert typed not in shown
+
+
+def test_the_repr_of_a_split_leaves_out_the_members_and_the_numbers() -> None:
+    draft = parse_command("/expense 12 rent split:@ana=4,@ben=8")
+
+    assert isinstance(draft, ExpenseDraft)
+    assert repr(draft.split) == "SplitDraft(kind=<SplitKind.EXACT: 'exact'>)"

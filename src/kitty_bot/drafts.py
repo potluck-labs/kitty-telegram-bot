@@ -26,6 +26,20 @@ class CommandProblemKind(StrEnum):
     UNSUPPORTED_OPTION = "unsupported_option"
 
 
+class SplitProblemKind(StrEnum):
+    """What is wrong with `split:`. The input of the first three is all of what was typed there."""
+
+    # Some Members have amounts, and others have percentages.
+    MIXED = "mixed_split"
+    # It has none of the three forms, as in `@ana=20,@ben`.
+    UNCLEAR = "unclear_split"
+    DOES_NOT_ADD_UP = "split_does_not_add_up"
+    # The input is the second name.
+    LISTED_TWICE = "member_listed_twice"
+    # The input is the percentage.
+    INVALID_PERCENT = "invalid_percent"
+
+
 class NameProblemKind(StrEnum):
     """What the resolver finds, or the search for a time zone.
 
@@ -55,7 +69,13 @@ class DraftProblem(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
 
-    kind: AmountProblemKind | DateProblemKind | CommandProblemKind | NameProblemKind
+    kind: (
+        AmountProblemKind
+        | DateProblemKind
+        | CommandProblemKind
+        | SplitProblemKind
+        | NameProblemKind
+    )
     # What was typed. It is empty when something is missing.
     input: str = Field(repr=False)
     # What the person could have meant, such as the keys that a command has,
@@ -66,6 +86,25 @@ class DraftProblem(BaseModel):
     def of(cls, problem: AmountProblem | DateProblem) -> Self:
         """Take over a problem that the reader of an amount or a date found."""
         return cls(kind=problem.kind, input=problem.input)
+
+
+class SplitKind(StrEnum):
+    EQUAL = "equal"
+    EXACT = "exact"
+    PERCENT = "percent"
+
+
+class SplitDraft(BaseModel):
+    """How `split:` divides an Expense. `repr` shows only the kind, so no log line shows the rest."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
+
+    kind: SplitKind
+    # The names as typed, in the order typed.
+    members: tuple[str, ...] = Field(repr=False)
+    # One number for each Member: cents if the Split is exact, whole percentages if it is percent.
+    # An equal Split has none.
+    numbers: tuple[int, ...] = Field(default=(), repr=False)
 
 
 class _Draft(BaseModel):
@@ -90,7 +129,7 @@ class ExpenseDraft(_Draft):
     merchant: str | None = None
     payer: str | None = None
     from_account: str | None = None
-    split: str | None = None
+    split: SplitDraft | None = None
     group: str | None = None
     on: str | None = None
     note: str | None = None
