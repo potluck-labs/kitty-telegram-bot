@@ -19,6 +19,7 @@ from kitty_bot.drafts import (
 )
 from kitty_bot.happened_at import DateProblemKind
 from kitty_bot.match_key import as_one_word, match_key
+from kitty_bot.utf16 import cut
 
 # Each one is the usage line and an example.
 _COMMANDS = {
@@ -215,13 +216,7 @@ def _closest(names: Sequence[str]) -> str:
 
 
 def _quote(typed: str) -> str:
-    return f'"{_cut(typed)}"'
-
-
-def _cut(text: str) -> str:
-    # `ignore` drops half an emoji at the end.
-    fitting = text.encode("utf-16-le")[: _MOST_UNITS * 2].decode("utf-16-le", "ignore")
-    return text if fitting == text else f"{fitting}…"
+    return f'"{cut(typed, _MOST_UNITS)}"'
 
 
 def _list(words: Sequence[str], conjunction: str = "and") -> str:
@@ -232,7 +227,7 @@ def _list(words: Sequence[str], conjunction: str = "and") -> str:
 
 
 def _list_all(words: Sequence[str], conjunction: str) -> str:
-    *first, last = (_cut(word) for word in words)
+    *first, last = (cut(word, _MOST_UNITS) for word in words)
     if not first:
         return last
     comma = "," if len(first) > 1 else ""
