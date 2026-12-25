@@ -49,7 +49,7 @@ async def record_expense(call: CommandCall[ExpenseDraft]) -> str:
         # Without a Group there are no Categories and no Members to search.
         return usage_reply(draft, *_problems(group, account, happened_at))
     category = find_category(group, required(draft.category))
-    payer = own_member(group) if draft.payer is None else find_member(group, draft.payer)
+    payer = own_member(group) if draft.payer is None else _find_payer(group, draft.payer)
     sharers = group.members if draft.split is None else _find_sharers(group, draft.split)
     if (
         isinstance(category, DraftProblem)
@@ -59,9 +59,6 @@ async def record_expense(call: CommandCall[ExpenseDraft]) -> str:
         or isinstance(happened_at, DraftProblem)
     ):
         return usage_reply(draft, *_problems(category, payer, sharers, account, happened_at))
-    if account and draft.payer is not None and not payer.is_me:
-        another_paid = DraftProblem(kind=CommandProblemKind.FROM_WITHOUT_PAYING, input=draft.payer)
-        return usage_reply(draft, another_paid)
 
     request = build_expense(
         draft,
@@ -96,6 +93,14 @@ def _named_members(draft: ExpenseDraft) -> list[str]:
     payer = [] if draft.payer is None else [draft.payer]
     sharers = [] if draft.split is None else draft.split.members
     return [*payer, *sharers]
+
+
+def _find_payer(group: DirectoryGroup, name: str) -> DirectoryMember | DraftProblem:
+    """Find the Member that `by:` names. Until milestone 4, only the sender can be the Payer."""
+    payer = find_member(group, name)
+    if isinstance(payer, DraftProblem) or payer.is_me:
+        return payer
+    return DraftProblem(kind=CommandProblemKind.ANOTHER_MEMBER_PAID, input=name)
 
 
 def _find_sharers(group: DirectoryGroup, split: SplitDraft) -> list[DirectoryMember] | DraftProblem:

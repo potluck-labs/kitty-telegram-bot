@@ -267,7 +267,6 @@ FLAT = {
             {"split": {"kind": "equal", "member_ids": [BENS_FLAT_MEMBER_ID]}},
             id="only ben, and the payer is not added",
         ),
-        pytest.param("by:@ben", {"payer_member_id": BENS_FLAT_MEMBER_ID}, id="ben paid"),
         pytest.param(
             "split:@ben=16.90,me=20",
             {
@@ -328,18 +327,27 @@ async def test_an_expense_that_names_a_wrong_member_is_not_recorded(
     assert reply.text == f"{explanations}{USAGE}"
 
 
-async def test_an_account_cannot_be_named_when_another_member_paid(
-    bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+@pytest.mark.parametrize(
+    "options",
+    [
+        pytest.param("by:@ben", id="the payer chooses the group"),
+        pytest.param("by:@ben in:flat", id="the command names the group"),
+        pytest.param("by:@ben split:@ben,me", id="the payer has a share"),
+        pytest.param("by:@ben from:bank", id="an account of the sender"),
+    ],
+)
+async def test_an_expense_that_another_member_paid_is_not_recorded(
+    options: str, bot: Bot, telegram: FakeTelegram, backend: FakeBackend
 ) -> None:
     backend.answer_directory_accounts(CASH, BANK, UNTRACKED, more_groups=[FLAT_GROUP])
 
-    await send("/expense 12 rent by:@ben from:bank", bot, backend)
+    await send(f"/expense 12 rent {options}", bot, backend)
 
     assert backend.calls == ["getDirectory"]
     [reply] = sent(telegram)
     assert reply.text == (
-        '"@ben" paid, so the command can\'t name one of your Accounts.'
-        f" Leave out from: or by:.{USAGE}"
+        '"@ben" can\'t be the Payer, because you can only record an Expense that you paid.'
+        f" Leave out by:.{USAGE}"
     )
 
 

@@ -153,10 +153,9 @@ COMMANDS = {
         ),
     ),
     "/expense with exact amounts": Command(
-        "/expense 83914.27 knoblauch by:@bram_utrecht"
-        " split:@zelda_porto=50000.11,@bram_utrecht=33914.16",
+        "/expense 83914.27 knoblauch split:@zelda_porto=50000.11,@bram_utrecht=33914.16",
         "createTransaction",
-        created_transaction(expense("Knoblauch", None, amount=8391427)),
+        created_transaction(expense("Knoblauch", SOCK, amount=8391427)),
     ),
     "/expense with percentages": Command(
         "/expense 83914.27 knoblauch by:me split:zeldamina=61%,bramantius=39%",

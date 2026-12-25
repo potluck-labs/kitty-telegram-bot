@@ -23,8 +23,8 @@ class CommandProblemKind(StrEnum):
     UNKNOWN_ACTION = "unknown_action"
     MORE_LINES = "more_lines"
     NOTE_TOO_LONG = "note_too_long"
-    # `from:` names an Account of the sender, but `by:` names another Member, who is the input.
-    FROM_WITHOUT_PAYING = "from_without_paying"
+    # `by:` names another Member, who is the input.
+    ANOTHER_MEMBER_PAID = "another_member_paid"
 
 
 class SplitProblemKind(StrEnum):
