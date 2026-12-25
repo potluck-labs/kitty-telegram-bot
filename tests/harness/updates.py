@@ -17,6 +17,10 @@ from tests.harness.telegram import FakeTelegram
 
 ANA = {"id": 5550001, "is_bot": False, "first_name": "Ana", "username": "ana_berlin"}
 BEN = {"id": 5550002, "is_bot": False, "first_name": "Ben", "username": "ben_lisbon"}
+# Zelda's values are in no file name, function name, or fixed text, so a leaked one stands out.
+ZELDA_ID = 7345550199
+ZELDA = {"id": ZELDA_ID, "is_bot": False, "first_name": "Zeldamina", "username": "zelda_porto"}
+ZELDAS_CHAT = {"id": ZELDA_ID, "type": "private", "first_name": "Zeldamina"}
 PRIVATE = {"id": 5550001, "type": "private", "first_name": "Ana"}
 TELEGRAM_GROUP = {"id": -1001234567890, "type": "supergroup", "title": "Flat 3B"}
 

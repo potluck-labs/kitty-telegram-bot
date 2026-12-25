@@ -19,11 +19,7 @@ from tests.harness.error_tracker import EU_DSN, FakeSentry
 from tests.harness.logs import LogOutput
 from tests.harness.settings import set_settings
 from tests.harness.telegram import FakeTelegram
-from tests.harness.updates import message
-
-ZELDA_ID = 7345550199
-ZELDA = {"id": ZELDA_ID, "is_bot": False, "first_name": "Zeldamina", "username": "zelda_porto"}
-ZELDAS_CHAT = {"id": ZELDA_ID, "type": "private", "first_name": "Zeldamina"}
+from tests.harness.updates import ZELDA, ZELDA_ID, ZELDAS_CHAT, message
 
 
 async def crash_in_a_backend_call(message: Message, backend: HttpBackendClient) -> None:

@@ -128,6 +128,23 @@ CHANGED_TIME_ZONE = answer(204)
 DELETED_ACCOUNT = answer(204)
 
 
+def directory(
+    *listed: dict[str, object], more_groups: Sequence[dict[str, object]] = ()
+) -> httpx.Response:
+    """Build the answer to `getDirectory` with these Accounts. `account()` makes the items.
+
+    `more_groups` has the Groups besides the Personal Group, such as `FLAT_GROUP`.
+    """
+    items = [
+        {name: item[name] for name in ("id", "name", "is_default", "is_untracked")}
+        | {"is_closed": item["closed_at"] is not None}
+        for item in listed
+    ]
+    personal = DIRECTORY.json()
+    body = personal | {"accounts": items, "groups": [*personal["groups"], *more_groups]}
+    return httpx.Response(200, headers=DIRECTORY.headers, json=body)
+
+
 def accounts(*listed: dict[str, object]) -> httpx.Response:
     """Build the answer to `listAccounts`. `account()` makes the items."""
     return answer(200, listed)
@@ -261,9 +278,12 @@ def problem(
     *,
     current_version: int | None = None,
     limit: str | None = None,
+    detail: str | None = None,
 ) -> httpx.Response:
     """Build a Problem Details response. `field_codes` has the code of each field that failed."""
     body: dict[str, object] = {"status": status, "code": code}
+    if detail is not None:
+        body["detail"] = detail
     if current_version is not None:
         body["current_version"] = current_version
     if limit is not None:
@@ -397,18 +417,8 @@ class FakeBackend:
     def answer_directory_accounts(
         self, *listed: dict[str, object], more_groups: Sequence[dict[str, object]] = ()
     ) -> None:
-        """Answer `getDirectory` with these Accounts. `account()` makes the items.
-
-        `more_groups` has the Groups besides the Personal Group, such as `FLAT_GROUP`.
-        """
-        items = [
-            {name: item[name] for name in ("id", "name", "is_default", "is_untracked")}
-            | {"is_closed": item["closed_at"] is not None}
-            for item in listed
-        ]
-        personal = DIRECTORY.json()
-        body = personal | {"accounts": items, "groups": [*personal["groups"], *more_groups]}
-        response = httpx.Response(200, headers=DIRECTORY.headers, json=body)
+        """Answer `getDirectory` with these Accounts. `directory()` explains the arguments."""
+        response = directory(*listed, more_groups=more_groups)
         check_response("getDirectory", response)
         self._directory = Directory.model_validate_json(response.content)
 
