@@ -15,6 +15,7 @@ from kitty_bot.drafts import (
     Draft,
     DraftProblem,
     NameProblemKind,
+    SplitProblemKind,
 )
 from kitty_bot.happened_at import DateProblemKind
 from kitty_bot.match_key import as_one_word, match_key
@@ -135,8 +136,33 @@ def _explain(problem: DraftProblem, actions: Container[AccountAction | None]) ->
             return "A command is one line. Send each command as its own message."
         case CommandProblemKind.NOTE_TOO_LONG:
             return f"A Note has at most {MOST_NOTE_CHARACTERS} characters, and this one is longer."
-        case CommandProblemKind.UNSUPPORTED_OPTION:
-            return f"{typed} is not supported yet."
+        case CommandProblemKind.FROM_WITHOUT_PAYING:
+            return (
+                f"{typed} paid, so the command can't name one of your Accounts."
+                " Leave out from: or by:."
+            )
+        case SplitProblemKind.MIXED:
+            return (
+                "A Split can't mix amounts and percentages."
+                " Give every Member an amount, or give every Member a percentage."
+            )
+        case SplitProblemKind.UNCLEAR:
+            return (
+                f"{typed} doesn't work as a Split."
+                " Type it like @ana,@ben or @ana=20,@ben=16.90 or @ana=60%,@ben=40%."
+            )
+        case SplitProblemKind.DOES_NOT_ADD_UP:
+            return (
+                f"{typed} doesn't add up."
+                " Amounts must add up to the amount of the Expense, and percentages to 100."
+            )
+        case SplitProblemKind.LISTED_TWICE:
+            return f"{typed} is in the Split more than once."
+        case SplitProblemKind.INVALID_PERCENT:
+            return (
+                f"{typed} doesn't work as a percentage."
+                " Type a whole number from 1 to 100, such as 60%."
+            )
         case NameProblemKind.UNKNOWN_CATEGORY:
             return f"No Category is named {typed}.{_closest(problem.candidates)}"
         case NameProblemKind.UNKNOWN_ACCOUNT:

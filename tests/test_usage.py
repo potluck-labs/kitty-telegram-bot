@@ -145,6 +145,29 @@ Example: /account new bank 150"""
             f"/expense 12 rent note:{'x' * 201}",
             "A Note has at most 200 characters, and this one is longer.",
         ),
+        (
+            "/expense 36.90 groceries split:@ana=20,@ben=50%",
+            "A Split can't mix amounts and percentages."
+            " Give every Member an amount, or give every Member a percentage.",
+        ),
+        (
+            "/expense 36.90 groceries split:@ana=20,@ben",
+            '"@ana=20,@ben" doesn\'t work as a Split.'
+            " Type it like @ana,@ben or @ana=20,@ben=16.90 or @ana=60%,@ben=40%.",
+        ),
+        (
+            "/expense 36.90 groceries split:@ana=20,@ben=16",
+            '"@ana=20,@ben=16" doesn\'t add up.'
+            " Amounts must add up to the amount of the Expense, and percentages to 100.",
+        ),
+        ("/expense 12 rent split:@ana,Ana", '"Ana" is in the Split more than once.'),
+        (
+            "/expense 12 rent split:@ana=33.5%,@ben=66.5%",
+            '"33.5%" doesn\'t work as a percentage. Type a whole number from 1 to 100,'
+            " such as 60%.\n"
+            '"66.5%" doesn\'t work as a percentage. Type a whole number from 1 to 100,'
+            " such as 60%.",
+        ),
     ],
 )
 def test_the_reply_starts_with_what_is_wrong(text: str, explanation: str) -> None:

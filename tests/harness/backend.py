@@ -1,5 +1,6 @@
 """An in-memory backend client. Its canned answers are checked against the YAML."""
 
+from collections.abc import Sequence
 from typing import NamedTuple
 from uuid import NAMESPACE_OID, uuid5
 
@@ -47,8 +48,39 @@ PERSONAL_GROUP_ID = "01890a5d-ac96-774b-bcce-b302099a8058"
 ANAS_MEMBER_ID = "01890a5d-ac96-774b-bcce-b302099a8059"
 
 
+FLAT_GROUP_ID = "01890a5d-ac96-774b-bcce-b302099a8060"
+ANAS_FLAT_MEMBER_ID = "01890a5d-ac96-774b-bcce-b302099a8061"
+BENS_FLAT_MEMBER_ID = "01890a5d-ac96-774b-bcce-b302099a8062"
+
+
 def category(name: str) -> dict[str, object]:
     return {"id": str(uuid5(NAMESPACE_OID, name)), "name": name}
+
+
+# A Group of Ana and Ben. `DIRECTORY` has only the Personal Group.
+FLAT_GROUP: dict[str, object] = {
+    "id": FLAT_GROUP_ID,
+    "name": "Flat 3B",
+    "is_personal": False,
+    "has_chat": False,
+    "members": [
+        {
+            "id": ANAS_FLAT_MEMBER_ID,
+            "name": "Ana",
+            "username": "ana_berlin",
+            "is_me": True,
+            "is_placeholder": False,
+        },
+        {
+            "id": BENS_FLAT_MEMBER_ID,
+            "name": "Ben",
+            "username": "ben_lisbon",
+            "is_me": False,
+            "is_placeholder": False,
+        },
+    ],
+    "categories": [category("Rent")],
+}
 
 
 DIRECTORY = httpx.Response(
@@ -362,16 +394,21 @@ class FakeBackend:
         check_response("createTransaction", response)
         self._transaction = failure(response)
 
-    def answer_directory_accounts(self, *listed: dict[str, object]) -> None:
-        """Answer `getDirectory` with these Accounts. `account()` makes the items."""
+    def answer_directory_accounts(
+        self, *listed: dict[str, object], more_groups: Sequence[dict[str, object]] = ()
+    ) -> None:
+        """Answer `getDirectory` with these Accounts. `account()` makes the items.
+
+        `more_groups` has the Groups besides the Personal Group, such as `FLAT_GROUP`.
+        """
         items = [
             {name: item[name] for name in ("id", "name", "is_default", "is_untracked")}
             | {"is_closed": item["closed_at"] is not None}
             for item in listed
         ]
-        response = httpx.Response(
-            200, headers=DIRECTORY.headers, json=DIRECTORY.json() | {"accounts": items}
-        )
+        personal = DIRECTORY.json()
+        body = personal | {"accounts": items, "groups": [*personal["groups"], *more_groups]}
+        response = httpx.Response(200, headers=DIRECTORY.headers, json=body)
         check_response("getDirectory", response)
         self._directory = Directory.model_validate_json(response.content)
 
