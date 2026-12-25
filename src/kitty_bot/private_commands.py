@@ -18,7 +18,9 @@ from aiogram.types import Message, User
 from kitty_bot.accounts import (
     add_account,
     change_opening_balance,
+    close_account,
     rename_account,
+    reopen_account,
     show_accounts,
 )
 from kitty_bot.actors import actor_of
@@ -58,6 +60,8 @@ PRIVATE_CHAT_COMMANDS: tuple[PrivateCommand, ...] = (
             AccountAction.NEW: add_account,
             AccountAction.RENAME: rename_account,
             AccountAction.OPENING: change_opening_balance,
+            AccountAction.CLOSE: close_account,
+            AccountAction.REOPEN: reopen_account,
         },
     ),
     PrivateCommand("timezone", "See or change your time zone", {None: show_or_set_time_zone}),

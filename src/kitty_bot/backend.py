@@ -132,6 +132,14 @@ class BackendClient(Protocol):
         idempotency_key: str,
     ) -> Account: ...
 
+    async def close_account(
+        self, actor: Actor, account_id: Id, *, idempotency_key: str
+    ) -> Account: ...
+
+    async def reopen_account(
+        self, actor: Actor, account_id: Id, *, idempotency_key: str
+    ) -> Account: ...
+
 
 class _ChannelApiKey(httpx.Auth):
     def __init__(self, key: str) -> None:
@@ -246,6 +254,32 @@ class HttpBackendClient:
         )
         return _parse(Account, response)
 
+    async def close_account(self, actor: Actor, account_id: Id, *, idempotency_key: str) -> Account:
+        """Close an Account. It changes nothing if the Account is already closed."""
+        response = await self._write(
+            "POST",
+            f"/v1/me/accounts/{account_id.root}/close",
+            None,
+            actor,
+            idempotency_key,
+            expected_status=200,
+        )
+        return _parse(Account, response)
+
+    async def reopen_account(
+        self, actor: Actor, account_id: Id, *, idempotency_key: str
+    ) -> Account:
+        """Reopen a Closed Account. It changes nothing if the Account is already open."""
+        response = await self._write(
+            "POST",
+            f"/v1/me/accounts/{account_id.root}/reopen",
+            None,
+            actor,
+            idempotency_key,
+            expected_status=200,
+        )
+        return _parse(Account, response)
+
     async def _read[T](
         self,
         answer_type: type[T],
@@ -263,18 +297,18 @@ class HttpBackendClient:
         self,
         method: str,
         path: str,
-        body: BaseModel,
+        body: BaseModel | None,
         actor: Actor,
         idempotency_key: str,
         *,
         expected_status: int,
     ) -> httpx.Response:
-        """Send a change for a User. A field of the body that is `None` isn't sent."""
+        """Send a change for a User. A body, or a field of it, that is `None` isn't sent."""
         response = await self._send(
             method,
             path,
             headers=_actor_headers(actor) | {"Idempotency-Key": idempotency_key},
-            json=body.model_dump(mode="json", exclude_none=True),
+            json=None if body is None else body.model_dump(mode="json", exclude_none=True),
         )
         if response.status_code != expected_status:
             raise failure(response)
