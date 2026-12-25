@@ -56,6 +56,8 @@ _MOST_PROBLEMS = 5
 _MOST_UNITS = 40
 _MOST_NAMES = 10
 
+HOW_A_SPLIT_ADDS_UP = "Amounts must add up to the amount of the Expense, and percentages to 100."
+HOW_TO_TYPE_A_PERCENTAGE = "Type a whole number from 1 to 100, such as 60%."
 _ADD_AN_ACCOUNT = "Add an Account with /account new."
 _RENAME_ONE = "Their names match, so one of them needs a new name."
 
@@ -153,17 +155,11 @@ def _explain(problem: DraftProblem, actions: Container[AccountAction | None]) ->
                 " Type it like @ana,@ben or @ana=20,@ben=16.90 or @ana=60%,@ben=40%."
             )
         case SplitProblemKind.DOES_NOT_ADD_UP:
-            return (
-                f"{typed} doesn't add up."
-                " Amounts must add up to the amount of the Expense, and percentages to 100."
-            )
+            return f"{typed} doesn't add up. {HOW_A_SPLIT_ADDS_UP}"
         case SplitProblemKind.LISTED_TWICE:
             return f"{typed} is in the Split more than once."
         case SplitProblemKind.INVALID_PERCENT:
-            return (
-                f"{typed} doesn't work as a percentage."
-                " Type a whole number from 1 to 100, such as 60%."
-            )
+            return f"{typed} doesn't work as a percentage. {HOW_TO_TYPE_A_PERCENTAGE}"
         case NameProblemKind.UNKNOWN_CATEGORY:
             return f"No Category is named {typed}.{_closest(problem.candidates)}"
         case NameProblemKind.UNKNOWN_ACCOUNT:

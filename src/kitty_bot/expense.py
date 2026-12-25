@@ -22,18 +22,13 @@ from kitty_bot.resolver import (
     own_member,
     untracked_money_problem,
 )
-from kitty_bot.usage import usage_reply
+from kitty_bot.usage import HOW_A_SPLIT_ADDS_UP, HOW_TO_TYPE_A_PERCENTAGE, usage_reply
 
 # The bot checks these three itself, so the backend refuses one only if the two disagree.
 _SPLIT_REPLIES = {
-    "split_does_not_add_up": (
-        "The Split doesn't add up."
-        " Amounts must add up to the amount of the Expense, and percentages to 100."
-    ),
+    "split_does_not_add_up": f"The Split doesn't add up. {HOW_A_SPLIT_ADDS_UP}",
     "member_listed_twice": "The Split has a Member more than once.",
-    "percent_invalid": (
-        "A percentage in the Split doesn't work. Type a whole number from 1 to 100, such as 60%."
-    ),
+    "percent_invalid": f"A percentage in the Split doesn't work. {HOW_TO_TYPE_A_PERCENTAGE}",
 }
 
 
