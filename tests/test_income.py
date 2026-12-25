@@ -1,0 +1,224 @@
+"""Whole updates with `/income` in the private chat. Ana's Default Account is Cash."""
+
+import httpx
+import pytest
+from aiogram import Bot
+from aiogram.methods import SendMessage
+from aiogram.types import Message
+
+from tests.harness.backend import FakeBackend, Write, account, income, problem, untracked_money
+from tests.harness.logs import LogOutput
+from tests.harness.telegram import FakeTelegram
+from tests.harness.updates import message, send, sent
+
+CASH = account("Cash", 0, is_default=True)
+BANK = account("Bank", 15000)
+REVOLUT = account("Revolut", 0, is_closed=True)
+# `message()` was sent at 17:00 in Berlin, which is Ana's time zone.
+SENT_AT = "2025-11-24T16:00:00Z"
+
+
+@pytest.fixture(autouse=True)
+def canned_answers(telegram: FakeTelegram, backend: FakeBackend) -> None:
+    telegram.answer(SendMessage, Message.model_validate(message(None)))
+    backend.answer_directory_accounts(CASH, BANK, REVOLUT, untracked_money(0))
+
+
+async def test_an_income_goes_into_the_account_that_the_command_names(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    backend.answer_transaction(
+        income(BANK, amount=240_000, happened_on="2025-11-24", note="salary november")
+    )
+
+    await send("/income 2400 bank note:salary november", bot, backend)
+
+    assert backend.calls == ["getDirectory", "createTransaction"]
+    body = {
+        "kind": "income",
+        "amount": 240_000,
+        "account_id": BANK["id"],
+        "note": "salary november",
+        "happened_at": SENT_AT,
+    }
+    assert backend.writes == [Write(body, "tg:5550001:7")]
+    [reply] = sent(telegram)
+    assert reply.text == "Income €2,400.00 into Bank\n24 Nov 2025\nNote: salary november"
+
+
+async def test_an_income_without_an_account_leaves_the_default_account_to_the_backend(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    backend.answer_transaction(income(CASH, amount=5000, happened_on="2025-11-24"))
+
+    await send("/income 50", bot, backend)
+
+    assert backend.calls == ["getDirectory", "createTransaction"]
+    body = {"kind": "income", "amount": 5000, "happened_at": SENT_AT}
+    assert backend.writes == [Write(body, "tg:5550001:7")]
+    [reply] = sent(telegram)
+    assert reply.text == "Income €50.00 into Cash\n24 Nov 2025"
+
+
+async def test_an_income_on_another_day_happened_at_noon_in_the_time_zone_of_the_sender(
+    bot: Bot, backend: FakeBackend
+) -> None:
+    await send("/income 50 on:yesterday", bot, backend)
+
+    [write] = backend.writes
+    assert write.body["happened_at"] == "2025-11-23T11:00:00Z"
+
+
+async def test_the_receipt_shows_the_transaction_date_that_the_backend_gives(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    backend.answer_transaction(income(CASH, amount=5000, happened_on="2026-11-20"))
+
+    await send("/income 50", bot, backend)
+
+    [reply] = sent(telegram)
+    assert reply.text == "Income €50.00 into Cash\n20 Nov 2026"
+
+
+UNTRACKED = "Income can't go into Untracked money."
+NO_ACCOUNT = "Make an Account first with /account new."
+USAGE = (
+    "\n\nUsage: /income <amount> [account] [on:] [note:]\n"
+    "Example: /income 2400 bank note:salary november"
+)
+REVOLUT_IS_CLOSED = f"Revolut is closed. Open it again with /account reopen revolut.{USAGE}"
+
+
+@pytest.mark.parametrize(
+    ("text", "reply_text"),
+    [
+        pytest.param("/income 50 untracked", UNTRACKED, id="untracked"),
+        pytest.param("/income 50 revolut", REVOLUT_IS_CLOSED, id="closed"),
+        pytest.param(
+            "/income 50 banc",
+            f'No Account is named "banc". The closest are Bank, Cash, and Revolut.{USAGE}',
+            id="unknown",
+        ),
+        pytest.param(
+            "/income 50 on:31.02",
+            'No calendar or clock has "31.02". The day comes before the month, such as 20.11.'
+            f"{USAGE}",
+            id="no such date",
+        ),
+        pytest.param(
+            "/income 50 revolut on:24.11 17:01",
+            "Revolut is closed. Open it again with /account reopen revolut.\n"
+            '"24.11 17:01" is in the future. A date without a time means 12:00.'
+            f"{USAGE}",
+            id="closed and in the future",
+        ),
+    ],
+)
+async def test_an_income_with_a_problem_is_not_recorded(
+    text: str, reply_text: str, bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    await send(text, bot, backend)
+
+    assert backend.calls == ["getDirectory"]
+    [reply] = sent(telegram)
+    assert reply.text == reply_text
+
+
+async def test_an_income_from_a_user_with_no_account_says_to_make_one(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    backend.answer_directory_accounts(untracked_money(0))
+
+    await send("/income 2400", bot, backend)
+
+    assert backend.calls == ["getDirectory"]
+    [reply] = sent(telegram)
+    assert reply.text == NO_ACCOUNT
+
+
+@pytest.mark.parametrize(
+    ("text", "refusal", "reply_text"),
+    [
+        pytest.param(
+            "/income 50 bank",
+            problem(409, "account_closed"),
+            f"Bank is closed. Open it again with /account reopen bank.{USAGE}",
+            id="closed",
+        ),
+        pytest.param(
+            "/income 50",
+            problem(409, "account_closed"),
+            f"Cash is closed. Open it again with /account reopen cash.{USAGE}",
+            id="closed default account",
+        ),
+        pytest.param(
+            "/income 50 bank",
+            problem(422, "validation_failed", {"account_id": "account_is_untracked"}),
+            UNTRACKED,
+            id="untracked",
+        ),
+        pytest.param(
+            "/income 50",
+            problem(422, "validation_failed", {"account_id": "no_account"}),
+            NO_ACCOUNT,
+            id="no account",
+        ),
+        pytest.param(
+            "/income 50 on:today",
+            problem(422, "validation_failed", {"happened_at": "happened_at_in_future"}),
+            f'"today" is in the future. A date without a time means 12:00.{USAGE}',
+            id="in the future",
+        ),
+    ],
+)
+async def test_an_income_that_the_backend_refuses_says_what_went_wrong(
+    text: str,
+    refusal: httpx.Response,
+    reply_text: str,
+    bot: Bot,
+    telegram: FakeTelegram,
+    backend: FakeBackend,
+    logs: LogOutput,
+) -> None:
+    backend.refuse_transaction(refusal)
+
+    await send(text, bot, backend)
+
+    [reply] = sent(telegram)
+    assert reply.text == reply_text
+    assert logs.getvalue() == ""
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        pytest.param(problem(404, "not_found"), id="another code"),
+        pytest.param(
+            problem(422, "validation_failed", {"amount": "amount_not_positive"}),
+            id="another field code",
+        ),
+        # Nobody typed a date, so only a wrong clock on our side can cause this one.
+        pytest.param(
+            problem(422, "validation_failed", {"happened_at": "happened_at_in_future"}),
+            id="send time in the future",
+        ),
+    ],
+)
+async def test_an_income_that_fails_for_another_reason_gets_the_short_error_and_a_warning(
+    refusal: httpx.Response,
+    bot: Bot,
+    telegram: FakeTelegram,
+    backend: FakeBackend,
+    logs: LogOutput,
+) -> None:
+    backend.refuse_transaction(refusal)
+
+    await send("/income 50 bank note:salary", bot, backend)
+
+    [reply] = sent(telegram)
+    assert reply.text == (
+        "Something went wrong on our side. Please send your command again shortly."
+    )
+    assert logs.messages("WARNING") == ["A command failed"]
+    for personal in ("salary", "Bank"):
+        assert personal not in logs.getvalue()
