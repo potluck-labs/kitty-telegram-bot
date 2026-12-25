@@ -32,6 +32,7 @@ from kitty_bot.income import record_income
 from kitty_bot.parser import parse_command
 from kitty_bot.privacy_notice import BACKEND_FAILED
 from kitty_bot.timezone_command import show_or_set_time_zone
+from kitty_bot.transfer import record_transfer
 from kitty_bot.usage import usage_reply
 
 logger = logging.getLogger(__name__)
@@ -56,6 +57,9 @@ class PrivateCommand:
 PRIVATE_CHAT_COMMANDS: tuple[PrivateCommand, ...] = (
     PrivateCommand(
         "income", "Record money that enters an Account from outside", {None: record_income}
+    ),
+    PrivateCommand(
+        "transfer", "Record money moved between two of your Accounts", {None: record_transfer}
     ),
     PrivateCommand(
         "account",

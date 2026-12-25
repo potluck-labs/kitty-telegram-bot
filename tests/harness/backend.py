@@ -126,12 +126,7 @@ def income(
     note: str | None = None,
 ) -> dict[str, object]:
     """Build an Income at revision 1. `account()` makes the Account that it goes into."""
-    side = {
-        "id": into["id"],
-        "name": into["name"],
-        "is_untracked": into["is_untracked"],
-        "is_closed": into["closed_at"] is not None,
-    }
+    side = _side(into)
     return {
         "id": "01890a5d-ac96-774b-bcce-b302099a805d",
         "kind": "income",
@@ -149,8 +144,36 @@ def income(
     }
 
 
+def transfer(
+    giver: dict[str, object],
+    receiver: dict[str, object],
+    *,
+    amount: int = 5000,
+    happened_on: str = "2026-11-20",
+    note: str | None = None,
+) -> dict[str, object]:
+    """Build a Transfer at revision 1. `account()` makes the two Accounts."""
+    item = income(giver, amount=amount, happened_on=happened_on, note=note)
+    from_account = item.pop("account")
+    return item | {
+        "kind": "transfer",
+        "from_account": from_account,
+        "to_account": _side(receiver),
+    }
+
+
+def _side(item: dict[str, object]) -> dict[str, object]:
+    """Show an Account the way a Transaction does. `account()` makes the item."""
+    return {
+        "id": item["id"],
+        "name": item["name"],
+        "is_untracked": item["is_untracked"],
+        "is_closed": item["closed_at"] is not None,
+    }
+
+
 def created_transaction(item: dict[str, object]) -> httpx.Response:
-    """Build the answer to `createTransaction`. `income()` makes the item."""
+    """Build the answer to `createTransaction`. A builder such as `income()` makes the item."""
     response = answer(201, item)
     response.headers["ETag"] = '"1"'
     return response
