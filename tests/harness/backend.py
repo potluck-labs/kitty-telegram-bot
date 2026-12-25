@@ -1,6 +1,9 @@
 """An in-memory backend client. Its canned answers are checked against the YAML."""
 
+from uuid import NAMESPACE_OID, uuid5
+
 import httpx
+from pydantic import TypeAdapter
 
 from kitty_bot.backend import (
     Actor,
@@ -11,7 +14,7 @@ from kitty_bot.backend import (
     NoticeNotAccepted,
     failure,
 )
-from kitty_bot.channel_api.models import Directory, PrivacyNotice
+from kitty_bot.channel_api.models import Account, Directory, PrivacyNotice
 from tests.harness.contract import check_response, document
 
 BACKEND_URL = "http://backend:3000"
@@ -63,6 +66,31 @@ DIRECTORY = httpx.Response(
 ACCEPTED_NOTICE = httpx.Response(204, headers={"Kitty-API-Version": "1.1.0"})
 
 
+def accounts(*listed: dict[str, object]) -> httpx.Response:
+    """Build the answer to `listAccounts`. `account()` makes the items."""
+    version = document()["info"]["version"]
+    return httpx.Response(200, headers={"Kitty-API-Version": version}, json=listed)
+
+
+def account(
+    name: str, balance: int, *, is_default: bool = False, is_closed: bool = False
+) -> dict[str, object]:
+    return {
+        "id": str(uuid5(NAMESPACE_OID, name)),
+        "name": name,
+        "balance": balance,
+        "opening_balance": 0,
+        "is_default": is_default,
+        "is_untracked": False,
+        "closed_at": "2026-11-20T17:30:00Z" if is_closed else None,
+    }
+
+
+def untracked_money(balance: int) -> dict[str, object]:
+    """Every User has this one, so it is in every answer."""
+    return account("Untracked money", balance) | {"opening_balance": None, "is_untracked": True}
+
+
 def problem(
     status: int,
     code: str,
@@ -94,6 +122,7 @@ class FakeBackend:
         self._sign_up_error: Refusal | None = None
         self._acceptance_error: Refusal | None = None
         self._directory: Directory | Refusal = Directory.model_validate_json(DIRECTORY.content)
+        self.answer_accounts(account("Bank", 15000, is_default=True), untracked_money(0))
         self.answer_health(document()["info"]["version"])
         self.answer_privacy_notice(1, "# Privacy")
 
@@ -115,6 +144,17 @@ class FakeBackend:
             response.content
         )
 
+    def answer_accounts(self, *listed: dict[str, object]) -> None:
+        response = accounts(*listed)
+        check_response("listAccounts", response)
+        self._accounts: list[Account] | Refusal = TypeAdapter(list[Account]).validate_json(
+            response.content
+        )
+
+    def refuse_accounts(self, response: httpx.Response) -> None:
+        check_response("listAccounts", response)
+        self._accounts = failure(response)
+
     def refuse_sign_up(self, response: httpx.Response) -> None:
         check_response("createUser", response)
         self._sign_up_error = failure(response)
@@ -129,7 +169,7 @@ class FakeBackend:
 
     def stop_answering(self) -> None:
         no_answer = BackendError("the backend didn't answer")
-        self._health = self._privacy_notice = self._directory = no_answer
+        self._health = self._privacy_notice = self._directory = self._accounts = no_answer
         self._sign_up_error = self._acceptance_error = no_answer
 
     async def get_health(self) -> Health:
@@ -163,3 +203,9 @@ class FakeBackend:
         if isinstance(self._directory, Exception):
             raise self._directory
         return self._directory
+
+    async def list_accounts(self, actor: Actor) -> list[Account]:
+        self.calls.append("listAccounts")
+        if isinstance(self._accounts, Exception):
+            raise self._accounts
+        return self._accounts

@@ -68,3 +68,26 @@ def test_a_request_with_an_api_key_on_health_fails() -> None:
 
     with pytest.raises(ContractViolation):
         check_request("getHealth", request)
+
+
+def accounts_request(query: str) -> httpx.Request:
+    headers = {"Authorization": "Bearer key", "Kitty-Actor": "42"}
+    return httpx.Request("GET", f"http://backend/v1/me/accounts{query}", headers=headers)
+
+
+@pytest.mark.parametrize("query", ["", "?include_closed=true", "?include_closed=false"])
+def test_a_query_the_yaml_allows_passes(query: str) -> None:
+    check_request("listAccounts", accounts_request(query))
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        pytest.param("?include_closed=1", id="wrong type"),
+        pytest.param("?include_closed=true&include_closed=false", id="twice"),
+        pytest.param("?closed=true", id="undeclared"),
+    ],
+)
+def test_a_query_the_yaml_does_not_allow_fails(query: str) -> None:
+    with pytest.raises(ContractViolation):
+        check_request("listAccounts", accounts_request(query))
