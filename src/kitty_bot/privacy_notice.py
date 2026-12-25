@@ -18,9 +18,10 @@ from aiogram.types import (
     User,
 )
 
+from kitty_bot.actors import actor_of
 from kitty_bot.backend import BackendClient, BackendError, NoticeNotAccepted
 from kitty_bot.markdown import to_telegram
-from kitty_bot.taps import actor_of, answer_tap, idempotency_key_of
+from kitty_bot.taps import answer_tap, idempotency_key_of
 
 logger = logging.getLogger(__name__)
 
@@ -103,7 +104,7 @@ async def accept_notice(
     sender = query.from_user
     try:
         await backend.accept_notice(
-            actor_of(query),
+            actor_of(sender),
             notice_version=callback_data.notice_version,
             idempotency_key=idempotency_key_of(query),
         )

@@ -1,0 +1,231 @@
+"""Turns a command's text into a draft. It never looks up a name.
+
+/word fixed arguments key:value key:value note:the rest of the line
+"""
+
+import re
+from collections.abc import Callable
+
+from kitty_bot.amounts import (
+    AmountProblem,
+    AmountProblemKind,
+    read_opening_balance,
+    read_transaction_amount,
+)
+from kitty_bot.commands import match_command
+from kitty_bot.drafts import (
+    AccountAction,
+    AccountDraft,
+    CommandProblemKind,
+    Draft,
+    DraftProblem,
+    ExpenseDraft,
+    IncomeDraft,
+    TimezoneDraft,
+    TransferDraft,
+)
+
+# Letters and a colon at the start of a word. `18:30` is no key, because `18` is not letters.
+_KEY = re.compile(r"(?<!\S)([^\W\d_]+):")
+
+
+def parse_command(text: str) -> Draft | None:
+    """Read a command into its draft, or give `None` if the text isn't one of these commands.
+
+    Any name can follow the `@`. Whether a message is meant for this bot is for the first handler
+    to say, before anything reads the message.
+    """
+    command = match_command(text)
+    parse = _PARSERS.get(command[1]) if command else None
+    return parse(text[command.end() :]) if command and parse else None
+
+
+def _parse_expense(text: str) -> ExpenseDraft:
+    arguments = _Arguments(text, keys=("at", "by", "from", "split", "in", "on", "note"))
+    return ExpenseDraft(
+        amount=arguments.amount(read_transaction_amount),
+        category=arguments.word(),
+        merchant=arguments.option("at"),
+        payer=arguments.option("by"),
+        from_account=arguments.option("from"),
+        split=arguments.option("split"),
+        group=arguments.option("in"),
+        on=arguments.option("on"),
+        note=arguments.option("note"),
+        problems=arguments.problems(),
+    )
+
+
+def _parse_transfer(text: str) -> TransferDraft:
+    arguments = _Arguments(text, keys=("on", "note"))
+    return TransferDraft(
+        amount=arguments.amount(read_transaction_amount),
+        from_account=arguments.word(),
+        to_account=arguments.word(),
+        on=arguments.option("on"),
+        note=arguments.option("note"),
+        problems=arguments.problems(),
+    )
+
+
+def _parse_income(text: str) -> IncomeDraft:
+    arguments = _Arguments(text, keys=("on", "note"))
+    return IncomeDraft(
+        amount=arguments.amount(read_transaction_amount),
+        account=arguments.optional_word(),
+        on=arguments.option("on"),
+        note=arguments.option("note"),
+        problems=arguments.problems(),
+    )
+
+
+def _parse_account(text: str) -> AccountDraft:
+    arguments = _Arguments(text)
+    action = arguments.action()
+    account = new_name = opening_balance = None
+    match action:
+        case None:
+            pass
+        case AccountAction.NEW:
+            opening_balance = arguments.last_word_as_opening_balance()
+            new_name = arguments.rest()
+        case AccountAction.RENAME:
+            account = arguments.word()
+            new_name = arguments.rest()
+        case AccountAction.OPENING:
+            account = arguments.word()
+            opening_balance = arguments.amount(read_opening_balance)
+        case _:
+            account = arguments.word()
+    return AccountDraft(
+        action=action,
+        account=account,
+        new_name=new_name,
+        opening_balance=opening_balance,
+        problems=arguments.problems(),
+    )
+
+
+def _parse_timezone(text: str) -> TimezoneDraft:
+    arguments = _Arguments(text)
+    return TimezoneDraft(zone=arguments.optional_word(), problems=arguments.problems())
+
+
+_PARSERS: dict[str, Callable[[str], Draft]] = {
+    "expense": _parse_expense,
+    "transfer": _parse_transfer,
+    "income": _parse_income,
+    "account": _parse_account,
+    "timezone": _parse_timezone,
+}
+
+
+class _Arguments:
+    """What follows the command word. The fixed arguments are taken one by one, in order."""
+
+    def __init__(self, text: str, keys: tuple[str, ...] = ()) -> None:
+        line, *more_lines = text.splitlines() or [""]
+        first_key = _KEY.search(line)
+        self._words = line[: first_key.start() if first_key else None].split()
+        self._more_lines = "\n".join(more_lines).strip()
+        self._problems: list[DraftProblem] = []
+        self._is_missing_one = False
+        # Every key is in here, so `option()` fails for one that the command doesn't have.
+        self._options: dict[str, str | None] = dict.fromkeys(keys)
+        self._option_problems: list[DraftProblem] = []
+        self._read_options(line, first_key, keys)
+
+    def optional_word(self) -> str | None:
+        return self._words.pop(0) if self._words else None
+
+    def word(self) -> str | None:
+        """Take a word that the command requires."""
+        word = self.optional_word()
+        self._is_missing_one |= word is None
+        return word
+
+    def rest(self) -> str | None:
+        """Take every word that is left, such as a new name. The command requires at least one."""
+        rest = " ".join(self._words)
+        self._words = []
+        self._is_missing_one |= not rest
+        return rest or None
+
+    def amount(self, read: Callable[[str], int | AmountProblem]) -> int | None:
+        word = self.word()
+        return None if word is None else self._cents_or_record_problem(read(word))
+
+    def last_word_as_opening_balance(self) -> int | None:
+        """Take the last word if it is an amount, also one that the bot can't use, as in `1,000`."""
+        amount = read_opening_balance(self._words[-1] if self._words else "")
+        if isinstance(amount, AmountProblem) and amount.kind is AmountProblemKind.NOT_AN_AMOUNT:
+            return None
+        self._words.pop()
+        return self._cents_or_record_problem(amount)
+
+    def action(self) -> AccountAction | None:
+        word = self.optional_word()
+        if word is None:
+            return None
+        try:
+            return AccountAction(word.lower())
+        except ValueError:
+            # Nobody can say what the words after an unknown action mean.
+            self._words = []
+            self._problems.append(
+                DraftProblem(
+                    kind=CommandProblemKind.UNKNOWN_ACTION,
+                    input=word,
+                    candidates=tuple(AccountAction),
+                )
+            )
+            return None
+
+    def option(self, key: str) -> str | None:
+        return self._options[key]
+
+    def problems(self) -> tuple[DraftProblem, ...]:
+        """List every problem. Call it last, because a word that nothing took is one of them."""
+        problems = list(self._problems)
+        if self._is_missing_one:
+            problems.append(DraftProblem(kind=CommandProblemKind.MISSING_ARGUMENT, input=""))
+        if self._words:
+            extra = " ".join(self._words)
+            problems.append(DraftProblem(kind=CommandProblemKind.UNEXPECTED_ARGUMENT, input=extra))
+        problems += self._option_problems
+        if self._more_lines:
+            problems.append(
+                DraftProblem(kind=CommandProblemKind.MORE_LINES, input=self._more_lines)
+            )
+        return tuple(problems)
+
+    def _cents_or_record_problem(self, amount: int | AmountProblem) -> int | None:
+        if isinstance(amount, AmountProblem):
+            self._problems.append(DraftProblem.of(amount))
+            return None
+        return amount
+
+    def _read_options(self, line: str, match: re.Match[str] | None, keys: tuple[str, ...]) -> None:
+        seen: set[str] = set()
+        while match:
+            key = match[1].lower()
+            # A Note takes the rest of the line, so nothing in it is a key.
+            next_match = None if key == "note" else _KEY.search(line, match.end())
+            value = line[match.end() : next_match.start() if next_match else None].strip()
+            if key not in keys:
+                self._add_option_problem(
+                    CommandProblemKind.UNKNOWN_OPTION, match[0], tuple(f"{key}:" for key in keys)
+                )
+            elif key in seen:
+                self._add_option_problem(CommandProblemKind.REPEATED_OPTION, match[0])
+            elif value:
+                self._options[key] = value
+            else:
+                self._add_option_problem(CommandProblemKind.EMPTY_OPTION, match[0])
+            seen.add(key)
+            match = next_match
+
+    def _add_option_problem(
+        self, kind: CommandProblemKind, key: str, candidates: tuple[str, ...] = ()
+    ) -> None:
+        self._option_problems.append(DraftProblem(kind=kind, input=key, candidates=candidates))

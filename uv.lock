@@ -554,6 +554,7 @@ dependencies = [
     { name = "pydantic" },
     { name = "pydantic-settings" },
     { name = "sentry-sdk" },
+    { name = "tzdata" },
 ]
 
 [package.dev-dependencies]
@@ -570,6 +571,7 @@ dev = [
     { name = "ruff" },
     { name = "types-jsonschema" },
     { name = "types-pyyaml" },
+    { name = "types-tzdata" },
 ]
 
 [package.metadata]
@@ -580,6 +582,7 @@ requires-dist = [
     { name = "pydantic", specifier = ">=2.12" },
     { name = "pydantic-settings", specifier = ">=2.16" },
     { name = "sentry-sdk", specifier = ">=3.1" },
+    { name = "tzdata", specifier = "==2026.5" },
 ]
 
 [package.metadata.requires-dev]
@@ -596,6 +599,7 @@ dev = [
     { name = "ruff", specifier = ">=0.17.7" },
     { name = "types-jsonschema" },
     { name = "types-pyyaml" },
+    { name = "types-tzdata" },
 ]
 
 [[package]]
@@ -1291,6 +1295,15 @@ wheels = [
 ]
 
 [[package]]
+name = "types-tzdata"
+version = "2026.0.0.20260408"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/25/2b/5ceaefaff522b8c78ac3c011701b702e2fc6b0773b675e4137a75b0d23a1/types_tzdata-2026.0.0.20260408.tar.gz", hash = "sha256:675efbcde3b082c9a6e15e3d851c952f7151cc7f79d60f3e58e70ff8ad593739", size = 6796, upload-time = "2026-04-08T04:31:22.068Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/be/0b/4215444b7b3685f9e1b34ee1e5f36a04de5c1d88367c6465eafa82c87614/types_tzdata-2026.0.0.20260408-py3-none-any.whl", hash = "sha256:9f9f9b5b07d7e9c1d5f40e0e3586d4aa818b8862a0379f55a791f776dc500b43", size = 7219, upload-time = "2026-04-08T04:31:21.261Z" },
+]
+
+[[package]]
 name = "typing-extensions"
 version = "4.16.0"
 source = { registry = "https://pypi.org/simple" }
@@ -1313,11 +1326,11 @@ wheels = [
 
 [[package]]
 name = "tzdata"
-version = "2026.6"
+version = "2026.5"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/7a/29/6a1391d31cd00ff9e927215a224a880e1e84e826b64ba80a499e51c074d8/tzdata-2026.6.tar.gz", hash = "sha256:85d2cd9c09f81f0bb29db27759fc83af4f1e620efb814f8c5bf8b4cc4feece6d", size = 201017, upload-time = "2026-10-28T09:57:09.137Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/d9/68/f1b440335057bfce71b6e50a9d09445aa2ecbd08359a337976627b8409e7/tzdata-2026.5.tar.gz", hash = "sha256:8cc73c0a0bfca7dbfa59235d60b2eff82231dee33f53d206db1acd9173cfc0a7", size = 200404, upload-time = "2026-10-03T09:23:14.143Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/0a/66/9a06c2227fedfd4919f0eaaa8b94377d9730882a7e4f95823c9a331ab5e1/tzdata-2026.6-py2.py3-none-any.whl", hash = "sha256:0a10eec6e13ef16b627fabed9a5f2ba61a62b1c67f327305f4e7e412a70b4aec", size = 348210, upload-time = "2026-10-28T09:57:07.276Z" },
+    { url = "https://files.pythonhosted.org/packages/94/21/1e5995a1c920cce14e4bffae20c665ec10e7ed03ab25e006cd741092b718/tzdata-2026.5-py2.py3-none-any.whl", hash = "sha256:b683bd1b6659ddcd810ff02ad09ba821d4bf1065072805063eb35c49617905ac", size = 347996, upload-time = "2026-10-03T09:23:12.535Z" },
 ]
 
 [[package]]

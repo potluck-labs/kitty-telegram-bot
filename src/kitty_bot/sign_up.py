@@ -1,56 +1,103 @@
-"""Sign-up. `/start` shows the privacy notice, and a tap on "I agree" signs the sender up."""
+"""Sign-up. A new person sees the privacy notice, and a tap on "I agree" signs them up.
+
+`/start` shows the notice, and so does any command. A command needs no code for this. When the
+backend refuses any call with `actor_not_registered`, the client raises ActorNotRegistered, and
+the error handler here shows the notice.
+"""
 
 import logging
-import re
+from typing import ClassVar
 
 from aiogram import Bot, Router
 from aiogram.enums import ChatType
+from aiogram.filters import ExceptionTypeFilter
 from aiogram.filters.callback_data import CallbackData
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import CallbackQuery, ErrorEvent, Message, User
 
-from kitty_bot.backend import BackendClient, BackendError
+from kitty_bot.actors import actor_of
+from kitty_bot.backend import ActorNotRegistered, BackendClient, BackendError
+from kitty_bot.commands import command_name, list_commands
+from kitty_bot.privacy_notice import BACKEND_FAILED as COMMAND_FAILED
 from kitty_bot.privacy_notice import send_notice
-from kitty_bot.taps import actor_of, answer_tap, idempotency_key_of
+from kitty_bot.taps import answer_tap, idempotency_key_of
 
 logger = logging.getLogger(__name__)
 
 BACKEND_FAILED = "Something went wrong on our side. Please send /start again shortly."
 WELCOME = "You're signed up. Welcome to Kitty!"
+SEND_COMMAND_AGAIN = "Your command wasn't recorded, so please send it again."
 ALREADY_SIGNED_UP = "You're already signed up."
 
 
 class AgreeToSignUp(CallbackData, prefix="sign_up"):
     """The data of the "I agree" button. It holds the notice version that the person was shown."""
 
+    on_success: ClassVar[str] = WELCOME
+    on_failure: ClassVar[str] = BACKEND_FAILED
+
     notice_version: int
+
+
+class AgreeToSignUpForCommand(AgreeToSignUp, prefix="sign_up_command"):
+    """The data of the same button when a command, and not `/start`, showed the notice.
+
+    It has its own prefix, because a new field would break the buttons that people already have.
+    """
+
+    on_success: ClassVar[str] = f"{WELCOME} {SEND_COMMAND_AGAIN}"
+    on_failure: ClassVar[str] = COMMAND_FAILED
 
 
 def is_private_start(message: Message) -> bool:
     """Say if this is `/start` in a private chat. Sign-up in a group comes later."""
-    is_start = re.match(r"/start(@\w+)?(\s|$)", message.text or "")
-    return message.chat.type == ChatType.PRIVATE and is_start is not None
+    return message.chat.type == ChatType.PRIVATE and command_name(message) == "start"
 
 
 def sign_up_router() -> Router:
     """Build a new router, because aiogram lets each one join only one dispatcher."""
     router = Router()
-    router.message.register(show_notice, is_private_start)
-    router.callback_query.register(sign_up, AgreeToSignUp.filter())
+    router.message.register(start, is_private_start)
+    router.error.register(show_notice_for_command, ExceptionTypeFilter(ActorNotRegistered))
+    for button in (AgreeToSignUp, AgreeToSignUpForCommand):
+        router.callback_query.register(sign_up, button.filter())
     return router
 
 
-async def show_notice(message: Message, bot: Bot, backend: BackendClient) -> None:
-    """Show the current privacy notice. Nothing is stored until the person taps the button."""
-    await _send_notice(bot, message.chat.id, backend)
+async def start(message: Message, event_from_user: User, bot: Bot, backend: BackendClient) -> None:
+    """List the commands for a User, and show anyone else the current privacy notice.
+
+    Nothing is stored about a new person until they tap the button.
+    """
+    try:
+        await backend.get_directory(actor_of(event_from_user))
+    except ActorNotRegistered:
+        await _send_notice(bot, message.chat.id, backend, AgreeToSignUp)
+        return
+    except BackendError as error:
+        logger.warning("A /start failed", exc_info=True, extra={"backend_code": error.code})
+        reply = BACKEND_FAILED
+    else:
+        reply = f"{ALREADY_SIGNED_UP} {list_commands()}"
+    await bot.send_message(message.chat.id, reply)
 
 
-async def _send_notice(bot: Bot, chat_id: int, backend: BackendClient) -> None:
+async def show_notice_for_command(
+    _: ErrorEvent, event_from_user: User, bot: Bot, backend: BackendClient
+) -> None:
+    """Show the notice to the sender of the command that the backend refused."""
+    # A private chat has the same id as the person, and the button is for the sender alone.
+    await _send_notice(bot, event_from_user.id, backend, AgreeToSignUpForCommand)
+
+
+async def _send_notice(
+    bot: Bot, chat_id: int, backend: BackendClient, button: type[AgreeToSignUp]
+) -> None:
     await send_notice(
         bot,
         chat_id,
         backend,
-        agree_to=lambda version: AgreeToSignUp(notice_version=version),
-        on_failure=BACKEND_FAILED,
+        agree_to=lambda version: button(notice_version=version),
+        on_failure=button.on_failure,
     )
 
 
@@ -62,21 +109,21 @@ async def sign_up(
     sender = query.from_user
     try:
         await backend.create_user(
-            actor_of(query),
+            actor_of(sender),
             notice_version=callback_data.notice_version,
             first_name=sender.first_name,
             idempotency_key=idempotency_key_of(query),
         )
     except BackendError as error:
         if "notice_version_outdated" in error.field_codes:
-            await _send_notice(bot, sender.id, backend)
+            await _send_notice(bot, sender.id, backend, type(callback_data))
             return
         if error.code == "already_registered":
             reply = ALREADY_SIGNED_UP
         else:
             logger.warning("A sign-up failed", exc_info=True, extra={"backend_code": error.code})
-            reply = BACKEND_FAILED
+            reply = callback_data.on_failure
     else:
-        reply = WELCOME
+        reply = callback_data.on_success
     # A private chat has the same id as the person.
     await bot.send_message(sender.id, reply)

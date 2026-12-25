@@ -1,17 +1,21 @@
-"""Whole updates with `/start` go into the dispatcher, and the privacy notice comes out."""
+"""Whole updates with `/start` go into the dispatcher.
 
-from typing import Any
+The privacy notice comes out for an unknown person, and the command list for a User.
+"""
 
 import pytest
+import respx
 from aiogram import Bot
 from aiogram.methods import SendMessage
-from aiogram.types import Message, Update
+from aiogram.types import BotCommand, Message
 
-from kitty_bot.dispatcher import build_dispatcher
-from tests.harness.backend import FakeBackend
+from kitty_bot import commands
+from kitty_bot.backend import HttpBackendClient
+from tests.harness.backend import BACKEND_URL, DIRECTORY, FakeBackend, problem
+from tests.harness.contract import check_request, check_response
 from tests.harness.logs import LogOutput
-from tests.harness.telegram import FakeTelegram, buttons
-from tests.harness.updates import ANA, PRIVATE, TELEGRAM_GROUP, assert_no_trace, message
+from tests.harness.telegram import FakeTelegram, buttons, start_up
+from tests.harness.updates import TELEGRAM_GROUP, assert_no_trace, message, send, sent
 
 
 @pytest.fixture(autouse=True)
@@ -19,17 +23,12 @@ def canned_answers(telegram: FakeTelegram) -> None:
     telegram.answer(SendMessage, Message.model_validate(message(None)))
 
 
-async def send(text: str, bot: Bot, backend: FakeBackend, chat: dict[str, Any] = PRIVATE) -> None:
-    update = Update.model_validate({"update_id": 1, "message": message(ANA, chat, text)})
-    await build_dispatcher(frozenset({5550001}), backend).feed_update(bot, update)
-
-
-def sent(telegram: FakeTelegram) -> list[SendMessage]:
-    """Every call the bot made. Each one must send a message to Ana."""
-    messages = [call for call in telegram.calls if isinstance(call, SendMessage)]
-    assert messages == telegram.calls
-    assert {call.chat_id for call in messages} <= {5550001}
-    return messages
+@pytest.fixture
+def backend() -> FakeBackend:
+    """A backend that doesn't know the sender yet."""
+    backend = FakeBackend()
+    backend.refuse_directory(problem(403, "actor_not_registered"))
+    return backend
 
 
 @pytest.mark.parametrize("text", ["/start", "/start@kitty_test_bot", "/start from_a_link"])
@@ -37,13 +36,89 @@ async def test_start_in_a_private_chat_shows_the_notice_with_an_agree_button(
     text: str, bot: Bot, telegram: FakeTelegram, backend: FakeBackend
 ) -> None:
     backend.answer_privacy_notice(3, "Kitty keeps your name.")
+    await start_up(bot, telegram)
 
     await send(text, bot, backend)
 
-    assert backend.calls == ["getPrivacyNotice"]
+    assert backend.calls == ["getDirectory", "getPrivacyNotice"]
     [notice] = sent(telegram)
     assert notice.text == "Kitty keeps your name."
     assert buttons(notice) == [("I agree", "sign_up:3")]
+
+
+async def test_start_from_a_user_lists_the_commands_that_work(
+    bot: Bot, telegram: FakeTelegram, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    listed = (
+        BotCommand(command="expense", description="Record an expense"),
+        BotCommand(command="account", description="See your Accounts"),
+    )
+    monkeypatch.setattr(commands, "PRIVATE_CHAT_COMMANDS", listed)
+    backend = FakeBackend()
+
+    await send("/start", bot, backend)
+
+    assert backend.calls == ["getDirectory"]
+    [reply] = sent(telegram)
+    assert reply.text == (
+        "You're already signed up. These commands work:\n\n"
+        "/expense - Record an expense\n"
+        "/account - See your Accounts"
+    )
+    assert buttons(reply) == []
+
+
+async def test_start_from_a_user_says_so_while_no_command_works(
+    bot: Bot, telegram: FakeTelegram, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(commands, "PRIVATE_CHAT_COMMANDS", ())
+
+    await send("/start", bot, FakeBackend())
+
+    [reply] = sent(telegram)
+    assert reply.text == "You're already signed up. No commands work yet."
+
+
+async def test_start_from_a_user_who_must_accept_a_new_notice_shows_it(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    backend.refuse_directory(problem(403, "notice_not_accepted", current_version=4))
+    backend.answer_privacy_notice(4, "Kitty keeps your name.")
+
+    await send("/start", bot, backend)
+
+    assert backend.calls == ["getDirectory", "getPrivacyNotice"]
+    [notice] = sent(telegram)
+    assert notice.text == "Kitty keeps your name."
+    assert buttons(notice) == [("I agree", "accept_notice:4")]
+
+
+async def test_start_reads_the_directory_of_the_sender(
+    respx_mock: respx.MockRouter, bot: Bot, telegram: FakeTelegram, http_backend: HttpBackendClient
+) -> None:
+    check_response("getDirectory", DIRECTORY)
+    route = respx_mock.get(f"{BACKEND_URL}/v1/me/directory").mock(return_value=DIRECTORY)
+
+    await send("/start", bot, http_backend)
+
+    request = route.calls.last.request
+    check_request("getDirectory", request)
+    assert request.headers["Kitty-Actor"] == "5550001"
+    assert request.headers["Kitty-Actor-Username"] == "ana_berlin"
+    [reply] = sent(telegram)
+    assert reply.text.startswith("You're already signed up.")
+
+
+# A bot's username has only ASCII letters, digits, and underscores.
+@pytest.mark.parametrize("text", ["/start@other_bot", "/start@kítty_test_bot"])
+async def test_start_that_names_another_bot_leaves_no_trace(
+    text: str, bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
+) -> None:
+    await start_up(bot, telegram)
+
+    await send(text, bot, backend)
+
+    assert_no_trace(telegram, backend, logs)
 
 
 @pytest.mark.parametrize("text", ["/start", "/start@kitty_test_bot"])

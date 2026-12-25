@@ -1,0 +1,177 @@
+"""Finds what the names in a draft mean, in the directory of the User who sent it.
+
+Each function gives the one item that a name means, or a problem with every candidate. It never
+picks one of several.
+"""
+
+from collections.abc import Callable, Iterable, Sequence
+from difflib import SequenceMatcher
+from typing import Protocol
+
+from kitty_bot.channel_api.models import (
+    Category,
+    Directory,
+    DirectoryAccount,
+    DirectoryGroup,
+    DirectoryMember,
+)
+from kitty_bot.drafts import DraftProblem, NameProblemKind
+from kitty_bot.match_key import match_key
+
+_MOST_CLOSE_NAMES = 5
+
+# The backend reserves these two names, so no Member and no Account that a User adds has one.
+_ME = "me"
+_UNTRACKED = "untracked"
+
+
+class _Named(Protocol):
+    name: str
+
+
+def find_category(group: DirectoryGroup, name: str) -> Category | DraftProblem:
+    matches = _by_key_or_prefix(name, group.categories)
+    return _only_one(name, matches, group.categories, NameProblemKind.UNKNOWN_CATEGORY)
+
+
+def find_account(directory: Directory, name: str) -> DirectoryAccount | DraftProblem:
+    """Find an open or closed Account, for a command such as `/account reopen`."""
+    return _find_account(directory, name, can_use=lambda _: True)
+
+
+def find_open_account(directory: Directory, name: str) -> DirectoryAccount | DraftProblem:
+    """Find an Account to record on, or to make the Default Account."""
+    found = _find_account(directory, name, can_use=lambda account: not account.is_closed)
+    if isinstance(found, DirectoryAccount) and found.is_closed:
+        return DraftProblem(
+            kind=NameProblemKind.CLOSED_ACCOUNT, input=name, candidates=_names([found])
+        )
+    return found
+
+
+def find_member(group: DirectoryGroup, name: str) -> DirectoryMember | DraftProblem:
+    """Find a Member by the whole Member name or Username, with or without `@`. `me` is the sender.
+
+    A prefix finds nobody, because a wrong match puts money on the wrong person.
+    """
+    matches = _members_named(name, group)
+    return _only_one(name, matches, group.members, NameProblemKind.UNKNOWN_MEMBER)
+
+
+def choose_group(
+    directory: Directory, name: str | None, members: Iterable[str] = ()
+) -> DirectoryGroup | DraftProblem:
+    """Choose the Group that a command in the private chat goes to.
+
+    `name` is what `in:` names. `members` has each Member that the command names, as typed. A
+    Group that `in:` names can lack some of them, and then `find_member` gives the problem.
+    """
+    if name is not None:
+        matches = _by_key_or_prefix(name, directory.groups)
+        return _only_one(name, matches, directory.groups, NameProblemKind.UNKNOWN_GROUP)
+
+    typed_names = [name for name in dict.fromkeys(members) if not _is_me(name)]
+    for typed_name in typed_names:
+        if not any(_members_named(typed_name, group) for group in directory.groups):
+            everyone = [member for group in directory.groups for member in group.members]
+            return _unknown(typed_name, everyone, NameProblemKind.UNKNOWN_MEMBER)
+    matches_anywhere = [
+        match
+        for group in directory.groups
+        for typed_name in typed_names
+        for match in _members_named(typed_name, group)
+    ]
+    # The sender can also name themselves by their Member name or Username.
+    if all(match.is_me for match in matches_anywhere):
+        return next(group for group in directory.groups if group.is_personal)
+
+    has_all = [
+        group
+        for group in directory.groups
+        if all(_members_named(typed_name, group) for typed_name in typed_names)
+    ]
+    if len(has_all) == 1:
+        return has_all[0]
+    if has_all:
+        kind, candidates = NameProblemKind.SEVERAL_GROUPS_HAVE_ALL, has_all
+    else:
+        kind = NameProblemKind.NO_GROUP_HAS_ALL
+        candidates = [
+            group
+            for group in directory.groups
+            if any(_members_named(typed_name, group) for typed_name in typed_names)
+        ]
+    return DraftProblem(kind=kind, input=", ".join(typed_names), candidates=_names(candidates))
+
+
+def _find_account(
+    directory: Directory, name: str, *, can_use: Callable[[DirectoryAccount], bool]
+) -> DirectoryAccount | DraftProblem:
+    accounts = [account for account in directory.accounts if not account.is_untracked]
+    untracked = [account for account in directory.accounts if account.is_untracked]
+    # This comes first, because `untracked` is also a prefix of a name like "Untracked savings".
+    if match_key(name) == _UNTRACKED or _by_key(name, untracked):
+        return DraftProblem(
+            kind=NameProblemKind.UNTRACKED_MONEY,
+            input=name,
+            candidates=_names([account for account in accounts if can_use(account)]),
+        )
+    matches = _by_key_or_prefix(name, accounts)
+    return _only_one(name, matches, accounts, NameProblemKind.UNKNOWN_ACCOUNT)
+
+
+def _is_me(typed: str) -> bool:
+    return match_key(typed) == _ME
+
+
+def _members_named(typed: str, group: DirectoryGroup) -> list[DirectoryMember]:
+    """List each Member that a name fits. One Member's Username can be another one's name."""
+    if _is_me(typed):
+        return [member for member in group.members if member.is_me]
+    username = typed.removeprefix("@").lower()
+    by_name = _by_key(typed, group.members)
+    return [
+        member
+        for member in group.members
+        if member in by_name or (member.username and member.username.lower() == username)
+    ]
+
+
+def _by_key[T: _Named](typed: str, items: Iterable[T]) -> list[T]:
+    key = match_key(typed)
+    return [item for item in items if key and match_key(item.name) == key]
+
+
+def _by_key_or_prefix[T: _Named](typed: str, items: Sequence[T]) -> list[T]:
+    """List the items with the same key. If there are none, list those whose key starts with it."""
+    key = match_key(typed)
+    return _by_key(typed, items) or [
+        item for item in items if key and match_key(item.name).startswith(key)
+    ]
+
+
+def _only_one[T: _Named](
+    typed: str, matches: Sequence[T], items: Iterable[T], unknown: NameProblemKind
+) -> T | DraftProblem:
+    if not matches:
+        return _unknown(typed, items, unknown)
+    if len(matches) > 1:
+        return DraftProblem(
+            kind=NameProblemKind.SEVERAL_MATCHES, input=typed, candidates=_names(matches)
+        )
+    return matches[0]
+
+
+def _unknown(typed: str, items: Iterable[_Named], kind: NameProblemKind) -> DraftProblem:
+    key = match_key(typed)
+
+    def likeness(name: str) -> float:
+        return SequenceMatcher(a=match_key(name), b=key).ratio()
+
+    # Members of several Groups can have the same name.
+    names = sorted(dict.fromkeys(_names(items)), key=likeness, reverse=True)
+    return DraftProblem(kind=kind, input=typed, candidates=tuple(names[:_MOST_CLOSE_NAMES]))
+
+
+def _names(items: Iterable[_Named]) -> tuple[str, ...]:
+    return tuple(item.name for item in items)
