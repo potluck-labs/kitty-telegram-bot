@@ -300,15 +300,16 @@ async def test_a_new_name_that_the_sender_cannot_use_is_a_problem_before_the_wri
     assert reply.text == reply_text
 
 
+UNTRACKED_RESTRICTED = "Untracked money can't be renamed and has no opening balance."
+
+
 @pytest.mark.usefixtures("four_accounts")
 @pytest.mark.parametrize(
     ("text", "reply_text"),
     [
         pytest.param(
             "/account rename untracked Savings",
-            "Untracked money can't be picked. You can pick Bank, Cash, Visa, or Revolut.\n\n"
-            "Usage: /account rename <name> <new name>\n"
-            "Example: /account rename visa Credit card",
+            UNTRACKED_RESTRICTED,
             id="rename untracked",
         ),
         pytest.param(
@@ -320,9 +321,7 @@ async def test_a_new_name_that_the_sender_cannot_use_is_a_problem_before_the_wri
         ),
         pytest.param(
             "/account opening untracked 40",
-            "Untracked money can't be picked. You can pick Bank, Cash, Visa, or Revolut.\n\n"
-            "Usage: /account opening <name> <amount>\n"
-            "Example: /account opening cash 40",
+            UNTRACKED_RESTRICTED,
             id="opening untracked",
         ),
     ],
@@ -335,9 +334,6 @@ async def test_an_account_that_the_command_cannot_change_is_a_problem_before_the
     assert backend.calls == ["getDirectory"]
     [reply] = sent(telegram)
     assert reply.text == reply_text
-
-
-UNTRACKED_RESTRICTED = "Untracked money can't be renamed and has no opening balance."
 
 
 @pytest.mark.usefixtures("four_accounts")

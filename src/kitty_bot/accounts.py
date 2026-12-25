@@ -6,7 +6,7 @@ from kitty_bot.amounts import format_cents
 from kitty_bot.backend import BackendError
 from kitty_bot.channel_api.models import Account, Directory, DirectoryAccount
 from kitty_bot.command_call import CommandCall
-from kitty_bot.drafts import AccountDraft, DraftProblem
+from kitty_bot.drafts import AccountDraft, DraftProblem, NameProblemKind
 from kitty_bot.match_key import as_one_word, match_key
 from kitty_bot.resolver import UNTRACKED_KEY, find_account
 from kitty_bot.usage import usage_reply
@@ -106,7 +106,11 @@ async def change_opening_balance(call: CommandCall[AccountDraft]) -> str:
 def _account_or_reply(draft: AccountDraft, directory: Directory) -> DirectoryAccount | str:
     """Find the Account that the command names, or give the reply that says why it can't be used."""
     account = find_account(directory, draft.account or "")
-    return usage_reply(draft, account) if isinstance(account, DraftProblem) else account
+    if not isinstance(account, DraftProblem):
+        return account
+    if account.kind is NameProblemKind.UNTRACKED_MONEY:
+        return UNTRACKED_RESTRICTED
+    return usage_reply(draft, account)
 
 
 def _name_problem(name: str, accounts: Iterable[DirectoryAccount]) -> str | None:
