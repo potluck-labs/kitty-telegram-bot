@@ -20,6 +20,8 @@ from kitty_bot.channel_api.models import (
     PrivacyNotice,
     Problem,
     SetTimeZoneRequest,
+    Transaction,
+    TransactionRequest,
     UpdateAccountRequest,
 )
 
@@ -131,6 +133,10 @@ class BackendClient(Protocol):
         opening_balance: int | None = None,
         idempotency_key: str,
     ) -> Account: ...
+
+    async def create_transaction(
+        self, actor: Actor, request: TransactionRequest, *, idempotency_key: str
+    ) -> Transaction: ...
 
 
 class _ChannelApiKey(httpx.Auth):
@@ -245,6 +251,15 @@ class HttpBackendClient:
             expected_status=200,
         )
         return _parse(Account, response)
+
+    async def create_transaction(
+        self, actor: Actor, request: TransactionRequest, *, idempotency_key: str
+    ) -> Transaction:
+        """Record a Transaction of any kind. The answer is its first revision."""
+        response = await self._write(
+            "POST", "/v1/transactions", request, actor, idempotency_key, expected_status=201
+        )
+        return _parse(Transaction, response)
 
     async def _read[T](
         self,
