@@ -54,16 +54,20 @@ async def test_timezone_shows_the_time_zone_of_the_sender_and_the_time_there_now
     assert reply.text == f"Your time zone is Europe/Berlin. The time there is now {local_time}."
 
 
+@pytest.mark.parametrize(
+    ("text", "zone"),
+    [("/timezone lisbon", "Europe/Lisbon"), ("/timezone new york", "America/New_York")],
+)
 async def test_timezone_with_a_city_changes_the_time_zone(
-    bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+    text: str, zone: str, bot: Bot, telegram: FakeTelegram, backend: FakeBackend
 ) -> None:
-    await send("/timezone lisbon", bot, backend)
+    await send(text, bot, backend)
 
     assert backend.calls == ["setTimeZone"]
-    assert backend.writes == [Write({"time_zone": "Europe/Lisbon"}, "tg:5550001:7")]
+    assert backend.writes == [Write({"time_zone": zone}, "tg:5550001:7")]
     [reply] = sent(telegram)
     assert reply.text == (
-        "Your time zone is now Europe/Lisbon. Only Transactions recorded from now on use it."
+        f"Your time zone is now {zone}. Only Transactions recorded from now on use it."
         " Earlier Transaction dates don't change."
     )
 
@@ -73,6 +77,10 @@ async def test_timezone_with_a_city_changes_the_time_zone(
     [
         (
             "/timezone +01:00",
+            "UTC offsets don't follow summer time. Send a city, such as /timezone lisbon.",
+        ),
+        (
+            "/timezone UTC +1",
             "UTC offsets don't follow summer time. Send a city, such as /timezone lisbon.",
         ),
         (

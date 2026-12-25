@@ -22,11 +22,11 @@ _AREAS = frozenset(
         "Pacific",
     }
 )
+# Hours, with minutes as in `5:30` or `0530`, or with decimals as in `5.5` or `5,5`.
+_HOURS = r"[0-9]{1,2}(?::?[0-9]{2}|[.,][0-9]{1,2})?"
 # `UTC` and `GMT` alone are the offset zero. A phone can type a minus sign instead of a hyphen.
 _UTC_OFFSET = re.compile(
-    r"(?:etc/)?(?:utc|gmt)(?:[+\-\u2212]?[0-9]{1,2}(?::?[0-9]{2})?)?"
-    r"|[+\-\u2212][0-9]{1,2}(?::?[0-9]{2})?",
-    re.IGNORECASE,
+    rf"(?:etc/)?(?:utc|gmt)(?: ?[+\-\u2212]? ?{_HOURS})?|[+\-\u2212] ?{_HOURS}", re.IGNORECASE
 )
 _MOST_CLOSE_NAMES = 5
 

@@ -122,6 +122,8 @@ def test_a_wrong_expense_has_one_problem(text: str, problem: DraftProblem) -> No
         ("/timezone", TimezoneDraft()),
         ("/timezone Europe/Lisbon", TimezoneDraft(zone="Europe/Lisbon")),
         ("/timezone +01:00", TimezoneDraft(zone="+01:00")),
+        ("/timezone  New   York ", TimezoneDraft(zone="New York")),
+        ("/timezone UTC +1", TimezoneDraft(zone="UTC +1")),
         ("/account", AccountDraft()),
         (
             "/account new Credit card",
@@ -173,8 +175,8 @@ ACTIONS = ("new", "rename", "opening", "default", "close", "reopen", "delete")
         ),
         ("/income", DraftProblem(kind=CommandProblemKind.MISSING_ARGUMENT, input="")),
         (
-            "/timezone New York",
-            DraftProblem(kind=CommandProblemKind.UNEXPECTED_ARGUMENT, input="York"),
+            "/timezone New York on:today",
+            DraftProblem(kind=CommandProblemKind.UNKNOWN_OPTION, input="on:"),
         ),
         (
             "/account bank 150",

@@ -15,6 +15,7 @@ from kitty_bot.time_zones import find_time_zone
         ("Europe/Lisbon", "Europe/Lisbon"),
         ("europe/lisbon", "Europe/Lisbon"),
         ("New_York", "America/New_York"),
+        ("new york", "America/New_York"),
         ("santiago", "America/Santiago"),
     ],
 )
@@ -86,7 +87,23 @@ def test_a_name_without_a_letter_or_digit_matches_nothing(typed: str) -> None:
 
 @pytest.mark.parametrize(
     "typed",
-    ["+01:00", "-3", "+0530", "\N{MINUS SIGN}3", "UTC+1", "GMT-3", "utc+05:30", "Etc/GMT+1", "UTC"],
+    [
+        "+01:00",
+        "-3",
+        "+0530",
+        "\N{MINUS SIGN}3",
+        "UTC+1",
+        "GMT-3",
+        "utc+05:30",
+        "Etc/GMT+1",
+        "UTC",
+        "UTC +1",
+        "GMT - 3",
+        "+ 1",
+        "UTC+5,5",
+        "utc +5.75",
+        "-3.5",
+    ],
 )
 def test_a_utc_offset_is_a_problem(typed: str) -> None:
     assert find_time_zone(typed) == DraftProblem(kind=NameProblemKind.UTC_OFFSET, input=typed)
