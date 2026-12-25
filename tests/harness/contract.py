@@ -2,7 +2,7 @@
 
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -37,7 +37,8 @@ def _registry() -> Registry[Any]:
 def check_request(operation_id: str, request: httpx.Request) -> None:
     """Fail unless the request is one the YAML allows for this operation."""
     path, method, pointer, operation = _find_operation(operation_id)
-    if (request.method, request.url.path) != (method.upper(), path):
+    path_values = _match_path(path, request.url.path)
+    if request.method != method.upper() or path_values is None:
         raise ContractViolation(
             f"{operation_id} is {method.upper()} {path}, not {request.method} {request.url.path}"
         )
@@ -45,14 +46,15 @@ def check_request(operation_id: str, request: httpx.Request) -> None:
     query = dict(request.url.params)
     if len(query) != len(request.url.params.multi_items()):
         raise ContractViolation("The query has a parameter twice")
-    for index, declared in enumerate(operation.get("parameters", [])):
-        parameter, parameter_pointer = _resolve(declared, f"{pointer}/parameters/{index}")
+    for parameter, parameter_pointer in _parameters(path, pointer, operation):
         name = parameter["name"]
         match parameter["in"]:
             case "header":
                 _check_header(name, parameter, parameter_pointer, request.headers)
             case "query":
                 _check_query(name, parameter, parameter_pointer, query.pop(name, None))
+            case "path":
+                _validate(path_values[name], f"{parameter_pointer}/schema", name)
             case place:
                 raise NotImplementedError(f"{place} parameters aren't checked yet")
     if query:
@@ -81,6 +83,25 @@ def _find_operation(operation_id: str) -> tuple[str, str, str, dict[str, Any]]:
             if isinstance(operation, dict) and operation.get("operationId") == operation_id:
                 return path, method, f"#/paths/{_escape(path)}/{method}", operation
     raise LookupError(f"No operation {operation_id} in {CONTRACT_PATH.name}")
+
+
+def _match_path(template: str, path: str) -> dict[str, str] | None:
+    """Give the value of each parameter in a path such as `/v1/me/accounts/{account_id}`."""
+    # Every second part is the name of a parameter.
+    parts = re.split(r"\{(\w+)\}", template)
+    pattern = "([^/]+)".join(re.escape(text) for text in parts[::2])
+    match = re.fullmatch(pattern, path)
+    return dict(zip(parts[1::2], match.groups(), strict=True)) if match else None
+
+
+def _parameters(
+    path: str, pointer: str, operation: dict[str, Any]
+) -> Iterator[tuple[dict[str, Any], str]]:
+    """List the parameters of an operation, with those that its path declares for every method."""
+    path_pointer = f"#/paths/{_escape(path)}"
+    for node, node_pointer in ((document()["paths"][path], path_pointer), (operation, pointer)):
+        for index, declared in enumerate(node.get("parameters", [])):
+            yield _resolve(declared, f"{node_pointer}/parameters/{index}")
 
 
 def _resolve(node: dict[str, Any], pointer: str) -> tuple[dict[str, Any], str]:
