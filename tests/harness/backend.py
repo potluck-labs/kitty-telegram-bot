@@ -431,9 +431,10 @@ class FakeBackend:
         check_response("createTransaction", response)
         self._transaction = failure(response)
 
-    def lose_transaction_answer(self) -> None:
-        """Give no readable answer to `createTransaction`, which may have recorded it."""
-        self._transaction = BackendError("the backend gave no readable answer")
+    def break_transaction(self, response: httpx.Response) -> None:
+        """Answer `createTransaction` with a server error. The contract declares none for it."""
+        assert response.status_code >= 500
+        self._transaction = failure(response)
 
     def answer_directory(
         self, *listed: dict[str, object], more_groups: Sequence[dict[str, object]] = ()

@@ -236,7 +236,7 @@ def update_of(command: Command) -> dict[str, object]:
 
 
 def refuse(command: Command) -> httpx.Response:
-    # Every change can get this code, and no command has its own reply to it.
+    # Every change can get this code, and every command logs a warning about it.
     refusal = problem(422, "idempotency_key_reused", detail=f"no: {command.text}")
     check_response(command.operation, refusal)
     return refusal

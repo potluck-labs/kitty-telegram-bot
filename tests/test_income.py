@@ -214,10 +214,27 @@ async def test_an_income_that_the_backend_refuses_says_what_went_wrong(
     assert logs.getvalue() == ""
 
 
+@pytest.mark.parametrize(
+    "answer",
+    [
+        pytest.param(httpx.Response(502, text="<html>"), id="server error without a code"),
+        pytest.param(problem(500, "internal_error"), id="server error with a code"),
+        pytest.param(problem(409, "request_in_progress"), id="first request still running"),
+        # The backend has handled a request with this key, and its answer never reached the sender.
+        pytest.param(problem(422, "idempotency_key_reused"), id="key used before"),
+    ],
+)
 async def test_an_income_that_the_backend_may_have_recorded_says_to_check_first(
-    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
+    answer: httpx.Response,
+    bot: Bot,
+    telegram: FakeTelegram,
+    backend: FakeBackend,
+    logs: LogOutput,
 ) -> None:
-    backend.lose_transaction_answer()
+    if answer.is_server_error:
+        backend.break_transaction(answer)
+    else:
+        backend.refuse_transaction(answer)
 
     await send("/income 50 bank note:salary", bot, backend)
 

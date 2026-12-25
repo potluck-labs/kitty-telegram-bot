@@ -55,16 +55,16 @@ async def record(
     explains. This adds the replies to `happened_at_in_future` and `note_too_long`. Any other code
     raises the BackendError again.
 
-    An answer without a code doesn't say if the backend recorded the Transaction. A command that
-    the sender sends again has a new key, so the reply asks them to check first.
+    After an unconfirmed error, the backend may have recorded the Transaction. A command that the
+    sender sends again has a new key, so the reply asks them to check first.
     """
     try:
         transaction = await call.backend.create_transaction(
             call.actor, request, idempotency_key=call.idempotency_key
         )
     except BackendError as error:
-        if error.code is None:
-            logger.warning("A command failed", exc_info=True, extra={"backend_code": None})
+        if error.is_unconfirmed:
+            logger.warning("A command failed", exc_info=True, extra={"backend_code": error.code})
             return NOT_CONFIRMED
         # Without `on:`, the send time is in the future only if a clock is wrong, so the sender
         # can't fix it.
