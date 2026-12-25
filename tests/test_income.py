@@ -65,8 +65,8 @@ async def test_an_income_on_another_day_happened_at_noon_in_the_time_zone_of_the
 ) -> None:
     await send("/income 50 on:yesterday", bot, backend)
 
-    [write] = backend.writes
-    assert write.body["happened_at"] == "2025-11-23T11:00:00Z"
+    body = {"kind": "income", "amount": 5000, "happened_at": "2025-11-23T11:00:00Z"}
+    assert backend.writes == [Write(body, "tg:5550001:7")]
 
 
 async def test_the_receipt_shows_the_transaction_date_that_the_backend_gives(

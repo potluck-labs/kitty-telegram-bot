@@ -456,6 +456,61 @@ async def test_a_refused_account_update_says_why(
     assert refusal.value.code == "untracked_money_restricted"
 
 
+async def test_closing_an_account_sends_the_actor_and_the_key_without_a_body(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    response = updated_account(account("Visa", 0, is_closed=True) | {"id": VISA_ID})
+    check_response("closeAccount", response)
+    route = respx_mock.post(f"{VISA_URL}/close").mock(return_value=response)
+
+    closed = await http_backend.close_account(
+        ANA, Id(UUID(VISA_ID)), idempotency_key="tg:5550001:7"
+    )
+
+    request = route.calls.last.request
+    check_request("closeAccount", request)
+    assert request.headers["Authorization"] == "Bearer channel-key"
+    assert request.headers["Kitty-Actor"] == "5550001"
+    assert request.headers["Kitty-Actor-Username"] == "ana_berlin"
+    assert request.headers["Idempotency-Key"] == "tg:5550001:7"
+    assert request.content == b""
+    assert closed.model_dump(mode="json") == response.json()
+
+
+async def test_reopening_an_account_sends_the_actor_and_the_key_without_a_body(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    response = updated_account(account("Visa", 0) | {"id": VISA_ID})
+    check_response("reopenAccount", response)
+    route = respx_mock.post(f"{VISA_URL}/reopen").mock(return_value=response)
+
+    reopened = await http_backend.reopen_account(
+        ANA, Id(UUID(VISA_ID)), idempotency_key="tg:5550001:7"
+    )
+
+    request = route.calls.last.request
+    check_request("reopenAccount", request)
+    assert request.headers["Authorization"] == "Bearer channel-key"
+    assert request.headers["Kitty-Actor"] == "5550001"
+    assert request.headers["Kitty-Actor-Username"] == "ana_berlin"
+    assert request.headers["Idempotency-Key"] == "tg:5550001:7"
+    assert request.content == b""
+    assert reopened.model_dump(mode="json") == response.json()
+
+
+async def test_a_refused_close_says_why(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    response = problem(409, "account_not_empty")
+    check_response("closeAccount", response)
+    respx_mock.post(f"{VISA_URL}/close").mock(return_value=response)
+
+    with pytest.raises(BackendError) as refusal:
+        await http_backend.close_account(ANA, Id(UUID(VISA_ID)), idempotency_key="tg:5550001:7")
+
+    assert refusal.value.code == "account_not_empty"
+
+
 @pytest.mark.parametrize(
     ("refusal", "exception"),
     [
