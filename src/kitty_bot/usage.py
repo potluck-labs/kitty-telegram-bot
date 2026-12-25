@@ -131,6 +131,10 @@ def _explain(problem: DraftProblem) -> str:
         case NameProblemKind.UNKNOWN_MEMBER:
             closest = _closest(problem.candidates)
             return f"No Member is named {typed}. Type the whole name or username.{closest}"
+        case NameProblemKind.UNKNOWN_TIME_ZONE:
+            return f"No time zone is named {typed}.{_closest(problem.candidates)}"
+        case NameProblemKind.UTC_OFFSET:
+            return "UTC offsets don't follow summer time. Send a city, such as /timezone lisbon."
         case NameProblemKind.SEVERAL_MATCHES:
             names = problem.candidates
             rename = "" if _name_with_its_own_key(names) else f" {_RENAME_ONE}"

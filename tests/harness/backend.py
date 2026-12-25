@@ -64,6 +64,9 @@ DIRECTORY = httpx.Response(
 )
 
 ACCEPTED_NOTICE = httpx.Response(204, headers={"Kitty-API-Version": "1.1.0"})
+CHANGED_TIME_ZONE = httpx.Response(
+    204, headers={"Kitty-API-Version": document()["info"]["version"]}
+)
 
 
 def accounts(*listed: dict[str, object]) -> httpx.Response:
@@ -121,6 +124,7 @@ class FakeBackend:
         self.calls: list[str] = []
         self._sign_up_error: Refusal | None = None
         self._acceptance_error: Refusal | None = None
+        self._time_zone_error: Refusal | None = None
         self._directory: Directory | Refusal = Directory.model_validate_json(DIRECTORY.content)
         self.answer_accounts(account("Bank", 15000, is_default=True), untracked_money(0))
         self.answer_health(document()["info"]["version"])
@@ -167,10 +171,14 @@ class FakeBackend:
         check_response("getDirectory", response)
         self._directory = failure(response)
 
+    def refuse_time_zone(self, response: httpx.Response) -> None:
+        check_response("setTimeZone", response)
+        self._time_zone_error = failure(response)
+
     def stop_answering(self) -> None:
         no_answer = BackendError("the backend didn't answer")
         self._health = self._privacy_notice = self._directory = self._accounts = no_answer
-        self._sign_up_error = self._acceptance_error = no_answer
+        self._sign_up_error = self._acceptance_error = self._time_zone_error = no_answer
 
     async def get_health(self) -> Health:
         self.calls.append("getHealth")
@@ -203,6 +211,11 @@ class FakeBackend:
         if isinstance(self._directory, Exception):
             raise self._directory
         return self._directory
+
+    async def set_time_zone(self, actor: Actor, *, time_zone: str, idempotency_key: str) -> None:
+        self.calls.append("setTimeZone")
+        if self._time_zone_error is not None:
+            raise self._time_zone_error
 
     async def list_accounts(self, actor: Actor) -> list[Account]:
         self.calls.append("listAccounts")

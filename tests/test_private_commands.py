@@ -7,6 +7,8 @@ from aiogram.types import Message
 
 from kitty_bot import private_commands
 from kitty_bot.accounts import show_accounts
+from kitty_bot.command_call import CommandCall
+from kitty_bot.drafts import AccountDraft
 from kitty_bot.private_commands import PrivateCommand
 from tests.harness.backend import FakeBackend, problem
 from tests.harness.logs import LogOutput
@@ -31,6 +33,21 @@ async def test_a_command_that_names_this_bot_runs(
 
     [reply] = sent(telegram)
     assert reply.text.startswith("Bank €150.00")
+
+
+async def test_a_handler_gets_an_idempotency_key_made_from_the_chat_and_the_message(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def show_key(call: CommandCall[AccountDraft]) -> str:
+        return call.idempotency_key
+
+    command = PrivateCommand("account", "See your Accounts", {None: show_key})
+    monkeypatch.setattr(private_commands, "PRIVATE_CHAT_COMMANDS", (command,))
+
+    await send("/account", bot, backend)
+
+    [reply] = sent(telegram)
+    assert reply.text == "tg:5550001:7"
 
 
 @pytest.mark.parametrize("text", ["/timezone lisbon", "/accounts", "our /account", "37 lidl"])

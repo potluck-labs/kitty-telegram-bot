@@ -8,6 +8,7 @@ only the refusals that have their own reply, and raises the others again.
 import logging
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from aiogram import Router
@@ -21,6 +22,7 @@ from kitty_bot.command_call import CommandCall
 from kitty_bot.drafts import AccountAction, AccountDraft, Draft
 from kitty_bot.parser import parse_command
 from kitty_bot.privacy_notice import BACKEND_FAILED
+from kitty_bot.timezone_command import show_or_set_time_zone
 from kitty_bot.usage import usage_reply
 
 logger = logging.getLogger(__name__)
@@ -44,6 +46,7 @@ class PrivateCommand:
 # `/start` shows this list, so it must never name a command that doesn't work yet.
 PRIVATE_CHAT_COMMANDS: tuple[PrivateCommand, ...] = (
     PrivateCommand("account", "See your Accounts", {None: show_accounts}),
+    PrivateCommand("timezone", "See or change your time zone", {None: show_or_set_time_zone}),
 )
 
 
@@ -82,6 +85,7 @@ async def answer_command(
     command: PrivateCommand,
     event_from_user: User,
     backend: BackendClient,
+    clock: Callable[[], datetime],
 ) -> None:
     """Run the handler of the command, and reply with what it returns."""
     action = draft.action if isinstance(draft, AccountDraft) else None
@@ -93,7 +97,7 @@ async def answer_command(
     if draft.problems:
         await message.answer(usage_reply(draft))
         return
-    call = CommandCall(draft, message, actor_of(event_from_user), backend)
+    call = CommandCall(draft, message, actor_of(event_from_user), clock, backend)
     try:
         reply = await handler(call)
     except BackendError as error:
