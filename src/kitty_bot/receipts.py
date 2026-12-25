@@ -10,8 +10,12 @@ from kitty_bot.channel_api.models import (
     TransactionAccount,
     TransferTransaction,
 )
+from kitty_bot.utf16 import cut
 
 FROM_UNTRACKED = "From Untracked money. Add your Accounts with /account new."
+
+# Telegram refuses a message over 4096 UTF-16 code units, and nothing else limits a Merchant.
+_MOST_MERCHANT_UNITS = 200
 
 
 def write_receipt(transaction: Transaction) -> str:
@@ -38,7 +42,7 @@ def write_receipt(transaction: Transaction) -> str:
 def _expense(expense: ExpenseTransaction) -> list[str]:
     line = f"Expense {format_cents(expense.amount.root)} for {expense.category.name}"
     if expense.merchant:
-        line += f" at {expense.merchant}"
+        line += f" at {cut(expense.merchant, _MOST_MERCHANT_UNITS)}"
     if account := _own_account(expense):
         line += f" from {_account(account)}"
     return [line]

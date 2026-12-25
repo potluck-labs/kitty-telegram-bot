@@ -1,6 +1,7 @@
 """The receipt of a Transaction that the backend recorded."""
 
 import pytest
+from aiogram.utils.formatting import sizeof
 
 from kitty_bot.channel_api.models import Transaction
 from kitty_bot.receipts import write_receipt
@@ -68,6 +69,35 @@ def test_the_receipt_of_an_income(item: dict[str, object], text: str) -> None:
 )
 def test_the_receipt_of_an_expense(item: dict[str, object], text: str) -> None:
     assert write_receipt(Transaction.model_validate(item)) == text
+
+
+def test_a_merchant_of_200_characters_is_not_shortened() -> None:
+    merchant = "x" * 200
+
+    receipt = write_receipt(Transaction.model_validate(expense("Rent", BANK, merchant=merchant)))
+
+    assert receipt == f"Expense €50.00 for Rent at {merchant} from Bank\n20 Nov 2026"
+
+
+def test_the_longest_receipt_fits_in_one_message() -> None:
+    """Telegram counts UTF-16 code units, and an emoji has two."""
+    emoji = "\N{MONEY BAG}"
+    item = expense(
+        emoji * 32,
+        account(emoji * 64, 0, is_closed=True),
+        amount=99_999_999_999,
+        # The longest that a message has room for.
+        merchant=emoji * 2048,
+        note=emoji * 200,
+    )
+
+    receipt = write_receipt(Transaction.model_validate(item))
+
+    assert sizeof(receipt) <= 4096
+    assert receipt == (
+        f"Expense €999,999,999.99 for {emoji * 32} at {emoji * 100}… from {emoji * 64} (closed)\n"
+        f"20 Nov 2026\nNote: {emoji * 200}"
+    )
 
 
 @pytest.mark.parametrize(

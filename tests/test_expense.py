@@ -153,6 +153,20 @@ async def test_an_expense_with_a_date_and_a_time_happened_then_in_the_time_zone_
     assert reply.text == "Expense €12.00 for Groceries from Cash\n18 Nov 2026"
 
 
+async def test_a_long_merchant_is_recorded_in_full_and_shortened_in_the_receipt(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    merchant = "x" * 4000
+    backend.answer_transaction(expense("Groceries", CASH, amount=1200, merchant=merchant))
+
+    await send(f"/expense 12 groceries at:{merchant}", bot, backend)
+
+    body = request_body("Groceries", 1200, merchant=merchant)
+    assert backend.writes == [Write(body, "tg:5550001:7")]
+    [reply] = sent(telegram)
+    assert reply.text == f"Expense €12.00 for Groceries at {'x' * 200}… from Cash\n20 Nov 2026"
+
+
 USAGE = (
     "\n\nUsage: /expense <amount> <category> [at:] [by:] [from:] [split:] [in:] [on:] [note:]\n"
     "Example: /expense 36.90 eating-out at:Pizza Hut on:20.11 18:30"
