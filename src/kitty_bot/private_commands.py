@@ -45,7 +45,10 @@ type Handler = Callable[[CommandCall[Any]], Awaitable[str]]
 
 @dataclass(frozen=True)
 class PrivateCommand:
-    """A command that works in the private chat. The reply to `/start` shows the description."""
+    """A command that works in the private chat.
+
+    The menu of the private chat and the reply to `/start` show the description.
+    """
 
     name: str
     description: str
@@ -54,15 +57,16 @@ class PrivateCommand:
     handlers: Mapping[AccountAction | None, Handler]
 
 
-# A ticket that makes a command or an action work adds it here, and nowhere else. The reply to
-# `/start` shows this list, so it must never name a command that doesn't work yet.
+# A ticket that makes a command or an action work adds it here, and nowhere else. The menu of the
+# private chat and the reply to `/start` show this list, in this order, so it must never name a
+# command that doesn't work yet.
 PRIVATE_CHAT_COMMANDS: tuple[PrivateCommand, ...] = (
     PrivateCommand("expense", "Record money that you spent", {None: record_expense}),
     PrivateCommand(
-        "income", "Record money that enters an Account from outside", {None: record_income}
+        "transfer", "Record money moved between two of your Accounts", {None: record_transfer}
     ),
     PrivateCommand(
-        "transfer", "Record money moved between two of your Accounts", {None: record_transfer}
+        "income", "Record money that enters an Account from outside", {None: record_income}
     ),
     PrivateCommand(
         "account",
