@@ -9,7 +9,6 @@ from aiogram import Bot
 from aiogram.methods import SendMessage
 from aiogram.types import Message
 
-from kitty_bot import private_commands
 from kitty_bot.backend import HttpBackendClient
 from kitty_bot.private_commands import PrivateCommand
 from tests.harness.backend import BACKEND_URL, DIRECTORY, FakeBackend, problem
@@ -48,16 +47,15 @@ async def test_start_in_a_private_chat_shows_the_notice_with_an_agree_button(
 
 
 async def test_start_from_a_user_lists_the_commands_that_work(
-    bot: Bot, telegram: FakeTelegram, monkeypatch: pytest.MonkeyPatch
+    bot: Bot, telegram: FakeTelegram
 ) -> None:
-    listed = (
+    commands = (
         PrivateCommand("expense", "Record an expense", {}),
         PrivateCommand("account", "See your Accounts", {}),
     )
-    monkeypatch.setattr(private_commands, "PRIVATE_CHAT_COMMANDS", listed)
     backend = FakeBackend()
 
-    await send("/start", bot, backend)
+    await send("/start", bot, backend, commands=commands)
 
     assert backend.calls == ["getDirectory"]
     [reply] = sent(telegram)

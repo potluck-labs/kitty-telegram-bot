@@ -1,7 +1,8 @@
 """The dispatcher, and the first handler that every update goes through."""
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any
 
 from aiogram import BaseMiddleware, Dispatcher
@@ -12,7 +13,12 @@ from kitty_bot.backend import BackendClient
 from kitty_bot.commands import names_another_bot
 from kitty_bot.edited_commands import edited_commands_router, is_edit_to_answer
 from kitty_bot.privacy_notice import AgreeToNewNotice, privacy_notice_router
-from kitty_bot.private_commands import private_commands_router, read_private_command
+from kitty_bot.private_commands import (
+    PRIVATE_CHAT_COMMANDS,
+    PrivateCommand,
+    private_commands_router,
+    read_private_command,
+)
 from kitty_bot.private_only import is_private_only_in_group, private_only_router
 from kitty_bot.sign_up import (
     AgreeToSignUp,
@@ -25,7 +31,7 @@ from kitty_bot.taps import is_tap_with
 BUTTON_DATA = (AgreeToSignUp, AgreeToSignUpForCommand, AgreeToNewNotice)
 
 
-def bot_acts_on(update: Update) -> bool:
+def bot_acts_on(update: Update, commands: Iterable[PrivateCommand]) -> bool:
     """Say if the bot does something with this update. It drops every other one (ADR 0008).
 
     A ticket that adds a handler adds its updates here. A command in the private chat needs
@@ -39,7 +45,7 @@ def bot_acts_on(update: Update) -> bool:
         return False
     return (
         is_private_start(update.message)
-        or bool(read_private_command(update.message))
+        or bool(read_private_command(update.message, commands))
         or is_private_only_in_group(update.message)
     )
 
@@ -77,12 +83,19 @@ def build_dispatcher(
     backend: BackendClient,
     *,
     clock: Callable[[], datetime] = utc_now,
-    acts_on: Callable[[Update], bool] = bot_acts_on,
+    commands: Sequence[PrivateCommand] = PRIVATE_CHAT_COMMANDS,
+    acts_on: Callable[[Update], bool] | None = None,
 ) -> Dispatcher:
-    """Build the dispatcher. Handlers get `backend` and `clock` as arguments with those names."""
+    """Build the dispatcher.
+
+    Handlers and filters get `backend`, `clock`, and `commands` as arguments with those names.
+    Without `acts_on`, the bot drops every update that `bot_acts_on` doesn't let through.
+    """
     # aiogram's FSM middleware would read the storage before the first handler runs.
-    dispatcher = Dispatcher(disable_fsm=True, backend=backend, clock=clock)
-    dispatcher.update.outer_middleware(FirstHandler(allowed_users, acts_on))
+    dispatcher = Dispatcher(disable_fsm=True, backend=backend, clock=clock, commands=commands)
+    dispatcher.update.outer_middleware(
+        FirstHandler(allowed_users, acts_on or partial(bot_acts_on, commands=commands))
+    )
     dispatcher.include_routers(
         sign_up_router(),
         privacy_notice_router(),

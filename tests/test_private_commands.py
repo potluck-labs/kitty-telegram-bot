@@ -5,7 +5,6 @@ from aiogram import Bot
 from aiogram.methods import SendMessage
 from aiogram.types import Message
 
-from kitty_bot import private_commands
 from kitty_bot.accounts import show_accounts
 from kitty_bot.command_call import CommandCall
 from kitty_bot.drafts import AccountDraft
@@ -17,11 +16,12 @@ from tests.harness.updates import assert_no_trace, message, send, sent
 
 
 @pytest.fixture(autouse=True)
-def only_the_account_list_works(telegram: FakeTelegram, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep one command with one action, so a later action doesn't change these tests."""
+def canned_answers(telegram: FakeTelegram) -> None:
     telegram.answer(SendMessage, Message.model_validate(message(None)))
-    listed = (PrivateCommand("account", "See your Accounts", {None: show_accounts}),)
-    monkeypatch.setattr(private_commands, "PRIVATE_CHAT_COMMANDS", listed)
+
+
+# One command with one action, so a later action doesn't change these tests.
+COMMANDS = (PrivateCommand("account", "See your Accounts", {None: show_accounts}),)
 
 
 async def test_a_command_that_names_this_bot_runs(
@@ -29,22 +29,21 @@ async def test_a_command_that_names_this_bot_runs(
 ) -> None:
     await start_up(bot, telegram)
 
-    await send("/account@Kitty_Test_Bot", bot, backend)
+    await send("/account@Kitty_Test_Bot", bot, backend, commands=COMMANDS)
 
     [reply] = sent(telegram)
     assert reply.text.startswith("Bank €150.00")
 
 
 async def test_a_handler_gets_an_idempotency_key_made_from_the_chat_and_the_message(
-    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, monkeypatch: pytest.MonkeyPatch
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend
 ) -> None:
     async def show_key(call: CommandCall[AccountDraft]) -> str:
         return call.idempotency_key
 
     command = PrivateCommand("account", "See your Accounts", {None: show_key})
-    monkeypatch.setattr(private_commands, "PRIVATE_CHAT_COMMANDS", (command,))
 
-    await send("/account", bot, backend)
+    await send("/account", bot, backend, commands=(command,))
 
     [reply] = sent(telegram)
     assert reply.text == "tg:5550001:7"
@@ -54,7 +53,7 @@ async def test_a_handler_gets_an_idempotency_key_made_from_the_chat_and_the_mess
 async def test_a_message_with_no_command_that_works_leaves_no_trace(
     text: str, bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
 ) -> None:
-    await send(text, bot, backend)
+    await send(text, bot, backend, commands=COMMANDS)
 
     assert_no_trace(telegram, backend, logs)
 
@@ -62,7 +61,7 @@ async def test_a_message_with_no_command_that_works_leaves_no_trace(
 async def test_a_command_with_a_problem_gets_the_usage_reply_and_no_backend_request(
     bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
 ) -> None:
-    await send("/account bank", bot, backend)
+    await send("/account bank", bot, backend, commands=COMMANDS)
 
     [reply] = sent(telegram)
     assert reply.text.startswith('"bank" is not something /account does.')
@@ -75,7 +74,7 @@ async def test_a_command_with_a_problem_gets_the_usage_reply_and_no_backend_requ
 async def test_an_action_that_does_not_work_yet_says_so(
     text: str, bot: Bot, telegram: FakeTelegram, backend: FakeBackend
 ) -> None:
-    await send(text, bot, backend)
+    await send(text, bot, backend, commands=COMMANDS)
 
     [reply] = sent(telegram)
     assert reply.text == "/account close doesn't work yet."
@@ -88,7 +87,7 @@ async def test_a_command_from_an_unknown_person_shows_the_notice(
     backend.refuse_accounts(problem(403, "actor_not_registered"))
     backend.answer_privacy_notice(3, "Kitty keeps your name.")
 
-    await send("/account", bot, backend)
+    await send("/account", bot, backend, commands=COMMANDS)
 
     assert backend.calls == ["listAccounts", "getPrivacyNotice"]
     [notice] = sent(telegram)
@@ -102,7 +101,7 @@ async def test_a_command_from_a_user_who_must_accept_a_new_notice_shows_it(
     backend.refuse_accounts(problem(403, "notice_not_accepted", current_version=4))
     backend.answer_privacy_notice(4, "Kitty keeps your name.")
 
-    await send("/account", bot, backend)
+    await send("/account", bot, backend, commands=COMMANDS)
 
     [notice] = sent(telegram)
     assert buttons(notice) == [("I agree", "accept_notice:4")]
@@ -113,7 +112,7 @@ async def test_a_command_that_the_backend_fails_gets_a_short_error_and_a_warning
 ) -> None:
     backend.refuse_accounts(problem(400, "invalid_request"))
 
-    await send("/account", bot, backend)
+    await send("/account", bot, backend, commands=COMMANDS)
 
     [error] = sent(telegram)
     assert error.text == "Something went wrong on our side. Please send your command again shortly."
