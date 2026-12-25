@@ -29,7 +29,7 @@ def answer(status: int, body: object = None) -> httpx.Response:
 
 CREATED_USER = httpx.Response(
     201,
-    headers={"Kitty-API-Version": "1.1.0"},
+    headers={"Kitty-API-Version": "1.2.0"},
     json={
         "user_id": "01890a5d-ac96-774b-bcce-b302099a8057",
         "personal_group": {"id": "01890a5d-ac96-774b-bcce-b302099a8058", "name": "Ana"},
@@ -38,7 +38,7 @@ CREATED_USER = httpx.Response(
 
 DIRECTORY = httpx.Response(
     200,
-    headers={"Kitty-API-Version": "1.1.0"},
+    headers={"Kitty-API-Version": "1.2.0"},
     json={
         "user_id": "01890a5d-ac96-774b-bcce-b302099a8057",
         "time_zone": "Europe/Berlin",
@@ -72,7 +72,7 @@ DIRECTORY = httpx.Response(
     },
 )
 
-ACCEPTED_NOTICE = httpx.Response(204, headers={"Kitty-API-Version": "1.1.0"})
+ACCEPTED_NOTICE = httpx.Response(204, headers={"Kitty-API-Version": "1.2.0"})
 CHANGED_TIME_ZONE = answer(204)
 
 
@@ -129,7 +129,7 @@ def problem(
         body["errors"] = [{"field": name, "code": why} for name, why in field_codes.items()]
     return httpx.Response(
         status,
-        headers={"Kitty-API-Version": "1.1.0", "Content-Type": "application/problem+json"},
+        headers={"Kitty-API-Version": "1.2.0", "Content-Type": "application/problem+json"},
         json=body,
     )
 
