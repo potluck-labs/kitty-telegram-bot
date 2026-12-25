@@ -1,10 +1,10 @@
 """The actions of `/account`."""
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 
-from kitty_bot.amounts import format_cents
+from kitty_bot.amounts import format_cents, type_cents
 from kitty_bot.backend import BackendError
-from kitty_bot.channel_api.models import Account, DirectoryAccount
+from kitty_bot.channel_api.models import Account, DirectoryAccount, Id
 from kitty_bot.command_call import CommandCall
 from kitty_bot.drafts import AccountDraft, DraftProblem, NameProblemKind, required
 from kitty_bot.match_key import as_one_word, match_key
@@ -15,6 +15,7 @@ NO_ACCOUNTS = "You have no Accounts yet. Add one with /account new <name> [openi
 NAME_RESERVED = "The name untracked is reserved for Untracked money. Choose another name."
 NAME_INVALID = "An Account name needs a letter or digit, and at most 64 characters."
 UNTRACKED_RESTRICTED = "Untracked money can't be renamed and has no opening balance."
+UNTRACKED_STAYS_OPEN = "Untracked money can never be closed."
 LIMIT_REACHED = "You can have at most 20 Accounts, so this one wasn't added."
 
 
@@ -63,7 +64,9 @@ async def rename_account(call: CommandCall[AccountDraft]) -> str:
     typed_account = required(call.draft.account)
     new_name = required(call.draft.new_name)
     directory = await call.backend.get_directory(call.actor)
-    account = _account_or_reply(find_account(directory, typed_account), call.draft)
+    account = _account_or_reply(
+        find_account(directory, typed_account), call.draft, untracked=UNTRACKED_RESTRICTED
+    )
     if isinstance(account, str):
         return account
     # The Account can keep its own match key, so that `visa` can become `VISA`.
@@ -88,7 +91,9 @@ async def change_opening_balance(call: CommandCall[AccountDraft]) -> str:
     typed_account = required(call.draft.account)
     cents = required(call.draft.opening_balance)
     directory = await call.backend.get_directory(call.actor)
-    account = _account_or_reply(find_open_account(directory, typed_account), call.draft)
+    account = _account_or_reply(
+        find_open_account(directory, typed_account), call.draft, untracked=UNTRACKED_RESTRICTED
+    )
     if isinstance(account, str):
         return account
     try:
@@ -102,15 +107,82 @@ async def change_opening_balance(call: CommandCall[AccountDraft]) -> str:
     return f"{updated.name} now opens at {format_cents(cents)}."
 
 
+async def close_account(call: CommandCall[AccountDraft]) -> str:
+    """Close an Account at zero. An Account that is closed already stays closed."""
+    typed_account = required(call.draft.account)
+    directory = await call.backend.get_directory(call.actor)
+    account = _account_or_reply(
+        find_account(directory, typed_account), call.draft, untracked=UNTRACKED_STAYS_OPEN
+    )
+    if isinstance(account, str):
+        return account
+    try:
+        closed = await call.backend.close_account(
+            call.actor, account.id, idempotency_key=call.idempotency_key
+        )
+    except BackendError as error:
+        if error.code == "untracked_money_restricted":
+            return UNTRACKED_STAYS_OPEN
+        if error.code == "default_account":
+            return _choose_another_default(account.name)
+        if error.code == "account_not_empty":
+            listed = await call.backend.list_accounts(call.actor)
+            if reply := _reply_if_not_empty(account.id, listed):
+                return reply
+        raise
+    return f"{closed.name} is closed."
+
+
+async def reopen_account(call: CommandCall[AccountDraft]) -> str:
+    """Open a Closed Account again. An Account that is open already stays open."""
+    typed_account = required(call.draft.account)
+    directory = await call.backend.get_directory(call.actor)
+    account = _account_or_reply(
+        find_account(directory, typed_account), call.draft, untracked=UNTRACKED_STAYS_OPEN
+    )
+    if isinstance(account, str):
+        return account
+    reopened = await call.backend.reopen_account(
+        call.actor, account.id, idempotency_key=call.idempotency_key
+    )
+    return f"{reopened.name} is open again."
+
+
 def _account_or_reply(
-    found: DirectoryAccount | DraftProblem, draft: AccountDraft
+    found: DirectoryAccount | DraftProblem, draft: AccountDraft, *, untracked: str
 ) -> DirectoryAccount | str:
-    """Give the Account to change, or the reply that says why the command can't change it."""
+    """Give the Account to change, or the reply that says why the command can't change it.
+
+    `untracked` is the reply when the command names Untracked money.
+    """
     if not isinstance(found, DraftProblem):
         return found
     if found.kind is NameProblemKind.UNTRACKED_MONEY:
-        return UNTRACKED_RESTRICTED
+        return untracked
     return usage_reply(draft, found)
+
+
+def _reply_if_not_empty(account_id: Id, accounts: Sequence[Account]) -> str | None:
+    """Say what brings an Account to zero, or give `None` if it has reached zero since."""
+    account = next((account for account in accounts if account.id == account_id), None)
+    default = next((account for account in accounts if account.is_default), None)
+    if account is None or default is None or not account.balance.root:
+        return None
+    if account.is_default:
+        return _choose_another_default(account.name)
+    cents = account.balance.root
+    giver, receiver = (account, default) if cents > 0 else (default, account)
+    transfer = (
+        f"/transfer {type_cents(abs(cents))} {as_one_word(giver.name)} {as_one_word(receiver.name)}"
+    )
+    return (
+        f"{account.name} holds {format_cents(cents)}, and only an Account at zero can be closed."
+        f" Send {transfer} first."
+    )
+
+
+def _choose_another_default(name: str) -> str:
+    return f"{name} is your Default Account. Choose another with /account default <name> first."
 
 
 def _reply_if_unusable(name: str, accounts: Iterable[DirectoryAccount]) -> str | None:

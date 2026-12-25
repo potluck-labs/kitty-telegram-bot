@@ -8,7 +8,13 @@ from aiogram import Bot
 from aiogram.methods import SendMessage
 from aiogram.types import Message
 
-from kitty_bot.accounts import add_account, change_opening_balance, rename_account
+from kitty_bot.accounts import (
+    add_account,
+    change_opening_balance,
+    close_account,
+    rename_account,
+    reopen_account,
+)
 from kitty_bot.backend import Actor
 from kitty_bot.command_call import CommandCall
 from kitty_bot.dispatcher import utc_now
@@ -434,6 +440,191 @@ async def test_an_opening_balance_that_the_backend_refuses_says_what_went_wrong(
 
 
 @pytest.mark.usefixtures("four_accounts")
+async def test_an_account_at_zero_is_closed(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    backend.answer_account_close(account("Cash", 0, is_closed=True))
+
+    await send("/account close cash", bot, backend)
+
+    assert backend.calls == ["getDirectory", "closeAccount"]
+    assert backend.writes == [Write(None, "tg:5550001:7", str(CASH["id"]))]
+    [reply] = sent(telegram)
+    assert reply.text == "Cash is closed."
+
+
+@pytest.mark.parametrize(
+    ("name", "balance", "reply_text"),
+    [
+        pytest.param(
+            "Revolut",
+            4000,
+            "Revolut holds €40.00, and only an Account at zero can be closed."
+            " Send /transfer 40 revolut bank first.",
+            id="above zero",
+        ),
+        pytest.param(
+            "Revolut",
+            -1200,
+            "Revolut holds \N{MINUS SIGN}€12.00, and only an Account at zero can be closed."
+            " Send /transfer 12 bank revolut first.",
+            id="below zero",
+        ),
+        pytest.param(
+            "Credit card",
+            123_450,
+            "Credit card holds €1,234.50, and only an Account at zero can be closed."
+            " Send /transfer 1234.50 credit-card bank first.",
+            id="name of two words and an amount with cents",
+        ),
+    ],
+)
+async def test_an_account_with_money_or_debt_gets_the_transfer_that_brings_it_to_zero(
+    name: str,
+    balance: int,
+    reply_text: str,
+    bot: Bot,
+    telegram: FakeTelegram,
+    backend: FakeBackend,
+    logs: LogOutput,
+) -> None:
+    listed = (CASH, account(name, balance), BANK, untracked_money(0))
+    backend.answer_directory_accounts(*listed)
+    backend.answer_accounts(*listed)
+    backend.refuse_account_close(problem(409, "account_not_empty"))
+
+    await send(f"/account close {name.replace(' ', '-')}", bot, backend)
+
+    assert backend.calls == ["getDirectory", "closeAccount", "listAccounts"]
+    [reply] = sent(telegram)
+    assert reply.text == reply_text
+    assert logs.getvalue() == ""
+
+
+@pytest.mark.usefixtures("four_accounts")
+@pytest.mark.parametrize(
+    "code",
+    [
+        "default_account",
+        # The contract doesn't say which refusal wins when the Default Account holds money.
+        "account_not_empty",
+    ],
+)
+async def test_the_default_account_cannot_be_closed_until_another_one_is_chosen(
+    code: str, bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
+) -> None:
+    backend.answer_accounts(BANK, CASH, untracked_money(0))
+    backend.refuse_account_close(problem(409, code))
+
+    await send("/account close bank", bot, backend)
+
+    [reply] = sent(telegram)
+    assert reply.text == (
+        "Bank is your Default Account. Choose another with /account default <name> first."
+    )
+    assert logs.getvalue() == ""
+
+
+UNTRACKED_STAYS_OPEN = "Untracked money can never be closed."
+
+
+@pytest.mark.usefixtures("four_accounts")
+@pytest.mark.parametrize("text", ["/account close untracked", "/account reopen untracked"])
+async def test_untracked_money_is_never_closed_so_the_backend_gets_no_write(
+    text: str, bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    await send(text, bot, backend)
+
+    assert backend.calls == ["getDirectory"]
+    [reply] = sent(telegram)
+    assert reply.text == UNTRACKED_STAYS_OPEN
+
+
+@pytest.mark.usefixtures("four_accounts")
+async def test_a_close_that_the_backend_refuses_for_untracked_money_says_so(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
+) -> None:
+    backend.refuse_account_close(problem(409, "untracked_money_restricted"))
+
+    await send("/account close cash", bot, backend)
+
+    [reply] = sent(telegram)
+    assert reply.text == UNTRACKED_STAYS_OPEN
+    assert logs.getvalue() == ""
+
+
+@pytest.mark.usefixtures("four_accounts")
+async def test_an_account_that_reached_zero_after_the_refusal_gets_the_short_error(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
+) -> None:
+    backend.answer_accounts(BANK, CASH, untracked_money(0))
+    backend.refuse_account_close(problem(409, "account_not_empty"))
+
+    await send("/account close cash", bot, backend)
+
+    [reply] = sent(telegram)
+    assert reply.text == BACKEND_FAILED
+    assert logs.messages("WARNING") == ["A command failed"]
+
+
+@pytest.mark.usefixtures("four_accounts")
+async def test_a_closed_account_is_open_again(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    backend.answer_account_reopen(account("Revolut", 0))
+
+    await send("/account reopen revolut", bot, backend)
+
+    assert backend.calls == ["getDirectory", "reopenAccount"]
+    assert backend.writes == [Write(None, "tg:5550001:7", str(REVOLUT["id"]))]
+    [reply] = sent(telegram)
+    assert reply.text == "Revolut is open again."
+
+
+@pytest.mark.usefixtures("four_accounts")
+async def test_closing_a_closed_account_or_reopening_an_open_one_is_no_problem(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    backend.answer_account_close(REVOLUT)
+    backend.answer_account_reopen(CASH)
+
+    await send("/account close revolut", bot, backend)
+    await send("/account reopen cash", bot, backend)
+
+    assert [reply.text for reply in sent(telegram)] == ["Revolut is closed.", "Cash is open again."]
+
+
+@pytest.mark.usefixtures("four_accounts")
+@pytest.mark.parametrize("action", ["close", "reopen"])
+async def test_an_unknown_account_to_close_or_reopen_is_a_problem_before_the_write(
+    action: str, bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    await send(f"/account {action} viza", bot, backend)
+
+    assert backend.calls == ["getDirectory"]
+    [reply] = sent(telegram)
+    assert reply.text == (
+        'No Account is named "viza". The closest are Visa, Bank, Cash, and Revolut.\n\n'
+        f"Usage: /account {action} <name>\n"
+        f"Example: /account {action} revolut"
+    )
+
+
+@pytest.mark.usefixtures("four_accounts")
+async def test_a_close_or_reopen_that_fails_for_another_reason_gets_the_short_error(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
+) -> None:
+    backend.refuse_account_close(problem(422, "idempotency_key_reused"))
+    backend.refuse_account_reopen(problem(422, "idempotency_key_reused"))
+
+    await send("/account close cash", bot, backend)
+    await send("/account reopen revolut", bot, backend)
+
+    assert [reply.text for reply in sent(telegram)] == [BACKEND_FAILED, BACKEND_FAILED]
+    assert logs.messages("WARNING") == ["A command failed", "A command failed"]
+
+
+@pytest.mark.usefixtures("four_accounts")
 @pytest.mark.parametrize("text", ["/account rename visa credit-card", "/account opening visa 40"])
 async def test_a_change_that_fails_for_another_reason_gets_the_short_error(
     text: str, bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
@@ -472,6 +663,8 @@ async def test_a_change_that_fails_for_another_reason_gets_the_short_error(
             AccountDraft(action=AccountAction.OPENING, opening_balance=4000),
             id="opening without an account",
         ),
+        pytest.param(close_account, AccountDraft(action=AccountAction.CLOSE), id="close"),
+        pytest.param(reopen_account, AccountDraft(action=AccountAction.REOPEN), id="reopen"),
     ],
 )
 async def test_a_draft_that_lacks_a_required_argument_is_an_error_and_not_a_write(

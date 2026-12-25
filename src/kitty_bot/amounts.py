@@ -51,6 +51,12 @@ def format_cents(cents: int) -> str:
     return f"{minus}€{euros:,}.{decimals:02}"
 
 
+def type_cents(cents: int) -> str:
+    """Write an amount above zero the way a command needs it, such as `40` or `1234.50`."""
+    euros, decimals = divmod(cents, 100)
+    return f"{euros}.{decimals:02}" if decimals else f"{euros}"
+
+
 def _read_cents(text: str) -> int | AmountProblem:
     number = _EURO_SIGN.sub(r"\1", text, count=1)
     match = _AMOUNT.fullmatch(number)
