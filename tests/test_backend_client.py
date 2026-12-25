@@ -17,7 +17,7 @@ from kitty_bot.backend import (
     HttpBackendClient,
     NoticeNotAccepted,
 )
-from kitty_bot.channel_api.models import NoticeVersion, PrivacyNotice
+from kitty_bot.channel_api.models import Account, NoticeVersion, PrivacyNotice
 from tests.harness.backend import (
     ACCEPTED_NOTICE,
     BACKEND_URL,
@@ -26,6 +26,7 @@ from tests.harness.backend import (
     DIRECTORY,
     account,
     accounts,
+    created_account,
     problem,
     untracked_money,
 )
@@ -317,6 +318,71 @@ async def test_accounts_the_bot_cannot_read_are_a_backend_error(
 
     with pytest.raises(BackendError):
         await http_backend.list_accounts(ANA)
+
+
+async def add_visa(backend: HttpBackendClient) -> Account:
+    return await backend.create_account(
+        ANA, name="visa", opening_balance=-32000, idempotency_key="tg:5550001:7"
+    )
+
+
+async def test_a_new_account_sends_the_actor_the_key_the_name_and_the_cents(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    response = created_account(account("visa", -32000))
+    check_response("createAccount", response)
+    route = respx_mock.post(f"{BACKEND_URL}/v1/me/accounts").mock(return_value=response)
+
+    created = await add_visa(http_backend)
+
+    request = route.calls.last.request
+    check_request("createAccount", request)
+    assert request.headers["Authorization"] == "Bearer channel-key"
+    assert request.headers["Kitty-Actor"] == "5550001"
+    assert request.headers["Kitty-Actor-Username"] == "ana_berlin"
+    assert request.headers["Idempotency-Key"] == "tg:5550001:7"
+    assert json.loads(request.content) == {"name": "visa", "opening_balance": -32000}
+    assert created.model_dump(mode="json") == response.json()
+
+
+@pytest.mark.parametrize(
+    ("response", "code", "field_codes"),
+    [
+        pytest.param(problem(409, "name_taken"), "name_taken", set(), id="taken"),
+        pytest.param(
+            problem(422, "validation_failed", {"name": "name_invalid"}),
+            "validation_failed",
+            {"name_invalid"},
+            id="invalid",
+        ),
+    ],
+)
+async def test_a_refused_new_account_says_why(
+    respx_mock: respx.MockRouter,
+    http_backend: HttpBackendClient,
+    response: httpx.Response,
+    code: str,
+    field_codes: set[str],
+) -> None:
+    check_response("createAccount", response)
+    respx_mock.post(f"{BACKEND_URL}/v1/me/accounts").mock(return_value=response)
+
+    with pytest.raises(BackendError) as refusal:
+        await add_visa(http_backend)
+
+    assert refusal.value.code == code
+    assert refusal.value.field_codes == field_codes
+
+
+async def test_a_new_account_the_bot_cannot_read_is_a_backend_error(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    respx_mock.post(f"{BACKEND_URL}/v1/me/accounts").mock(
+        return_value=httpx.Response(201, json={"name": "visa"})
+    )
+
+    with pytest.raises(BackendError):
+        await add_visa(http_backend)
 
 
 @pytest.mark.parametrize(

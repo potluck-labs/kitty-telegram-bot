@@ -12,6 +12,7 @@ from pydantic import TypeAdapter, ValidationError
 from kitty_bot.channel_api.models import (
     AcceptNoticeRequest,
     Account,
+    CreateAccountRequest,
     CreateUserRequest,
     Directory,
     NoticeVersion,
@@ -115,6 +116,10 @@ class BackendClient(Protocol):
 
     async def list_accounts(self, actor: Actor) -> list[Account]: ...
 
+    async def create_account(
+        self, actor: Actor, *, name: str, opening_balance: int, idempotency_key: str
+    ) -> Account: ...
+
 
 class _ChannelApiKey(httpx.Auth):
     def __init__(self, key: str) -> None:
@@ -211,6 +216,20 @@ class HttpBackendClient:
             params={"include_closed": "true"},
         )
 
+    async def create_account(
+        self, actor: Actor, *, name: str, opening_balance: int, idempotency_key: str
+    ) -> Account:
+        body = CreateAccountRequest(name=name, opening_balance=opening_balance)
+        response = await self._send(
+            "POST",
+            "/v1/me/accounts",
+            headers=_actor_headers(actor) | {"Idempotency-Key": idempotency_key},
+            json=body.model_dump(mode="json"),
+        )
+        if response.status_code != 201:
+            raise failure(response)
+        return _parse(Account, response)
+
     async def _read[T](
         self,
         answer: type[T],
@@ -222,10 +241,7 @@ class HttpBackendClient:
         response = await self._send("GET", path, headers=headers, params=params)
         if response.status_code != 200:
             raise failure(response)
-        try:
-            return TypeAdapter(answer).validate_json(response.content)
-        except ValidationError as error:
-            raise BackendError(f"the body doesn't fit {answer}") from error
+        return _parse(answer, response)
 
     async def _send(
         self,
@@ -254,6 +270,13 @@ class HttpBackendClient:
                     return response
             await self._wait(pause)
             pause = min(pause * 2, _LONGEST_PAUSE_SECONDS)
+
+
+def _parse[T](answer: type[T], response: httpx.Response) -> T:
+    try:
+        return TypeAdapter(answer).validate_json(response.content)
+    except ValidationError as error:
+        raise BackendError(f"the body doesn't fit {answer}") from error
 
 
 def _can_succeed_later(response: httpx.Response) -> bool:
