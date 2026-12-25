@@ -19,6 +19,14 @@ from kitty_bot.channel_api.models import Account, Directory, Id, PrivacyNotice
 from tests.harness.contract import check_response, document
 
 BACKEND_URL = "http://backend:3000"
+
+
+def answer(status: int, body: object = None) -> httpx.Response:
+    """Build an answer of a backend with the contract version of this repo's copy."""
+    version = document()["info"]["version"]
+    return httpx.Response(status, headers={"Kitty-API-Version": version}, json=body)
+
+
 CREATED_USER = httpx.Response(
     201,
     headers={"Kitty-API-Version": "1.1.0"},
@@ -65,29 +73,23 @@ DIRECTORY = httpx.Response(
 )
 
 ACCEPTED_NOTICE = httpx.Response(204, headers={"Kitty-API-Version": "1.1.0"})
-CHANGED_TIME_ZONE = httpx.Response(
-    204, headers={"Kitty-API-Version": document()["info"]["version"]}
-)
+CHANGED_TIME_ZONE = answer(204)
 
 
 def accounts(*listed: dict[str, object]) -> httpx.Response:
     """Build the answer to `listAccounts`. `account()` makes the items."""
-    version = document()["info"]["version"]
-    return httpx.Response(200, headers={"Kitty-API-Version": version}, json=listed)
+    return answer(200, listed)
 
 
 def created_account(item: dict[str, object]) -> httpx.Response:
     """Build the answer to `createAccount`. `account()` makes the item."""
-    version = document()["info"]["version"]
     # A new Account holds only its opening balance.
-    new = item | {"opening_balance": item["balance"]}
-    return httpx.Response(201, headers={"Kitty-API-Version": version}, json=new)
+    return answer(201, item | {"opening_balance": item["balance"]})
 
 
 def updated_account(item: dict[str, object]) -> httpx.Response:
     """Build the answer to `updateAccount`. `account()` makes the item."""
-    version = document()["info"]["version"]
-    return httpx.Response(200, headers={"Kitty-API-Version": version}, json=item)
+    return answer(200, item)
 
 
 def account(
@@ -168,11 +170,7 @@ class FakeBackend:
         self._health: Health | BackendError = Health(ok, ApiVersion.parse(api_version))
 
     def answer_privacy_notice(self, version: int, markdown: str) -> None:
-        response = httpx.Response(
-            200,
-            headers={"Kitty-API-Version": document()["info"]["version"]},
-            json={"version": version, "markdown": markdown},
-        )
+        response = answer(200, {"version": version, "markdown": markdown})
         check_response("getPrivacyNotice", response)
         self._privacy_notice: PrivacyNotice | BackendError = PrivacyNotice.model_validate_json(
             response.content
