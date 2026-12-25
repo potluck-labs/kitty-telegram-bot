@@ -18,7 +18,14 @@ from kitty_bot.backend import (
     HttpBackendClient,
     NoticeNotAccepted,
 )
-from kitty_bot.channel_api.models import Account, Id, NoticeVersion, PrivacyNotice
+from kitty_bot.channel_api.models import (
+    Account,
+    Id,
+    NoticeVersion,
+    PrivacyNotice,
+    Transaction,
+    TransactionRequest,
+)
 from tests.harness.backend import (
     ACCEPTED_NOTICE,
     BACKEND_URL,
@@ -28,6 +35,8 @@ from tests.harness.backend import (
     account,
     accounts,
     created_account,
+    created_transaction,
+    income,
     problem,
     untracked_money,
     updated_account,
@@ -656,3 +665,75 @@ async def test_an_answer_that_cannot_be_decoded_is_not_retried(
         await http_backend.get_privacy_notice()
 
     assert route.call_count == 1
+
+
+INCOME_BODY = {
+    "kind": "income",
+    "amount": 240_000,
+    "note": "salary november",
+    "happened_at": "2026-11-20T17:30:00Z",
+    "account_id": VISA_ID,
+}
+
+
+async def record_income(backend: HttpBackendClient, body: dict[str, object]) -> Transaction:
+    request = TransactionRequest.model_validate(body)
+    return await backend.create_transaction(ANA, request, idempotency_key="tg:5550001:7")
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param(INCOME_BODY, id="every field"),
+        pytest.param(
+            {"kind": "income", "amount": 5000, "happened_at": "2026-11-20T17:30:00Z"},
+            id="no account and no note",
+        ),
+    ],
+)
+async def test_an_income_sends_the_actor_the_key_and_only_the_fields_it_has(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient, body: dict[str, object]
+) -> None:
+    response = created_transaction(income(account("Visa", 0) | {"id": VISA_ID}, note="salary"))
+    check_response("createTransaction", response)
+    route = respx_mock.post(f"{BACKEND_URL}/v1/transactions").mock(return_value=response)
+
+    recorded = await record_income(http_backend, body)
+
+    request = route.calls.last.request
+    check_request("createTransaction", request)
+    assert request.headers["Authorization"] == "Bearer channel-key"
+    assert request.headers["Kitty-Actor"] == "5550001"
+    assert request.headers["Kitty-Actor-Username"] == "ana_berlin"
+    assert request.headers["Idempotency-Key"] == "tg:5550001:7"
+    assert json.loads(request.content) == body
+    assert recorded.model_dump(mode="json") == response.json()
+
+
+@pytest.mark.parametrize(
+    ("response", "code", "field_codes"),
+    [
+        pytest.param(problem(409, "account_closed"), "account_closed", set(), id="closed"),
+        pytest.param(
+            problem(422, "validation_failed", {"account_id": "no_account"}),
+            "validation_failed",
+            {"no_account"},
+            id="no account",
+        ),
+    ],
+)
+async def test_a_refused_transaction_says_why(
+    respx_mock: respx.MockRouter,
+    http_backend: HttpBackendClient,
+    response: httpx.Response,
+    code: str,
+    field_codes: set[str],
+) -> None:
+    check_response("createTransaction", response)
+    respx_mock.post(f"{BACKEND_URL}/v1/transactions").mock(return_value=response)
+
+    with pytest.raises(BackendError) as refusal:
+        await record_income(http_backend, INCOME_BODY)
+
+    assert refusal.value.code == code
+    assert refusal.value.field_codes == field_codes

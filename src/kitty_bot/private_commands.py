@@ -27,6 +27,7 @@ from kitty_bot.actors import actor_of
 from kitty_bot.backend import BackendClient, BackendError
 from kitty_bot.command_call import CommandCall
 from kitty_bot.drafts import AccountAction, AccountDraft, Draft
+from kitty_bot.income import record_income
 from kitty_bot.parser import parse_command
 from kitty_bot.privacy_notice import BACKEND_FAILED
 from kitty_bot.timezone_command import show_or_set_time_zone
@@ -52,6 +53,9 @@ class PrivateCommand:
 # A ticket that makes a command or an action work adds it here, and nowhere else. The reply to
 # `/start` shows this list, so it must never name a command that doesn't work yet.
 PRIVATE_CHAT_COMMANDS: tuple[PrivateCommand, ...] = (
+    PrivateCommand(
+        "income", "Record money that enters an Account from outside", {None: record_income}
+    ),
     PrivateCommand(
         "account",
         "See your Accounts, add one, or change one",
