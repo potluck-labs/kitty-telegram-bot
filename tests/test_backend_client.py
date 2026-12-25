@@ -18,7 +18,14 @@ from kitty_bot.backend import (
     NoticeNotAccepted,
 )
 from kitty_bot.channel_api.models import NoticeVersion, PrivacyNotice
-from tests.harness.backend import ACCEPTED_NOTICE, BACKEND_URL, CREATED_USER, DIRECTORY, problem
+from tests.harness.backend import (
+    ACCEPTED_NOTICE,
+    BACKEND_URL,
+    CHANGED_TIME_ZONE,
+    CREATED_USER,
+    DIRECTORY,
+    problem,
+)
 from tests.harness.contract import check_request, check_response
 from tests.harness.time import FakeTime
 
@@ -227,6 +234,36 @@ async def test_a_refused_notice_acceptance_says_why(
         await http_backend.accept_notice(ANA, notice_version=4, idempotency_key="tg:cb:99")
 
     assert refusal.value.field_codes == {"notice_version_outdated"}
+
+
+async def test_a_time_zone_change_sends_the_actor_the_key_and_the_zone(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    check_response("setTimeZone", CHANGED_TIME_ZONE)
+    route = respx_mock.put(f"{BACKEND_URL}/v1/me/time-zone").mock(return_value=CHANGED_TIME_ZONE)
+
+    await http_backend.set_time_zone(ANA, time_zone="Europe/Lisbon", idempotency_key="tg:msg:7")
+
+    request = route.calls.last.request
+    check_request("setTimeZone", request)
+    assert request.headers["Authorization"] == "Bearer channel-key"
+    assert request.headers["Kitty-Actor"] == "5550001"
+    assert request.headers["Kitty-Actor-Username"] == "ana_berlin"
+    assert request.headers["Idempotency-Key"] == "tg:msg:7"
+    assert json.loads(request.content) == {"time_zone": "Europe/Lisbon"}
+
+
+async def test_a_refused_time_zone_change_says_why(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    unknown = problem(422, "validation_failed", {"time_zone": "time_zone_unknown"})
+    check_response("setTimeZone", unknown)
+    respx_mock.put(f"{BACKEND_URL}/v1/me/time-zone").mock(return_value=unknown)
+
+    with pytest.raises(BackendError) as refusal:
+        await http_backend.set_time_zone(ANA, time_zone="Europe/Lisbon", idempotency_key="tg:msg:7")
+
+    assert refusal.value.field_codes == {"time_zone_unknown"}
 
 
 async def test_the_directory_is_read_for_the_actor(
