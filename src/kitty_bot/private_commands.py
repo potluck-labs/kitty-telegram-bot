@@ -15,7 +15,12 @@ from aiogram import Router
 from aiogram.enums import ChatType
 from aiogram.types import Message, User
 
-from kitty_bot.accounts import add_account, show_accounts
+from kitty_bot.accounts import (
+    add_account,
+    change_opening_balance,
+    rename_account,
+    show_accounts,
+)
 from kitty_bot.actors import actor_of
 from kitty_bot.backend import BackendClient, BackendError
 from kitty_bot.command_call import CommandCall
@@ -47,8 +52,13 @@ class PrivateCommand:
 PRIVATE_CHAT_COMMANDS: tuple[PrivateCommand, ...] = (
     PrivateCommand(
         "account",
-        "See your Accounts, or add one",
-        {None: show_accounts, AccountAction.NEW: add_account},
+        "See your Accounts, add one, or change one",
+        {
+            None: show_accounts,
+            AccountAction.NEW: add_account,
+            AccountAction.RENAME: rename_account,
+            AccountAction.OPENING: change_opening_balance,
+        },
     ),
     PrivateCommand("timezone", "See or change your time zone", {None: show_or_set_time_zone}),
 )

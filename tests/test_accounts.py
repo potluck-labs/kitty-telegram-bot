@@ -217,3 +217,233 @@ async def test_a_new_account_that_fails_for_another_reason_gets_the_short_error(
     assert reply.text == BACKEND_FAILED
     assert logs.messages("WARNING") == ["A command failed"]
     assert "cash" not in logs.getvalue()
+
+
+BANK = account("Bank", 15000, is_default=True)
+CASH = account("Cash", 0)
+VISA = account("Visa", -32000)
+REVOLUT = account("Revolut", 0, is_closed=True)
+
+
+@pytest.fixture
+def four_accounts(backend: FakeBackend) -> None:
+    backend.answer_directory_accounts(BANK, CASH, VISA, REVOLUT, untracked_money(0))
+
+
+@pytest.mark.usefixtures("four_accounts")
+@pytest.mark.parametrize(
+    ("text", "renamed", "new_name", "reply_text"),
+    [
+        pytest.param(
+            "/account rename visa credit-card",
+            VISA,
+            "credit-card",
+            "Visa is now credit-card.",
+            id="one word",
+        ),
+        pytest.param(
+            "/account rename visa Credit card",
+            VISA,
+            "Credit card",
+            "Visa is now Credit card.",
+            id="several words",
+        ),
+        pytest.param(
+            "/account rename visa VISA", VISA, "VISA", "Visa is now VISA.", id="only the spelling"
+        ),
+        pytest.param(
+            "/account rename revolut Old card",
+            REVOLUT,
+            "Old card",
+            "Revolut is now Old card.",
+            id="closed",
+        ),
+    ],
+)
+async def test_an_account_gets_its_new_name(
+    text: str,
+    renamed: dict[str, object],
+    new_name: str,
+    reply_text: str,
+    bot: Bot,
+    telegram: FakeTelegram,
+    backend: FakeBackend,
+) -> None:
+    backend.answer_account_update(renamed | {"name": new_name})
+
+    await send(text, bot, backend)
+
+    assert backend.calls == ["getDirectory", "updateAccount"]
+    assert backend.account_writes == [Write({"name": new_name}, "tg:5550001:7", str(renamed["id"]))]
+    [reply] = sent(telegram)
+    assert reply.text == reply_text
+
+
+@pytest.mark.usefixtures("four_accounts")
+@pytest.mark.parametrize(
+    ("text", "reply_text"),
+    [
+        ("/account rename visa bank", ALREADY_NAMED_BANK),
+        ("/account rename visa Revolut", REVOLUT_IS_CLOSED),
+        ("/account rename visa untracked", RESERVED),
+    ],
+)
+async def test_a_new_name_that_the_sender_cannot_use_is_a_problem_before_the_write(
+    text: str, reply_text: str, bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    await send(text, bot, backend)
+
+    assert backend.calls == ["getDirectory"]
+    [reply] = sent(telegram)
+    assert reply.text == reply_text
+
+
+@pytest.mark.usefixtures("four_accounts")
+@pytest.mark.parametrize(
+    ("text", "reply_text"),
+    [
+        pytest.param(
+            "/account rename untracked Savings",
+            "Untracked money can't be picked. You can pick Bank, Cash, Visa, or Revolut.\n\n"
+            "Usage: /account rename <name> <new name>\n"
+            "Example: /account rename visa Credit card",
+            id="rename untracked",
+        ),
+        pytest.param(
+            "/account rename viza Savings",
+            'No Account is named "viza". The closest are Visa, Bank, Cash, and Revolut.\n\n'
+            "Usage: /account rename <name> <new name>\n"
+            "Example: /account rename visa Credit card",
+            id="rename unknown",
+        ),
+        pytest.param(
+            "/account opening untracked 40",
+            "Untracked money can't be picked. You can pick Bank, Cash, Visa, or Revolut.\n\n"
+            "Usage: /account opening <name> <amount>\n"
+            "Example: /account opening cash 40",
+            id="opening untracked",
+        ),
+    ],
+)
+async def test_an_account_that_the_command_cannot_change_is_a_problem_before_the_write(
+    text: str, reply_text: str, bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    await send(text, bot, backend)
+
+    assert backend.calls == ["getDirectory"]
+    [reply] = sent(telegram)
+    assert reply.text == reply_text
+
+
+UNTRACKED_RESTRICTED = "Untracked money can't be renamed and has no opening balance."
+
+
+@pytest.mark.usefixtures("four_accounts")
+@pytest.mark.parametrize(
+    ("refusal", "reply_text"),
+    [
+        pytest.param(
+            problem(409, "name_taken"), "You already have an Account named credit-card.", id="taken"
+        ),
+        pytest.param(
+            problem(409, "untracked_money_restricted"), UNTRACKED_RESTRICTED, id="untracked"
+        ),
+        pytest.param(
+            problem(422, "validation_failed", {"name": "name_reserved"}), RESERVED, id="reserved"
+        ),
+        pytest.param(
+            problem(422, "validation_failed", {"name": "name_invalid"}),
+            "An Account name needs a letter or digit, and at most 64 characters.",
+            id="invalid",
+        ),
+    ],
+)
+async def test_a_rename_that_the_backend_refuses_says_what_went_wrong(
+    refusal: httpx.Response,
+    reply_text: str,
+    bot: Bot,
+    telegram: FakeTelegram,
+    backend: FakeBackend,
+    logs: LogOutput,
+) -> None:
+    backend.refuse_account_update(refusal)
+
+    await send("/account rename visa credit-card", bot, backend)
+
+    [reply] = sent(telegram)
+    assert reply.text == reply_text
+    assert logs.getvalue() == ""
+
+
+@pytest.mark.usefixtures("four_accounts")
+@pytest.mark.parametrize(
+    ("text", "changed", "cents", "reply_text"),
+    [
+        pytest.param(
+            "/account opening cash 40", CASH, 4000, "Cash now opens at €40.00.", id="above zero"
+        ),
+        pytest.param("/account opening cash 0", CASH, 0, "Cash now opens at €0.00.", id="zero"),
+        pytest.param(
+            "/account opening visa -320",
+            VISA,
+            -32000,
+            "Visa now opens at \N{MINUS SIGN}€320.00.",
+            id="below zero",
+        ),
+        pytest.param(
+            "/account opening revolut 5",
+            REVOLUT,
+            500,
+            "Revolut now opens at €5.00.",
+            id="closed",
+        ),
+    ],
+)
+async def test_an_account_gets_its_new_opening_balance(
+    text: str,
+    changed: dict[str, object],
+    cents: int,
+    reply_text: str,
+    bot: Bot,
+    telegram: FakeTelegram,
+    backend: FakeBackend,
+) -> None:
+    # The Account holds more than it opens with, so the reply can't mix the two up.
+    backend.answer_account_update(changed | {"opening_balance": cents, "balance": cents + 1250})
+
+    await send(text, bot, backend)
+
+    assert backend.calls == ["getDirectory", "updateAccount"]
+    assert backend.account_writes == [
+        Write({"opening_balance": cents}, "tg:5550001:7", str(changed["id"]))
+    ]
+    [reply] = sent(telegram)
+    assert reply.text == reply_text
+
+
+@pytest.mark.usefixtures("four_accounts")
+async def test_an_opening_balance_that_the_backend_refuses_says_what_went_wrong(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
+) -> None:
+    backend.refuse_account_update(problem(409, "untracked_money_restricted"))
+
+    await send("/account opening cash 40", bot, backend)
+
+    [reply] = sent(telegram)
+    assert reply.text == UNTRACKED_RESTRICTED
+    assert logs.getvalue() == ""
+
+
+@pytest.mark.usefixtures("four_accounts")
+@pytest.mark.parametrize("text", ["/account rename visa credit-card", "/account opening visa 40"])
+async def test_a_change_that_fails_for_another_reason_gets_the_short_error(
+    text: str, bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
+) -> None:
+    backend.refuse_account_update(problem(422, "idempotency_key_reused"))
+
+    await send(text, bot, backend)
+
+    [reply] = sent(telegram)
+    assert reply.text == BACKEND_FAILED
+    assert logs.messages("WARNING") == ["A command failed"]
+    assert "visa" not in logs.getvalue().lower()
