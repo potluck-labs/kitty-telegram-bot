@@ -72,6 +72,12 @@ def accounts(*listed: dict[str, object]) -> httpx.Response:
     return httpx.Response(200, headers={"Kitty-API-Version": version}, json=listed)
 
 
+def created_account(item: dict[str, object]) -> httpx.Response:
+    """Build the answer to `createAccount`. `account()` makes the item."""
+    version = document()["info"]["version"]
+    return httpx.Response(201, headers={"Kitty-API-Version": version}, json=item)
+
+
 def account(
     name: str, balance: int, *, is_default: bool = False, is_closed: bool = False
 ) -> dict[str, object]:
