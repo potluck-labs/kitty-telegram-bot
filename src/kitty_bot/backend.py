@@ -18,6 +18,7 @@ from kitty_bot.channel_api.models import (
     NoticeVersion,
     PrivacyNotice,
     Problem,
+    SetTimeZoneRequest,
 )
 
 TIMEOUT_SECONDS = 10.0
@@ -109,6 +110,10 @@ class BackendClient(Protocol):
 
     async def get_directory(self, actor: Actor) -> Directory: ...
 
+    async def set_time_zone(
+        self, actor: Actor, *, time_zone: str, idempotency_key: str
+    ) -> None: ...
+
     async def list_accounts(self, actor: Actor) -> list[Account]: ...
 
     async def create_account(
@@ -191,6 +196,16 @@ class HttpBackendClient:
     async def get_directory(self, actor: Actor) -> Directory:
         """Read everything that the User can name in a command."""
         return await self._read(Directory, "/v1/me/directory", headers=_actor_headers(actor))
+
+    async def set_time_zone(self, actor: Actor, *, time_zone: str, idempotency_key: str) -> None:
+        response = await self._send(
+            "PUT",
+            "/v1/me/time-zone",
+            headers=_actor_headers(actor) | {"Idempotency-Key": idempotency_key},
+            json=SetTimeZoneRequest(time_zone=time_zone).model_dump(mode="json"),
+        )
+        if response.status_code != 204:
+            raise failure(response)
 
     async def list_accounts(self, actor: Actor) -> list[Account]:
         """Read every Account of the User with its balance, Closed Accounts too."""
