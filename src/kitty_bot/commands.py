@@ -1,23 +1,11 @@
-"""The commands that work, and how the bot reads a command from the text of a message."""
+"""How the bot reads a command from the text of a message."""
 
 import re
 
 from aiogram import Bot
-from aiogram.types import BotCommand, Message
-
-# A ticket that makes a command work in the private chat adds it here. The reply to `/start`
-# shows this list, so it must never name a command that doesn't work yet.
-PRIVATE_CHAT_COMMANDS: tuple[BotCommand, ...] = ()
+from aiogram.types import Message
 
 _COMMAND = re.compile(r"/(\w+)(?:@(\w+))?(?!\S)", re.ASCII)
-
-
-def list_commands() -> str:
-    """Name each command that works in the private chat, with its description."""
-    if not PRIVATE_CHAT_COMMANDS:
-        return "No commands work yet."
-    lines = [f"/{command.command} - {command.description}" for command in PRIVATE_CHAT_COMMANDS]
-    return "\n".join(["These commands work:", "", *lines])
 
 
 def match_command(text: str) -> re.Match[str] | None:
