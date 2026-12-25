@@ -101,9 +101,7 @@ async def test_a_first_account_opens_at_its_amount_and_is_the_default_account(
     await send("/account new bank 150", bot, backend)
 
     assert backend.calls == ["getDirectory", "createAccount"]
-    assert backend.account_writes == [
-        Write({"name": "bank", "opening_balance": 15000}, "tg:5550001:7")
-    ]
+    assert backend.writes == [Write({"name": "bank", "opening_balance": 15000}, "tg:5550001:7")]
     [reply] = sent(telegram)
     assert reply.text == "bank opens at €150.00. It's your Default Account."
 
@@ -129,9 +127,7 @@ async def test_another_account_opens_at_its_amount_or_at_zero(
 
     await send(text, bot, backend)
 
-    assert backend.account_writes == [
-        Write({"name": name, "opening_balance": cents}, "tg:5550001:7")
-    ]
+    assert backend.writes == [Write({"name": name, "opening_balance": cents}, "tg:5550001:7")]
     [reply] = sent(telegram)
     assert reply.text == reply_text
 
@@ -283,7 +279,7 @@ async def test_an_account_gets_its_new_name(
     await send(text, bot, backend)
 
     assert backend.calls == ["getDirectory", "updateAccount"]
-    assert backend.account_writes == [Write({"name": new_name}, "tg:5550001:7", str(renamed["id"]))]
+    assert backend.writes == [Write({"name": new_name}, "tg:5550001:7", str(renamed["id"]))]
     [reply] = sent(telegram)
     assert reply.text == reply_text
 
@@ -419,9 +415,7 @@ async def test_an_account_gets_its_new_opening_balance(
     await send(text, bot, backend)
 
     assert backend.calls == ["getDirectory", "updateAccount"]
-    assert backend.account_writes == [
-        Write({"opening_balance": cents}, "tg:5550001:7", str(changed["id"]))
-    ]
+    assert backend.writes == [Write({"opening_balance": cents}, "tg:5550001:7", str(changed["id"]))]
     [reply] = sent(telegram)
     assert reply.text == reply_text
 

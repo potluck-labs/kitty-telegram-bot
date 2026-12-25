@@ -151,7 +151,7 @@ class FakeBackend:
 
     def __init__(self) -> None:
         self.calls: list[str] = []
-        self.account_writes: list[Write] = []
+        self.writes: list[Write] = []
         self._sign_up_error: Refusal | None = None
         self._acceptance_error: Refusal | None = None
         self._time_zone_error: Refusal | None = None
@@ -256,6 +256,8 @@ class FakeBackend:
         self, actor: Actor, *, notice_version: int, first_name: str, idempotency_key: str
     ) -> None:
         self.calls.append("createUser")
+        body: dict[str, object] = {"notice_version": notice_version, "first_name": first_name}
+        self.writes.append(Write(body, idempotency_key))
         if self._sign_up_error is not None:
             raise self._sign_up_error
 
@@ -263,6 +265,7 @@ class FakeBackend:
         self, actor: Actor, *, notice_version: int, idempotency_key: str
     ) -> None:
         self.calls.append("acceptNotice")
+        self.writes.append(Write({"version": notice_version}, idempotency_key))
         if self._acceptance_error is not None:
             raise self._acceptance_error
 
@@ -274,6 +277,7 @@ class FakeBackend:
 
     async def set_time_zone(self, actor: Actor, *, time_zone: str, idempotency_key: str) -> None:
         self.calls.append("setTimeZone")
+        self.writes.append(Write({"time_zone": time_zone}, idempotency_key))
         if self._time_zone_error is not None:
             raise self._time_zone_error
 
@@ -287,7 +291,7 @@ class FakeBackend:
         self, actor: Actor, *, name: str, opening_balance: int, idempotency_key: str
     ) -> Account:
         self.calls.append("createAccount")
-        self.account_writes.append(
+        self.writes.append(
             Write({"name": name, "opening_balance": opening_balance}, idempotency_key)
         )
         if isinstance(self._new_account, Exception):
@@ -308,7 +312,7 @@ class FakeBackend:
         body: dict[str, object] = {
             field: value for field, value in changes.items() if value is not None
         }
-        self.account_writes.append(Write(body, idempotency_key, str(account_id.root)))
+        self.writes.append(Write(body, idempotency_key, str(account_id.root)))
         if isinstance(self._updated_account, Exception):
             raise self._updated_account
         return self._updated_account
