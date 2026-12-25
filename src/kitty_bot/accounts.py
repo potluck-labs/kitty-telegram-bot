@@ -66,7 +66,7 @@ async def rename_account(call: CommandCall[AccountDraft]) -> str:
     directory = await call.backend.get_directory(call.actor)
     account = find_account(directory, call.draft.account or "")
     if isinstance(account, DraftProblem):
-        return usage_reply(AccountDraft(action=call.draft.action, problems=(account,)))
+        return usage_reply(call.draft, account)
     # The Account can keep its own match key, so that `visa` can become `VISA`.
     others = [other for other in directory.accounts if other.id != account.id]
     if problem := _name_problem(new_name, others):
@@ -91,7 +91,7 @@ async def change_opening_balance(call: CommandCall[AccountDraft]) -> str:
     directory = await call.backend.get_directory(call.actor)
     account = find_account(directory, call.draft.account or "")
     if isinstance(account, DraftProblem):
-        return usage_reply(AccountDraft(action=call.draft.action, problems=(account,)))
+        return usage_reply(call.draft, account)
     try:
         updated = await call.backend.update_account(
             call.actor, account.id, opening_balance=cents, idempotency_key=call.idempotency_key

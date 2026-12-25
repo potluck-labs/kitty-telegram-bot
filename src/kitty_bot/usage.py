@@ -57,8 +57,11 @@ _ADD_AN_ACCOUNT = "Add an Account with /account new."
 _RENAME_ONE = "Their names match, so one of them needs a new name."
 
 
-def usage_reply(draft: Draft) -> str:
-    """Say what is wrong with a draft that has problems, and how to type the command."""
+def usage_reply(draft: Draft, *found_later: DraftProblem) -> str:
+    """Say what is wrong with a draft, and how to type the command.
+
+    `found_later` has the problems that only a look at the names finds.
+    """
     if not isinstance(draft, AccountDraft):
         usage, example = _COMMANDS[draft.command]
     elif draft.action is not None:
@@ -67,7 +70,8 @@ def usage_reply(draft: Draft) -> str:
         usage = "\n/account\n" + "\n".join(usage for usage, _ in _ACCOUNT_ACTIONS.values())
         _, example = _ACCOUNT_ACTIONS[AccountAction.NEW]
     # Two names in one command can both mean Untracked money, and one explanation is enough.
-    lines = dict.fromkeys(_explain(problem) for problem in draft.problems[:_MOST_PROBLEMS])
+    problems = (*draft.problems, *found_later)[:_MOST_PROBLEMS]
+    lines = dict.fromkeys(_explain(problem) for problem in problems)
     explanations = "\n".join(lines)
     gap = "" if usage.startswith("\n") else " "
     return f"{explanations}\n\nUsage:{gap}{usage}\nExample: {example}"
