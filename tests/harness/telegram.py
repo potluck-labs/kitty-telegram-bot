@@ -7,7 +7,7 @@ from typing import Any, cast
 from aiogram import Bot
 from aiogram.client.session.base import BaseSession
 from aiogram.exceptions import TelegramBadRequest
-from aiogram.methods import GetMe, GetUpdates, SendMessage, TelegramMethod
+from aiogram.methods import GetMe, GetUpdates, SendMessage, SetMyCommands, TelegramMethod
 from aiogram.types import BotFullInfo, InlineKeyboardMarkup, Update
 from pydantic import TypeAdapter
 
@@ -21,8 +21,10 @@ class FakeTelegram(BaseSession):
         self.idle = asyncio.Event()
         self._answers: dict[type[TelegramMethod[Any]], object] = {}
         self._refusals: dict[type[TelegramMethod[Any]], str] = {}
+        self._failures: dict[type[TelegramMethod[Any]], Exception] = {}
         self._updates: list[Update] = []
         self.answer(GetMe, bot_user(can_read_all_group_messages=False))
+        self.answer(SetMyCommands, True)
 
     def answer(self, method: type[TelegramMethod[Any]], result: object) -> None:
         """Set what one Bot API method returns. It must be what the real method returns."""
@@ -31,6 +33,10 @@ class FakeTelegram(BaseSession):
     def refuse(self, method: type[TelegramMethod[Any]], description: str) -> None:
         """Make one Bot API method fail with a 400."""
         self._refusals[method] = description
+
+    def fail(self, method: type[TelegramMethod[Any]], error: Exception) -> None:
+        """Make one Bot API method raise what aiogram raises when it gets no usable answer."""
+        self._failures[method] = error
 
     def deliver(self, update: Update) -> None:
         """Give the bot this update the next time it polls."""
@@ -44,6 +50,8 @@ class FakeTelegram(BaseSession):
             self.polled.set()
         if type(method) in self._refusals:
             raise TelegramBadRequest(method, self._refusals[type(method)])
+        if type(method) in self._failures:
+            raise self._failures[type(method)]
         if isinstance(method, GetUpdates):
             return cast(T, await self._long_poll())
         if type(method) not in self._answers:

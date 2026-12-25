@@ -2,14 +2,18 @@
 
 import asyncio
 
+import pytest
 from aiogram import Bot
-from aiogram.methods import GetMe, GetUpdates
+from aiogram.exceptions import ClientDecodeError, TelegramNetworkError
+from aiogram.methods import GetMe, GetUpdates, SendMessage, SetMyCommands
+from aiogram.types import Message
 
 from kitty_bot.app import run
 from kitty_bot.dispatcher import build_dispatcher
 from tests.harness.backend import FakeBackend
 from tests.harness.logs import LogOutput
 from tests.harness.telegram import FakeTelegram, bot_user
+from tests.harness.updates import message, send, sent
 
 
 async def start_and_stop(bot: Bot, telegram: FakeTelegram, backend: FakeBackend) -> int:
@@ -23,6 +27,17 @@ async def start_and_stop(bot: Bot, telegram: FakeTelegram, backend: FakeBackend)
             await dispatcher.stop_polling()
         polled.cancel()
         return await running
+
+
+def menus(telegram: FakeTelegram) -> dict[str, list[tuple[str, str]]]:
+    """The commands and descriptions that the bot set for each scope."""
+    calls = [call for call in telegram.calls if isinstance(call, SetMyCommands)]
+    scopes = [call.scope.type if call.scope else "default" for call in calls]
+    assert len(set(scopes)) == len(scopes)
+    return {
+        scope: [(command.command, command.description) for command in call.commands]
+        for scope, call in zip(scopes, calls, strict=True)
+    }
 
 
 async def test_privacy_mode_off_stops_the_bot(
@@ -44,9 +59,46 @@ async def test_the_bot_polls_when_its_contract_equals_the_backends(
     exit_code = await start_and_stop(bot, telegram, backend)
 
     assert exit_code == 0
-    assert [type(call) for call in telegram.calls] == [GetMe, GetUpdates]
+    assert [type(call) for call in telegram.calls] == [
+        GetMe,
+        SetMyCommands,
+        SetMyCommands,
+        GetUpdates,
+    ]
     assert backend.calls == ["getHealth"]
     assert {line["level"] for line in logs.lines()} == {"INFO"}
+
+
+async def test_the_menu_lists_the_commands_in_private_chats_and_none_in_groups(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    await start_and_stop(bot, telegram, backend)
+
+    assert menus(telegram) == {
+        "all_private_chats": [
+            ("expense", "Record money that you spent"),
+            ("transfer", "Record money moved between two of your Accounts"),
+            ("income", "Record money that enters an Account from outside"),
+            ("account", "See your Accounts, add one, or change one"),
+            ("timezone", "See or change your time zone"),
+        ],
+        "all_group_chats": [],
+    }
+
+
+async def test_the_reply_to_start_lists_the_same_commands_as_the_private_chat_menu(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    telegram.answer(SendMessage, Message.model_validate(message(None)))
+    await start_and_stop(bot, telegram, backend)
+    menu = menus(telegram)["all_private_chats"]
+    telegram.calls.clear()
+
+    await send("/start", bot, backend)
+
+    [reply] = sent(telegram)
+    listed = [line for line in reply.text.splitlines() if line.startswith("/")]
+    assert listed == [f"/{name} - {description}" for name, description in menu]
 
 
 async def test_polling_asks_for_each_kind_of_update_that_the_bot_acts_on(
@@ -100,6 +152,38 @@ async def test_a_backend_without_its_database_logs_a_warning_and_the_bot_starts(
 
     assert GetUpdates in [type(call) for call in telegram.calls]
     assert len(logs.messages("WARNING")) == 1
+
+
+async def test_a_refused_menu_logs_a_warning_and_the_bot_starts(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
+) -> None:
+    telegram.refuse(SetMyCommands, "Bad Request: BOT_COMMAND_INVALID")
+
+    assert await start_and_stop(bot, telegram, backend) == 0
+
+    assert GetUpdates in [type(call) for call in telegram.calls]
+    assert logs.messages("WARNING") == ["The bot couldn't set the command menus"]
+    assert logs.messages("ERROR") == []
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        TelegramNetworkError(SetMyCommands(commands=[]), "Request timeout error"),
+        # A proxy in front of Telegram can answer with a page of HTML.
+        ClientDecodeError("Failed to decode object", ValueError("no JSON"), "<html>"),
+    ],
+    ids=["no answer", "unreadable answer"],
+)
+async def test_a_menu_call_without_a_usable_answer_logs_a_warning_and_the_bot_starts(
+    error: Exception, bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
+) -> None:
+    telegram.fail(SetMyCommands, error)
+
+    assert await start_and_stop(bot, telegram, backend) == 0
+
+    assert GetUpdates in [type(call) for call in telegram.calls]
+    assert logs.messages("WARNING") == ["The bot couldn't set the command menus"]
 
 
 async def test_the_startup_logs_hold_no_telegram_id_username_or_first_name(

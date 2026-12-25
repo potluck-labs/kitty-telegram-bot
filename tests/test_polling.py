@@ -39,6 +39,8 @@ class BotApiServer:
         if request.path.endswith("/getMe"):
             me = bot_user(can_read_all_group_messages=False)
             return web.json_response({"ok": True, "result": me.model_dump(exclude_none=True)})
+        if request.path.endswith("/setMyCommands"):
+            return web.json_response({"ok": True, "result": True})
         offset = int((await request.post()).get("offset", 0))  # type: ignore[arg-type]
         waiting = [update for update in self.updates if update["update_id"] >= offset]
         if not waiting:
