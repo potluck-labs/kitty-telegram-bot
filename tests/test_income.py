@@ -208,6 +208,37 @@ async def test_an_income_that_the_backend_refuses_says_what_went_wrong(
     assert logs.getvalue() == ""
 
 
+async def test_an_income_that_the_backend_may_have_recorded_says_to_check_first(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
+) -> None:
+    backend.lose_transaction_answer()
+
+    await send("/income 50 bank note:salary", bot, backend)
+
+    assert backend.calls == ["getDirectory", "createTransaction"]
+    [reply] = sent(telegram)
+    assert reply.text == (
+        "I couldn't confirm that this was recorded. Check /account before you send it again."
+    )
+    assert logs.messages("WARNING") == ["A command failed"]
+    for personal in ("salary", "Bank"):
+        assert personal not in logs.getvalue()
+
+
+async def test_an_income_that_fails_before_the_recording_can_be_sent_again(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    backend.stop_answering()
+
+    await send("/income 50 bank", bot, backend)
+
+    assert backend.calls == ["getDirectory"]
+    [reply] = sent(telegram)
+    assert reply.text == (
+        "Something went wrong on our side. Please send your command again shortly."
+    )
+
+
 @pytest.mark.parametrize(
     "refusal",
     [

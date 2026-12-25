@@ -4,6 +4,7 @@ A handler reads the directory once, finds its names, and calls `read_moment`. Wi
 builds the request and hands it to `record`, with the replies to the refusals that it knows.
 """
 
+import logging
 from collections.abc import Mapping
 from datetime import datetime
 
@@ -20,6 +21,12 @@ from kitty_bot.drafts import (
 from kitty_bot.happened_at import DateProblem, DateProblemKind, read_happened_at
 from kitty_bot.receipts import write_receipt
 from kitty_bot.usage import usage_reply
+
+logger = logging.getLogger(__name__)
+
+NOT_CONFIRMED = (
+    "I couldn't confirm that this was recorded. Check /account before you send it again."
+)
 
 type RecordingDraft = ExpenseDraft | TransferDraft | IncomeDraft
 
@@ -40,12 +47,18 @@ async def record(
     `refusals` has the reply to each code, of the answer or of a field, that the command explains.
     This adds the replies to `happened_at_in_future` and `note_too_long`. Any other code raises the
     BackendError again.
+
+    An answer without a code doesn't say if the backend recorded the Transaction. A command that
+    the sender sends again has a new key, so the reply asks them to check first.
     """
     try:
         transaction = await call.backend.create_transaction(
             call.actor, request, idempotency_key=call.idempotency_key
         )
     except BackendError as error:
+        if error.code is None:
+            logger.warning("A command failed", exc_info=True, extra={"backend_code": None})
+            return NOT_CONFIRMED
         # Without `on:`, the send time is in the future only if a clock is wrong, so the sender
         # can't fix it.
         if call.draft.on is not None and "happened_at_in_future" in error.field_codes:
