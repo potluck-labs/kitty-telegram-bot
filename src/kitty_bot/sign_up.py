@@ -16,9 +16,10 @@ from aiogram.types import CallbackQuery, ErrorEvent, Message, User
 
 from kitty_bot.actors import actor_of
 from kitty_bot.backend import ActorNotRegistered, BackendClient, BackendError
-from kitty_bot.commands import command_name, list_commands
+from kitty_bot.commands import command_name
 from kitty_bot.privacy_notice import BACKEND_FAILED as COMMAND_FAILED
 from kitty_bot.privacy_notice import send_notice
+from kitty_bot.private_commands import list_commands
 from kitty_bot.taps import answer_tap, idempotency_key_of
 
 logger = logging.getLogger(__name__)

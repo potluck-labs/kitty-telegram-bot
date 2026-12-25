@@ -24,7 +24,10 @@ from tests.harness.backend import (
     CHANGED_TIME_ZONE,
     CREATED_USER,
     DIRECTORY,
+    account,
+    accounts,
     problem,
+    untracked_money,
 )
 from tests.harness.contract import check_request, check_response
 from tests.harness.time import FakeTime
@@ -280,6 +283,40 @@ async def test_the_directory_is_read_for_the_actor(
     assert request.headers["Kitty-Actor"] == "5550001"
     assert request.headers["Kitty-Actor-Username"] == "ana_berlin"
     assert directory.model_dump(mode="json") == DIRECTORY.json()
+
+
+async def test_the_accounts_are_read_for_the_actor_with_the_closed_ones(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    response = accounts(
+        account("Bank", 15000, is_default=True),
+        account("Revolut", 0, is_closed=True),
+        untracked_money(-450),
+    )
+    check_response("listAccounts", response)
+    route = respx_mock.get(f"{BACKEND_URL}/v1/me/accounts").mock(return_value=response)
+
+    listed = await http_backend.list_accounts(ANA)
+
+    request = route.calls.last.request
+    check_request("listAccounts", request)
+    assert request.url.params["include_closed"] == "true"
+    assert request.headers["Authorization"] == "Bearer channel-key"
+    assert request.headers["Kitty-Actor"] == "5550001"
+    assert request.headers["Kitty-Actor-Username"] == "ana_berlin"
+    assert [item.model_dump(mode="json") for item in listed] == response.json()
+
+
+@pytest.mark.parametrize("body", [{"accounts": []}, [{"name": "Bank"}]])
+async def test_accounts_the_bot_cannot_read_are_a_backend_error(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient, body: object
+) -> None:
+    respx_mock.get(f"{BACKEND_URL}/v1/me/accounts").mock(
+        return_value=httpx.Response(200, json=body)
+    )
+
+    with pytest.raises(BackendError):
+        await http_backend.list_accounts(ANA)
 
 
 @pytest.mark.parametrize(

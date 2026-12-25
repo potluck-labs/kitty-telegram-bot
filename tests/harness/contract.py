@@ -42,11 +42,21 @@ def check_request(operation_id: str, request: httpx.Request) -> None:
             f"{operation_id} is {method.upper()} {path}, not {request.method} {request.url.path}"
         )
     _check_security(operation, request)
+    query = dict(request.url.params)
+    if len(query) != len(request.url.params.multi_items()):
+        raise ContractViolation("The query has a parameter twice")
     for index, declared in enumerate(operation.get("parameters", [])):
         parameter, parameter_pointer = _resolve(declared, f"{pointer}/parameters/{index}")
-        if parameter["in"] != "header":
-            raise NotImplementedError(f"{parameter['in']} parameters aren't checked yet")
-        _check_header(parameter["name"], parameter, parameter_pointer, request.headers)
+        name = parameter["name"]
+        match parameter["in"]:
+            case "header":
+                _check_header(name, parameter, parameter_pointer, request.headers)
+            case "query":
+                _check_query(name, parameter, parameter_pointer, query.pop(name, None))
+            case place:
+                raise NotImplementedError(f"{place} parameters aren't checked yet")
+    if query:
+        raise ContractViolation(f"The operation has no query parameters {list(query)}")
     _check_body(operation.get("requestBody"), f"{pointer}/requestBody", request)
 
 
@@ -96,6 +106,19 @@ def _check_header(
         _validate(headers[name], f"{pointer}/schema", name)
     elif declared.get("required", False):
         raise ContractViolation(f"The {name} header is missing")
+
+
+def _check_query(name: str, declared: dict[str, Any], pointer: str, text: str | None) -> None:
+    if text is None:
+        if declared.get("required", False):
+            raise ContractViolation(f"The {name} query parameter is missing")
+        return
+    schema, _ = _resolve(declared["schema"], f"{pointer}/schema")
+    value: object = text
+    if schema.get("type") == "boolean":
+        # In a query every value is text, and any other text than these two is no boolean.
+        value = {"true": True, "false": False}.get(text, text)
+    _validate(value, f"{pointer}/schema", name)
 
 
 def _check_body(

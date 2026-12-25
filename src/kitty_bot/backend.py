@@ -7,10 +7,11 @@ from dataclasses import dataclass, field
 from typing import NamedTuple, Protocol, Self
 
 import httpx
-from pydantic import BaseModel, ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from kitty_bot.channel_api.models import (
     AcceptNoticeRequest,
+    Account,
     CreateUserRequest,
     Directory,
     NoticeVersion,
@@ -112,6 +113,8 @@ class BackendClient(Protocol):
         self, actor: Actor, *, time_zone: str, idempotency_key: str
     ) -> None: ...
 
+    async def list_accounts(self, actor: Actor) -> list[Account]: ...
+
 
 class _ChannelApiKey(httpx.Auth):
     def __init__(self, key: str) -> None:
@@ -199,16 +202,30 @@ class HttpBackendClient:
         if response.status_code != 204:
             raise failure(response)
 
-    async def _read[T: BaseModel](
-        self, model: type[T], path: str, *, headers: dict[str, str] | None = None
+    async def list_accounts(self, actor: Actor) -> list[Account]:
+        """Read every Account of the User with its balance, Closed Accounts too."""
+        return await self._read(
+            list[Account],
+            "/v1/me/accounts",
+            headers=_actor_headers(actor),
+            params={"include_closed": "true"},
+        )
+
+    async def _read[T](
+        self,
+        answer: type[T],
+        path: str,
+        *,
+        headers: dict[str, str] | None = None,
+        params: dict[str, str] | None = None,
     ) -> T:
-        response = await self._send("GET", path, headers=headers)
+        response = await self._send("GET", path, headers=headers, params=params)
         if response.status_code != 200:
             raise failure(response)
         try:
-            return model.model_validate_json(response.content)
+            return TypeAdapter(answer).validate_json(response.content)
         except ValidationError as error:
-            raise BackendError(f"the body isn't a {model.__name__}") from error
+            raise BackendError(f"the body doesn't fit {answer}") from error
 
     async def _send(
         self,
@@ -216,6 +233,7 @@ class HttpBackendClient:
         path: str,
         *,
         headers: dict[str, str] | None = None,
+        params: dict[str, str] | None = None,
         json: object = None,
     ) -> httpx.Response:
         """Send a request, and send the same one again while the call fails, for 30 seconds."""
@@ -225,7 +243,9 @@ class HttpBackendClient:
             try:
                 # httpx times each step of a request, so a slow answer needs a limit on the whole.
                 async with asyncio.timeout(deadline - self._clock()):
-                    response = await self._http.request(method, path, headers=headers, json=json)
+                    response = await self._http.request(
+                        method, path, headers=headers, params=params, json=json
+                    )
             except (httpx.RequestError, TimeoutError) as error:
                 if not isinstance(error, _RETRIED_ERRORS) or self._clock() + pause >= deadline:
                     raise _no_readable_answer() from error
