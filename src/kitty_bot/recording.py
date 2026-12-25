@@ -39,6 +39,11 @@ def read_moment(call: CommandCall[RecordingDraft], directory: Directory) -> date
     return DraftProblem.of(moment) if isinstance(moment, DateProblem) else moment
 
 
+def problems_in(*found: object) -> list[DraftProblem]:
+    """List the problems among what a handler looked up, in the same order."""
+    return [each for each in found if isinstance(each, DraftProblem)]
+
+
 async def record(
     call: CommandCall[RecordingDraft],
     request: TransactionRequest,

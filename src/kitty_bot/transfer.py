@@ -4,7 +4,7 @@ from kitty_bot.channel_api.models import DirectoryAccount
 from kitty_bot.command_call import CommandCall
 from kitty_bot.drafts import DraftProblem, TransferDraft, required
 from kitty_bot.match_key import as_one_word
-from kitty_bot.recording import read_moment, record
+from kitty_bot.recording import problems_in, read_moment, record
 from kitty_bot.request_builder import build_transfer
 from kitty_bot.resolver import find_open_account, untracked_money_problem
 from kitty_bot.usage import usage_reply
@@ -24,9 +24,7 @@ async def record_transfer(call: CommandCall[TransferDraft]) -> str:
         or isinstance(to_account, DraftProblem)
         or isinstance(happened_at, DraftProblem)
     ):
-        sides_and_moment = (from_account, to_account, happened_at)
-        found = [each for each in sides_and_moment if isinstance(each, DraftProblem)]
-        return usage_reply(call.draft, *found)
+        return usage_reply(call.draft, *problems_in(from_account, to_account, happened_at))
     if from_account.id == to_account.id:
         return SAME_ACCOUNT
     request = build_transfer(call.draft, from_account, to_account, happened_at)

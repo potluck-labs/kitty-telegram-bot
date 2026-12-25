@@ -10,7 +10,7 @@ from kitty_bot.drafts import (
     SplitProblemKind,
     required,
 )
-from kitty_bot.recording import read_moment, record
+from kitty_bot.recording import problems_in, read_moment, record
 from kitty_bot.request_builder import build_expense
 from kitty_bot.resolver import (
     choose_group,
@@ -47,7 +47,7 @@ async def record_expense(call: CommandCall[ExpenseDraft]) -> str:
     happened_at = read_moment(call, directory)
     if isinstance(group, DraftProblem):
         # Without a Group there are no Categories and no Members to search.
-        return usage_reply(draft, *_problems(group, account, happened_at))
+        return usage_reply(draft, *problems_in(group, account, happened_at))
     category = find_category(group, required(draft.category))
     payer = own_member(group) if draft.payer is None else _find_payer(group, draft.payer)
     sharers = group.members if draft.split is None else _find_sharers(group, draft.split)
@@ -58,7 +58,7 @@ async def record_expense(call: CommandCall[ExpenseDraft]) -> str:
         or isinstance(account, DraftProblem)
         or isinstance(happened_at, DraftProblem)
     ):
-        return usage_reply(draft, *_problems(category, payer, sharers, account, happened_at))
+        return usage_reply(draft, *problems_in(category, payer, sharers, account, happened_at))
 
     request = build_expense(
         draft,
@@ -117,7 +117,3 @@ def _find_sharers(group: DirectoryGroup, split: SplitDraft) -> list[DirectoryMem
             return DraftProblem(kind=SplitProblemKind.LISTED_TWICE, input=name)
         sharers.append(member)
     return sharers
-
-
-def _problems(*found: object) -> list[DraftProblem]:
-    return [each for each in found if isinstance(each, DraftProblem)]
