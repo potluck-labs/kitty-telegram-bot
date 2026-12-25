@@ -481,7 +481,7 @@ async def test_an_account_at_zero_is_closed(
         ),
     ],
 )
-async def test_an_account_with_money_or_debt_gets_the_transfer_that_brings_it_to_zero(
+async def test_an_account_above_or_below_zero_gets_the_transfer_that_brings_it_to_zero(
     name: str,
     balance: int,
     reply_text: str,
