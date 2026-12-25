@@ -88,7 +88,7 @@ def created_account(item: dict[str, object]) -> httpx.Response:
 
 
 def updated_account(item: dict[str, object]) -> httpx.Response:
-    """Build the answer to `updateAccount`. `account()` makes the item."""
+    """Build the answer to a call that changes an Account. `account()` makes the item."""
     return answer(200, item)
 
 
@@ -140,7 +140,8 @@ type Refusal = BackendError | NoticeNotAccepted | ActorNotRegistered
 class Write(NamedTuple):
     """A request that changes something, as a handler asked for it."""
 
-    body: dict[str, object]
+    # `None` if the operation has no body.
+    body: dict[str, object] | None
     idempotency_key: str
     # The id in the path, if the request names an Account there.
     account_id: str | None = None
@@ -159,6 +160,8 @@ class FakeBackend:
         self.answer_accounts(account("Bank", 15000, is_default=True), untracked_money(0))
         self.answer_new_account(account("Cash", 0))
         self.answer_account_update(account("Bank", 15000, is_default=True))
+        self.answer_account_close(account("Bank", 0, is_closed=True))
+        self.answer_account_reopen(account("Bank", 0))
         self.answer_health(document()["info"]["version"])
         self.answer_privacy_notice(1, "# Privacy")
 
@@ -205,6 +208,24 @@ class FakeBackend:
         check_response("updateAccount", response)
         self._updated_account = failure(response)
 
+    def answer_account_close(self, item: dict[str, object]) -> None:
+        response = updated_account(item)
+        check_response("closeAccount", response)
+        self._closed_account: Account | Refusal = Account.model_validate_json(response.content)
+
+    def refuse_account_close(self, response: httpx.Response) -> None:
+        check_response("closeAccount", response)
+        self._closed_account = failure(response)
+
+    def answer_account_reopen(self, item: dict[str, object]) -> None:
+        response = updated_account(item)
+        check_response("reopenAccount", response)
+        self._reopened_account: Account | Refusal = Account.model_validate_json(response.content)
+
+    def refuse_account_reopen(self, response: httpx.Response) -> None:
+        check_response("reopenAccount", response)
+        self._reopened_account = failure(response)
+
     def answer_directory_accounts(self, *listed: dict[str, object]) -> None:
         """Answer `getDirectory` with these Accounts. `account()` makes the items."""
         items = [
@@ -238,6 +259,7 @@ class FakeBackend:
         no_answer = BackendError("the backend didn't answer")
         self._health = self._privacy_notice = self._directory = self._accounts = no_answer
         self._new_account = self._updated_account = no_answer
+        self._closed_account = self._reopened_account = no_answer
         self._sign_up_error = self._acceptance_error = self._time_zone_error = no_answer
 
     async def get_health(self) -> Health:
@@ -316,3 +338,19 @@ class FakeBackend:
         if isinstance(self._updated_account, Exception):
             raise self._updated_account
         return self._updated_account
+
+    async def close_account(self, actor: Actor, account_id: Id, *, idempotency_key: str) -> Account:
+        self.calls.append("closeAccount")
+        self.writes.append(Write(None, idempotency_key, str(account_id.root)))
+        if isinstance(self._closed_account, Exception):
+            raise self._closed_account
+        return self._closed_account
+
+    async def reopen_account(
+        self, actor: Actor, account_id: Id, *, idempotency_key: str
+    ) -> Account:
+        self.calls.append("reopenAccount")
+        self.writes.append(Write(None, idempotency_key, str(account_id.root)))
+        if isinstance(self._reopened_account, Exception):
+            raise self._reopened_account
+        return self._reopened_account
