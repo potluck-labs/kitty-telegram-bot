@@ -265,7 +265,7 @@ class HttpBackendClient:
 
     async def _read[T](
         self,
-        answer: type[T],
+        answer_type: type[T],
         path: str,
         *,
         headers: dict[str, str] | None = None,
@@ -274,7 +274,7 @@ class HttpBackendClient:
         response = await self._send("GET", path, headers=headers, params=params)
         if response.status_code != 200:
             raise failure(response)
-        return _parse(answer, response)
+        return _parse(answer_type, response)
 
     async def _send(
         self,
@@ -305,11 +305,11 @@ class HttpBackendClient:
             pause = min(pause * 2, _LONGEST_PAUSE_SECONDS)
 
 
-def _parse[T](answer: type[T], response: httpx.Response) -> T:
+def _parse[T](answer_type: type[T], response: httpx.Response) -> T:
     try:
-        return TypeAdapter(answer).validate_json(response.content)
+        return TypeAdapter(answer_type).validate_json(response.content)
     except ValidationError as error:
-        raise BackendError(f"the body doesn't fit {answer}") from error
+        raise BackendError(f"the body doesn't fit {answer_type}") from error
 
 
 def _can_succeed_later(response: httpx.Response) -> bool:
