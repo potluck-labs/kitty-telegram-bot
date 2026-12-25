@@ -1,6 +1,7 @@
 """The dispatcher, and the first handler that every update goes through."""
 
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from typing import Any
 
 from aiogram import BaseMiddleware, Dispatcher
@@ -67,15 +68,20 @@ class FirstHandler(BaseMiddleware):
         return await handler(event, data)
 
 
+def utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
 def build_dispatcher(
     allowed_users: frozenset[int],
     backend: BackendClient,
     *,
+    clock: Callable[[], datetime] = utc_now,
     acts_on: Callable[[Update], bool] = bot_acts_on,
 ) -> Dispatcher:
-    """Build the dispatcher. Handlers get the backend client as their `backend` argument."""
+    """Build the dispatcher. Handlers get `backend` and `clock` as arguments with those names."""
     # aiogram's FSM middleware would read the storage before the first handler runs.
-    dispatcher = Dispatcher(disable_fsm=True, backend=backend)
+    dispatcher = Dispatcher(disable_fsm=True, backend=backend, clock=clock)
     dispatcher.update.outer_middleware(FirstHandler(allowed_users, acts_on))
     dispatcher.include_routers(
         sign_up_router(),
