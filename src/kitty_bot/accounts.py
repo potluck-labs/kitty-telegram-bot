@@ -16,6 +16,7 @@ NAME_RESERVED = "The name untracked is reserved for Untracked money. Choose anot
 NAME_INVALID = "An Account name needs a letter or digit, and at most 64 characters."
 UNTRACKED_RESTRICTED = "Untracked money can't be renamed and has no opening balance."
 UNTRACKED_STAYS_OPEN = "Untracked money can never be closed."
+UNTRACKED_STAYS = "Untracked money can never be deleted."
 UNTRACKED_NOT_DEFAULT = "Untracked money can't be the Default Account."
 LIMIT_REACHED = "You can have at most 20 Accounts, so this one wasn't added."
 
@@ -149,6 +150,30 @@ async def reopen_account(call: CommandCall[AccountDraft]) -> str:
     return f"{reopened.name} is open again."
 
 
+async def delete_account(call: CommandCall[AccountDraft]) -> str:
+    """Delete an open or Closed Account that has no Transactions. Its name is free again."""
+    typed_account = required(call.draft.account)
+    directory = await call.backend.get_directory(call.actor)
+    account = _account_or_reply(
+        find_account(directory, typed_account), call.draft, untracked=UNTRACKED_STAYS
+    )
+    if isinstance(account, str):
+        return account
+    try:
+        await call.backend.delete_account(
+            call.actor, account.id, idempotency_key=call.idempotency_key
+        )
+    except BackendError as error:
+        if error.code == "untracked_money_restricted":
+            return UNTRACKED_STAYS
+        if error.code == "default_account":
+            return _choose_another_default(account.name)
+        if error.code == "account_has_postings":
+            return _has_transactions(account)
+        raise
+    return f"{account.name} is deleted."
+
+
 async def choose_default_account(call: CommandCall[AccountDraft]) -> str:
     """Make an open Account the Default Account."""
     typed_account = required(call.draft.account)
@@ -201,6 +226,15 @@ def _reply_if_not_empty(account_id: Id, accounts: Sequence[Account]) -> str | No
     return (
         f"{account.name} holds {format_cents(cents)}, and only an Account at zero can be closed."
         f" Send {transfer} first."
+    )
+
+
+def _has_transactions(account: DirectoryAccount) -> str:
+    if account.is_closed:
+        return f"{account.name} has Transactions, so it can't be deleted. It is already closed."
+    return (
+        f"{account.name} has Transactions."
+        f" Close it instead with /account close {as_one_word(account.name)}."
     )
 
 

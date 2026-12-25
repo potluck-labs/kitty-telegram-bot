@@ -81,6 +81,7 @@ DIRECTORY = httpx.Response(
 
 ACCEPTED_NOTICE = httpx.Response(204, headers={"Kitty-API-Version": "1.2.0"})
 CHANGED_TIME_ZONE = answer(204)
+DELETED_ACCOUNT = answer(204)
 
 
 def accounts(*listed: dict[str, object]) -> httpx.Response:
@@ -224,6 +225,7 @@ class FakeBackend:
         self._sign_up_error: Refusal | None = None
         self._acceptance_error: Refusal | None = None
         self._time_zone_error: Refusal | None = None
+        self._deletion_error: Refusal | None = None
         self._directory: Directory | Refusal = Directory.model_validate_json(DIRECTORY.content)
         self.answer_accounts(account("Bank", 15000, is_default=True), untracked_money(0))
         self.answer_new_account(account("Cash", 0))
@@ -296,6 +298,10 @@ class FakeBackend:
         check_response("reopenAccount", response)
         self._reopened_account = failure(response)
 
+    def refuse_account_deletion(self, response: httpx.Response) -> None:
+        check_response("deleteAccount", response)
+        self._deletion_error = failure(response)
+
     def answer_default_account(self, item: dict[str, object]) -> None:
         response = updated_account(item)
         check_response("setDefaultAccount", response)
@@ -350,6 +356,7 @@ class FakeBackend:
         self._closed_account = self._reopened_account = no_answer
         self._default_account = self._transaction = no_answer
         self._sign_up_error = self._acceptance_error = self._time_zone_error = no_answer
+        self._deletion_error = no_answer
 
     async def get_health(self) -> Health:
         self.calls.append("getHealth")
@@ -443,6 +450,12 @@ class FakeBackend:
         if isinstance(self._reopened_account, Exception):
             raise self._reopened_account
         return self._reopened_account
+
+    async def delete_account(self, actor: Actor, account_id: Id, *, idempotency_key: str) -> None:
+        self.calls.append("deleteAccount")
+        self.writes.append(Write(None, idempotency_key, str(account_id.root)))
+        if self._deletion_error is not None:
+            raise self._deletion_error
 
     async def set_default_account(
         self, actor: Actor, account_id: Id, *, idempotency_key: str

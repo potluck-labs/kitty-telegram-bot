@@ -143,6 +143,10 @@ class BackendClient(Protocol):
         self, actor: Actor, account_id: Id, *, idempotency_key: str
     ) -> Account: ...
 
+    async def delete_account(
+        self, actor: Actor, account_id: Id, *, idempotency_key: str
+    ) -> None: ...
+
     async def set_default_account(
         self, actor: Actor, account_id: Id, *, idempotency_key: str
     ) -> Account: ...
@@ -290,6 +294,17 @@ class HttpBackendClient:
             expected_status=200,
         )
         return _parse(Account, response)
+
+    async def delete_account(self, actor: Actor, account_id: Id, *, idempotency_key: str) -> None:
+        """Delete an Account that has no Transactions. Nothing brings it back."""
+        await self._write(
+            "DELETE",
+            f"/v1/me/accounts/{account_id.root}",
+            None,
+            actor,
+            idempotency_key,
+            expected_status=204,
+        )
 
     async def set_default_account(
         self, actor: Actor, account_id: Id, *, idempotency_key: str

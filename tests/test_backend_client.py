@@ -31,6 +31,7 @@ from tests.harness.backend import (
     BACKEND_URL,
     CHANGED_TIME_ZONE,
     CREATED_USER,
+    DELETED_ACCOUNT,
     DIRECTORY,
     account,
     accounts,
@@ -510,6 +511,36 @@ async def test_a_refused_close_says_why(
         await http_backend.close_account(ANA, Id(UUID(VISA_ID)), idempotency_key="tg:5550001:7")
 
     assert refusal.value.code == "account_not_empty"
+
+
+async def test_deleting_an_account_sends_the_actor_and_the_key_without_a_body(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    check_response("deleteAccount", DELETED_ACCOUNT)
+    route = respx_mock.delete(VISA_URL).mock(return_value=DELETED_ACCOUNT)
+
+    await http_backend.delete_account(ANA, Id(UUID(VISA_ID)), idempotency_key="tg:5550001:7")
+
+    request = route.calls.last.request
+    check_request("deleteAccount", request)
+    assert request.headers["Authorization"] == "Bearer channel-key"
+    assert request.headers["Kitty-Actor"] == "5550001"
+    assert request.headers["Kitty-Actor-Username"] == "ana_berlin"
+    assert request.headers["Idempotency-Key"] == "tg:5550001:7"
+    assert request.content == b""
+
+
+async def test_a_refused_deletion_says_why(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    response = problem(409, "account_has_postings")
+    check_response("deleteAccount", response)
+    respx_mock.delete(VISA_URL).mock(return_value=response)
+
+    with pytest.raises(BackendError) as refusal:
+        await http_backend.delete_account(ANA, Id(UUID(VISA_ID)), idempotency_key="tg:5550001:7")
+
+    assert refusal.value.code == "account_has_postings"
 
 
 async def test_choosing_the_default_account_sends_the_actor_the_key_and_the_account(
