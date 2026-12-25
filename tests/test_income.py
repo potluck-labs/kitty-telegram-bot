@@ -124,6 +124,19 @@ async def test_an_income_with_a_problem_is_not_recorded(
     assert reply.text == reply_text
 
 
+NOTE_TOO_LONG = f"A Note has at most 200 characters, and this one is longer.{USAGE}"
+
+
+async def test_a_note_that_is_too_long_gets_the_limit_and_no_backend_request(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    await send(f"/income 50 bank note:{'x' * 201}", bot, backend)
+
+    assert backend.calls == []
+    [reply] = sent(telegram)
+    assert reply.text == NOTE_TOO_LONG
+
+
 async def test_an_income_from_a_user_with_no_account_says_to_make_one(
     bot: Bot, telegram: FakeTelegram, backend: FakeBackend
 ) -> None:
@@ -168,6 +181,12 @@ async def test_an_income_from_a_user_with_no_account_says_to_make_one(
             problem(422, "validation_failed", {"happened_at": "happened_at_in_future"}),
             f'"today" is in the future. A date without a time means 12:00.{USAGE}',
             id="in the future",
+        ),
+        pytest.param(
+            "/income 50 note:salary",
+            problem(422, "validation_failed", {"note": "note_too_long"}),
+            NOTE_TOO_LONG,
+            id="note too long",
         ),
     ],
 )

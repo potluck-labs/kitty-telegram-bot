@@ -141,6 +141,10 @@ Example: /account new bank 150"""
             "/expense 12 rent\n/expense 5 household",
             "A command is one line. Send each command as its own message.",
         ),
+        (
+            f"/expense 12 rent note:{'x' * 201}",
+            "A Note has at most 200 characters, and this one is longer.",
+        ),
     ],
 )
 def test_the_reply_starts_with_what_is_wrong(text: str, explanation: str) -> None:
