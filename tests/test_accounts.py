@@ -6,7 +6,6 @@ from aiogram import Bot
 from aiogram.methods import SendMessage
 from aiogram.types import Message
 
-from kitty_bot.privacy_notice import BACKEND_FAILED
 from tests.harness.backend import FakeBackend, Write, account, problem, untracked_money
 from tests.harness.logs import LogOutput
 from tests.harness.telegram import FakeTelegram
@@ -16,6 +15,9 @@ from tests.harness.updates import message, send, sent
 @pytest.fixture(autouse=True)
 def canned_answers(telegram: FakeTelegram) -> None:
     telegram.answer(SendMessage, Message.model_validate(message(None)))
+
+
+BACKEND_FAILED = "Something went wrong on our side. Please send your command again shortly."
 
 
 async def test_account_lists_open_accounts_then_closed_ones_with_money_then_closed_ones_at_zero(
