@@ -4,7 +4,7 @@ from collections.abc import Iterable
 
 from kitty_bot.amounts import format_cents
 from kitty_bot.backend import BackendError
-from kitty_bot.channel_api.models import Account, DirectoryAccount
+from kitty_bot.channel_api.models import Account, Directory, DirectoryAccount
 from kitty_bot.command_call import CommandCall
 from kitty_bot.drafts import AccountDraft, DraftProblem
 from kitty_bot.match_key import as_one_word, match_key
@@ -64,9 +64,9 @@ async def rename_account(call: CommandCall[AccountDraft]) -> str:
     # The parser gives a problem when either name is missing.
     new_name = call.draft.new_name or ""
     directory = await call.backend.get_directory(call.actor)
-    account = find_account(directory, call.draft.account or "")
-    if isinstance(account, DraftProblem):
-        return usage_reply(call.draft, account)
+    account = _account_or_reply(call.draft, directory)
+    if isinstance(account, str):
+        return account
     # The Account can keep its own match key, so that `visa` can become `VISA`.
     others = [other for other in directory.accounts if other.id != account.id]
     if problem := _name_problem(new_name, others):
@@ -89,9 +89,9 @@ async def change_opening_balance(call: CommandCall[AccountDraft]) -> str:
     # The parser gives a problem when the amount is missing.
     cents = call.draft.opening_balance or 0
     directory = await call.backend.get_directory(call.actor)
-    account = find_account(directory, call.draft.account or "")
-    if isinstance(account, DraftProblem):
-        return usage_reply(call.draft, account)
+    account = _account_or_reply(call.draft, directory)
+    if isinstance(account, str):
+        return account
     try:
         updated = await call.backend.update_account(
             call.actor, account.id, opening_balance=cents, idempotency_key=call.idempotency_key
@@ -101,6 +101,12 @@ async def change_opening_balance(call: CommandCall[AccountDraft]) -> str:
             return UNTRACKED_RESTRICTED
         raise
     return f"{updated.name} now opens at {format_cents(cents)}."
+
+
+def _account_or_reply(draft: AccountDraft, directory: Directory) -> DirectoryAccount | str:
+    """Find the Account that the command names, or give the reply that says why it can't be used."""
+    account = find_account(directory, draft.account or "")
+    return usage_reply(draft, account) if isinstance(account, DraftProblem) else account
 
 
 def _name_problem(name: str, accounts: Iterable[DirectoryAccount]) -> str | None:
