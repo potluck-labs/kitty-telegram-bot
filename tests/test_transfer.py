@@ -21,7 +21,7 @@ SENT_AT = "2025-11-24T16:00:00Z"
 @pytest.fixture(autouse=True)
 def canned_answers(telegram: FakeTelegram, backend: FakeBackend) -> None:
     telegram.answer(SendMessage, Message.model_validate(message(None)))
-    backend.answer_directory_accounts(CASH, BANK, REVOLUT, untracked_money(0))
+    backend.answer_directory(CASH, BANK, REVOLUT, untracked_money(0))
     backend.answer_transaction(transfer(BANK, CASH, amount=20_000, happened_on="2025-11-24"))
 
 

@@ -8,15 +8,20 @@ from kitty_bot.channel_api.models import Account, DirectoryAccount, Id
 from kitty_bot.command_call import CommandCall
 from kitty_bot.drafts import AccountDraft, DraftProblem, NameProblemKind, required
 from kitty_bot.match_key import as_one_word, match_key
-from kitty_bot.resolver import UNTRACKED_KEY, closed_account, find_account, find_open_account
+from kitty_bot.resolver import (
+    UNTRACKED_KEY,
+    closed_account_problem,
+    find_account,
+    find_open_account,
+)
 from kitty_bot.usage import usage_reply
 
 NO_ACCOUNTS = "You have no Accounts yet. Add one with /account new <name> [opening balance]."
 NAME_RESERVED = "The name untracked is reserved for Untracked money. Choose another name."
 NAME_INVALID = "An Account name needs a letter or digit, and at most 64 characters."
 UNTRACKED_RESTRICTED = "Untracked money can't be renamed and has no opening balance."
-UNTRACKED_STAYS_OPEN = "Untracked money can never be closed."
-UNTRACKED_STAYS = "Untracked money can never be deleted."
+UNTRACKED_NOT_CLOSED = "Untracked money can never be closed."
+UNTRACKED_NOT_DELETED = "Untracked money can never be deleted."
 UNTRACKED_NOT_DEFAULT = "Untracked money can't be the Default Account."
 LIMIT_REACHED = "You can have at most 20 Accounts, so this one wasn't added."
 
@@ -114,7 +119,7 @@ async def close_account(call: CommandCall[AccountDraft]) -> str:
     typed_account = required(call.draft.account)
     directory = await call.backend.get_directory(call.actor)
     account = _account_or_reply(
-        find_account(directory, typed_account), call.draft, untracked=UNTRACKED_STAYS_OPEN
+        find_account(directory, typed_account), call.draft, untracked=UNTRACKED_NOT_CLOSED
     )
     if isinstance(account, str):
         return account
@@ -124,7 +129,7 @@ async def close_account(call: CommandCall[AccountDraft]) -> str:
         )
     except BackendError as error:
         if error.code == "untracked_money_restricted":
-            return UNTRACKED_STAYS_OPEN
+            return UNTRACKED_NOT_CLOSED
         if error.code == "default_account":
             return _choose_another_default(account.name)
         if error.code == "account_not_empty":
@@ -140,7 +145,7 @@ async def reopen_account(call: CommandCall[AccountDraft]) -> str:
     typed_account = required(call.draft.account)
     directory = await call.backend.get_directory(call.actor)
     account = _account_or_reply(
-        find_account(directory, typed_account), call.draft, untracked=UNTRACKED_STAYS_OPEN
+        find_account(directory, typed_account), call.draft, untracked=UNTRACKED_NOT_CLOSED
     )
     if isinstance(account, str):
         return account
@@ -155,7 +160,7 @@ async def delete_account(call: CommandCall[AccountDraft]) -> str:
     typed_account = required(call.draft.account)
     directory = await call.backend.get_directory(call.actor)
     account = _account_or_reply(
-        find_account(directory, typed_account), call.draft, untracked=UNTRACKED_STAYS
+        find_account(directory, typed_account), call.draft, untracked=UNTRACKED_NOT_DELETED
     )
     if isinstance(account, str):
         return account
@@ -165,7 +170,7 @@ async def delete_account(call: CommandCall[AccountDraft]) -> str:
         )
     except BackendError as error:
         if error.code == "untracked_money_restricted":
-            return UNTRACKED_STAYS
+            return UNTRACKED_NOT_DELETED
         if error.code == "default_account":
             return _choose_another_default(account.name)
         if error.code == "account_has_postings":
@@ -191,7 +196,7 @@ async def choose_default_account(call: CommandCall[AccountDraft]) -> str:
         if error.code == "untracked_money_restricted":
             return UNTRACKED_NOT_DEFAULT
         if error.code == "account_closed":
-            return usage_reply(call.draft, closed_account(account, typed_account))
+            return usage_reply(call.draft, closed_account_problem(account, typed_account))
         raise
     return f"{chosen.name} is now your Default Account."
 

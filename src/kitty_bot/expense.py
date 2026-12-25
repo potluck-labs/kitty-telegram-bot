@@ -14,18 +14,18 @@ from kitty_bot.recording import read_moment, record
 from kitty_bot.request_builder import build_expense
 from kitty_bot.resolver import (
     choose_group,
-    closed_account,
+    closed_account_problem,
     default_account,
     find_category,
     find_member,
     find_open_account,
     own_member,
-    untracked_money,
+    untracked_money_problem,
 )
 from kitty_bot.usage import usage_reply
 
 # The bot checks these three itself, so the backend refuses one only if the two disagree.
-_SPLIT_REFUSALS = {
+_SPLIT_REPLIES = {
     "split_does_not_add_up": (
         "The Split doesn't add up."
         " Amounts must add up to the amount of the Expense, and percentages to 100."
@@ -70,7 +70,7 @@ async def record_expense(call: CommandCall[ExpenseDraft]) -> str:
         happened_at=happened_at,
         chat_id=call.message.chat.id,
     )
-    refusals = _SPLIT_REFUSALS | {
+    replies_by_code = _SPLIT_REPLIES | {
         "category_not_in_group": (
             f"{category.name} is not a Category of {group.name}. Name another one."
         ),
@@ -83,9 +83,11 @@ async def record_expense(call: CommandCall[ExpenseDraft]) -> str:
     # Without `from:`, the backend uses the Default Account, and a new User has none.
     if used := account or default_account(directory):
         typed = typed_account or used.name
-        refusals["account_closed"] = usage_reply(draft, closed_account(used, typed))
-        refusals["account_is_untracked"] = usage_reply(draft, untracked_money(directory, typed))
-    return await record(call, request, refusals)
+        replies_by_code["account_closed"] = usage_reply(draft, closed_account_problem(used, typed))
+        replies_by_code["account_is_untracked"] = usage_reply(
+            draft, untracked_money_problem(directory, typed)
+        )
+    return await record(call, request, replies_by_code)
 
 
 def _named_members(draft: ExpenseDraft) -> list[str]:

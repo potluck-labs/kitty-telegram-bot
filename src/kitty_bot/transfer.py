@@ -6,7 +6,7 @@ from kitty_bot.drafts import DraftProblem, TransferDraft, required
 from kitty_bot.match_key import as_one_word
 from kitty_bot.recording import read_moment, record
 from kitty_bot.request_builder import build_transfer
-from kitty_bot.resolver import find_open_account, untracked_money
+from kitty_bot.resolver import find_open_account, untracked_money_problem
 from kitty_bot.usage import usage_reply
 
 SAME_ACCOUNT = "Both names mean the same Account. A Transfer needs two different ones."
@@ -30,12 +30,12 @@ async def record_transfer(call: CommandCall[TransferDraft]) -> str:
     if from_account.id == to_account.id:
         return SAME_ACCOUNT
     request = build_transfer(call.draft, from_account, to_account, happened_at)
-    refusals = {
+    replies_by_code = {
         "same_account": SAME_ACCOUNT,
-        "account_is_untracked": usage_reply(call.draft, untracked_money(directory, typed)),
+        "account_is_untracked": usage_reply(call.draft, untracked_money_problem(directory, typed)),
         "account_closed": _one_is_closed(from_account, to_account),
     }
-    return await record(call, request, refusals)
+    return await record(call, request, replies_by_code)
 
 
 def _one_is_closed(from_account: DirectoryAccount, to_account: DirectoryAccount) -> str:

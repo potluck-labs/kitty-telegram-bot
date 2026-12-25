@@ -40,13 +40,15 @@ def read_moment(call: CommandCall[RecordingDraft], directory: Directory) -> date
 
 
 async def record(
-    call: CommandCall[RecordingDraft], request: TransactionRequest, refusals: Mapping[str, str]
+    call: CommandCall[RecordingDraft],
+    request: TransactionRequest,
+    replies_by_code: Mapping[str, str],
 ) -> str:
     """Record the Transaction, and reply with its receipt.
 
-    `refusals` has the reply to each code, of the answer or of a field, that the command explains.
-    This adds the replies to `happened_at_in_future` and `note_too_long`. Any other code raises the
-    BackendError again.
+    `replies_by_code` has the reply to each code, of the answer or of a field, that the command
+    explains. This adds the replies to `happened_at_in_future` and `note_too_long`. Any other code
+    raises the BackendError again.
 
     An answer without a code doesn't say if the backend recorded the Transaction. A command that
     the sender sends again has a new key, so the reply asks them to check first.
@@ -67,7 +69,7 @@ async def record(
         if "note_too_long" in error.field_codes:
             too_long = DraftProblem(kind=CommandProblemKind.NOTE_TOO_LONG, input="note:")
             return usage_reply(call.draft, too_long)
-        for code, reply in refusals.items():
+        for code, reply in replies_by_code.items():
             if code == error.code or code in error.field_codes:
                 return reply
         raise

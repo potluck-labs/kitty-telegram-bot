@@ -21,7 +21,7 @@ SENT_AT = "2025-11-24T16:00:00Z"
 @pytest.fixture(autouse=True)
 def canned_answers(telegram: FakeTelegram, backend: FakeBackend) -> None:
     telegram.answer(SendMessage, Message.model_validate(message(None)))
-    backend.answer_directory_accounts(CASH, BANK, REVOLUT, untracked_money(0))
+    backend.answer_directory(CASH, BANK, REVOLUT, untracked_money(0))
 
 
 async def test_an_income_goes_into_the_account_that_the_command_names(
@@ -140,7 +140,7 @@ async def test_a_note_that_is_too_long_gets_the_limit_and_no_backend_request(
 async def test_an_income_from_a_user_with_no_account_says_to_make_one(
     bot: Bot, telegram: FakeTelegram, backend: FakeBackend
 ) -> None:
-    backend.answer_directory_accounts(untracked_money(0))
+    backend.answer_directory(untracked_money(0))
 
     await send("/income 2400", bot, backend)
 

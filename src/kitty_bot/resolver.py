@@ -1,7 +1,8 @@
 """Finds what the names in a draft mean, in the directory of the User who sent it.
 
-Each function gives the one item that a name means, or a problem with every candidate. It never
-picks one of several.
+Each function that takes a name gives the one item that it means, or a problem with every
+candidate. It never picks one of several. `default_account` and `own_member` give what a command
+means when it names nothing. The functions that end in `_problem` only build a problem.
 """
 
 from collections.abc import Callable, Iterable, Sequence
@@ -44,23 +45,32 @@ def find_open_account(directory: Directory, name: str) -> DirectoryAccount | Dra
     """Find an Account for a command that needs an open one, such as to record on it."""
     found = _find_account(directory, name, can_use=_is_open)
     if isinstance(found, DirectoryAccount) and found.is_closed:
-        return closed_account(found, name)
+        return closed_account_problem(found, name)
     return found
 
 
-def closed_account(account: DirectoryAccount, name: str) -> DraftProblem:
+def _is_open(account: DirectoryAccount) -> bool:
+    return not account.is_closed
+
+
+def closed_account_problem(account: DirectoryAccount, name: str) -> DraftProblem:
     """Give the problem of a Closed Account that a command names. `name` is what was typed."""
     return DraftProblem(
         kind=NameProblemKind.CLOSED_ACCOUNT, input=name, candidates=_names([account])
     )
 
 
-def untracked_money(directory: Directory, name: str) -> DraftProblem:
-    """Give the problem of Untracked money, for a command that needs an open Account.
+def untracked_money_problem(
+    directory: Directory, name: str, *, can_use: Callable[[DirectoryAccount], bool] = _is_open
+) -> DraftProblem:
+    """Give the problem of Untracked money. `name` is what was typed.
 
-    `name` is what was typed. The candidates are the open Accounts.
+    The candidates are the Accounts that the command can use, which are the open ones for most.
     """
-    return _untracked_money(directory, name, can_use=_is_open)
+    usable = [
+        account for account in directory.accounts if not account.is_untracked and can_use(account)
+    ]
+    return DraftProblem(kind=NameProblemKind.UNTRACKED_MONEY, input=name, candidates=_names(usable))
 
 
 def default_account(directory: Directory) -> DirectoryAccount | None:
@@ -135,22 +145,9 @@ def _find_account(
     untracked = [account for account in directory.accounts if account.is_untracked]
     # This comes first, because `untracked` is also a prefix of a name like "Untracked savings".
     if match_key(name) == UNTRACKED_KEY or _by_key(name, untracked):
-        return _untracked_money(directory, name, can_use=can_use)
+        return untracked_money_problem(directory, name, can_use=can_use)
     matches = _by_key_or_prefix(name, accounts)
     return _only_one(name, matches, accounts, NameProblemKind.UNKNOWN_ACCOUNT)
-
-
-def _untracked_money(
-    directory: Directory, name: str, *, can_use: Callable[[DirectoryAccount], bool]
-) -> DraftProblem:
-    usable = [
-        account for account in directory.accounts if not account.is_untracked and can_use(account)
-    ]
-    return DraftProblem(kind=NameProblemKind.UNTRACKED_MONEY, input=name, candidates=_names(usable))
-
-
-def _is_open(account: DirectoryAccount) -> bool:
-    return not account.is_closed
 
 
 def _is_me(typed: str) -> bool:

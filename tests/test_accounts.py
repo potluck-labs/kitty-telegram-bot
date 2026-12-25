@@ -103,7 +103,7 @@ async def test_a_user_with_only_untracked_money_reads_how_to_add_an_account(
 async def test_a_first_account_opens_at_its_amount_and_is_the_default_account(
     bot: Bot, telegram: FakeTelegram, backend: FakeBackend
 ) -> None:
-    backend.answer_directory_accounts(untracked_money(0))
+    backend.answer_directory(untracked_money(0))
     backend.answer_new_account(account("bank", 15000, is_default=True))
 
     await send("/account new bank 150", bot, backend)
@@ -167,7 +167,7 @@ CREDIT_CARD_IS_CLOSED = (
 async def test_a_name_that_the_sender_cannot_use_is_a_problem_before_the_write(
     text: str, reply_text: str, bot: Bot, telegram: FakeTelegram, backend: FakeBackend
 ) -> None:
-    backend.answer_directory_accounts(
+    backend.answer_directory(
         account("Bank", 15000, is_default=True),
         account("Revolut", 0, is_closed=True),
         account("Credit card", 0, is_closed=True),
@@ -240,7 +240,7 @@ REVOLUT = account("Revolut", 0, is_closed=True)
 
 @pytest.fixture
 def four_accounts(backend: FakeBackend) -> None:
-    backend.answer_directory_accounts(BANK, CASH, VISA, REVOLUT, untracked_money(0))
+    backend.answer_directory(BANK, CASH, VISA, REVOLUT, untracked_money(0))
 
 
 @pytest.mark.usefixtures("four_accounts")
@@ -491,7 +491,7 @@ async def test_an_account_with_money_or_debt_gets_the_transfer_that_brings_it_to
     logs: LogOutput,
 ) -> None:
     listed = (CASH, account(name, balance), BANK, untracked_money(0))
-    backend.answer_directory_accounts(*listed)
+    backend.answer_directory(*listed)
     backend.answer_accounts(*listed)
     backend.refuse_account_close(problem(409, "account_not_empty"))
 
@@ -724,7 +724,7 @@ async def test_an_account_with_only_its_opening_balance_is_deleted(
     bot: Bot, telegram: FakeTelegram, backend: FakeBackend
 ) -> None:
     credit_card = account("Credit card", -32000)
-    backend.answer_directory_accounts(BANK, credit_card, untracked_money(0))
+    backend.answer_directory(BANK, credit_card, untracked_money(0))
 
     await send("/account delete credit-card", bot, backend)
 
@@ -803,7 +803,7 @@ async def test_a_deletion_that_the_backend_refuses_says_what_went_wrong(
     backend: FakeBackend,
     logs: LogOutput,
 ) -> None:
-    backend.answer_directory_accounts(
+    backend.answer_directory(
         account("Cash", 0, is_default=True),
         account("Bank", 15000),
         account("Credit card", 0),

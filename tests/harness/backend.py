@@ -418,10 +418,10 @@ class FakeBackend:
         """Give no readable answer to `createTransaction`, which may have recorded it."""
         self._transaction = BackendError("the backend gave no readable answer")
 
-    def answer_directory_accounts(
+    def answer_directory(
         self, *listed: dict[str, object], more_groups: Sequence[dict[str, object]] = ()
     ) -> None:
-        """Answer `getDirectory` with these Accounts. `directory()` explains the arguments."""
+        """Answer `getDirectory`. `directory()` explains the arguments."""
         response = directory(*listed, more_groups=more_groups)
         check_response("getDirectory", response)
         self._directory = Directory.model_validate_json(response.content)
