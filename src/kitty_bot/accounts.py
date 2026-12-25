@@ -4,11 +4,11 @@ from collections.abc import Iterable
 
 from kitty_bot.amounts import format_cents
 from kitty_bot.backend import BackendError
-from kitty_bot.channel_api.models import Account, Directory, DirectoryAccount
+from kitty_bot.channel_api.models import Account, DirectoryAccount
 from kitty_bot.command_call import CommandCall
 from kitty_bot.drafts import AccountDraft, DraftProblem, NameProblemKind
 from kitty_bot.match_key import as_one_word, match_key
-from kitty_bot.resolver import UNTRACKED_KEY, find_account
+from kitty_bot.resolver import UNTRACKED_KEY, find_account, find_open_account
 from kitty_bot.usage import usage_reply
 
 NO_ACCOUNTS = "You have no Accounts yet. Add one with /account new <name> [opening balance]."
@@ -64,7 +64,7 @@ async def rename_account(call: CommandCall[AccountDraft]) -> str:
     # The parser gives a problem when either name is missing.
     new_name = call.draft.new_name or ""
     directory = await call.backend.get_directory(call.actor)
-    account = _account_or_reply(call.draft, directory)
+    account = _account_or_reply(find_account(directory, call.draft.account or ""), call.draft)
     if isinstance(account, str):
         return account
     # The Account can keep its own match key, so that `visa` can become `VISA`.
@@ -85,11 +85,11 @@ async def rename_account(call: CommandCall[AccountDraft]) -> str:
 
 
 async def change_opening_balance(call: CommandCall[AccountDraft]) -> str:
-    """Change the amount that an open or Closed Account opens with. The time stays the same."""
+    """Change the amount that an open Account opens with. The time stays the same."""
     # The parser gives a problem when the amount is missing.
     cents = call.draft.opening_balance or 0
     directory = await call.backend.get_directory(call.actor)
-    account = _account_or_reply(call.draft, directory)
+    account = _account_or_reply(find_open_account(directory, call.draft.account or ""), call.draft)
     if isinstance(account, str):
         return account
     try:
@@ -103,14 +103,15 @@ async def change_opening_balance(call: CommandCall[AccountDraft]) -> str:
     return f"{updated.name} now opens at {format_cents(cents)}."
 
 
-def _account_or_reply(draft: AccountDraft, directory: Directory) -> DirectoryAccount | str:
-    """Find the Account that the command names, or give the reply that says why it can't be used."""
-    account = find_account(directory, draft.account or "")
-    if not isinstance(account, DraftProblem):
-        return account
-    if account.kind is NameProblemKind.UNTRACKED_MONEY:
+def _account_or_reply(
+    found: DirectoryAccount | DraftProblem, draft: AccountDraft
+) -> DirectoryAccount | str:
+    """Give the Account to change, or the reply that says why the command can't change it."""
+    if not isinstance(found, DraftProblem):
+        return found
+    if found.kind is NameProblemKind.UNTRACKED_MONEY:
         return UNTRACKED_RESTRICTED
-    return usage_reply(draft, account)
+    return usage_reply(draft, found)
 
 
 def _name_problem(name: str, accounts: Iterable[DirectoryAccount]) -> str | None:

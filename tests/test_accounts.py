@@ -324,6 +324,13 @@ UNTRACKED_RESTRICTED = "Untracked money can't be renamed and has no opening bala
             UNTRACKED_RESTRICTED,
             id="opening untracked",
         ),
+        pytest.param(
+            "/account opening revolut 5",
+            "Revolut is closed. Open it again with /account reopen revolut.\n\n"
+            "Usage: /account opening <name> <amount>\n"
+            "Example: /account opening cash 40",
+            id="opening closed",
+        ),
     ],
 )
 async def test_an_account_that_the_command_cannot_change_is_a_problem_before_the_write(
@@ -387,13 +394,6 @@ async def test_a_rename_that_the_backend_refuses_says_what_went_wrong(
             -32000,
             "Visa now opens at \N{MINUS SIGN}€320.00.",
             id="below zero",
-        ),
-        pytest.param(
-            "/account opening revolut 5",
-            REVOLUT,
-            500,
-            "Revolut now opens at €5.00.",
-            id="closed",
         ),
     ],
 )

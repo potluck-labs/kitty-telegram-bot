@@ -40,7 +40,7 @@ def find_account(directory: Directory, name: str) -> DirectoryAccount | DraftPro
 
 
 def find_open_account(directory: Directory, name: str) -> DirectoryAccount | DraftProblem:
-    """Find an Account to record on, or to make the Default Account."""
+    """Find an Account for a command that needs an open one, such as to record on it."""
     found = _find_account(directory, name, can_use=lambda account: not account.is_closed)
     if isinstance(found, DirectoryAccount) and found.is_closed:
         return DraftProblem(
