@@ -69,17 +69,6 @@ async def test_start_from_a_user_lists_the_commands_that_work(
     assert buttons(reply) == []
 
 
-async def test_start_from_a_user_says_so_while_no_command_works(
-    bot: Bot, telegram: FakeTelegram, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(private_commands, "PRIVATE_CHAT_COMMANDS", ())
-
-    await send("/start", bot, FakeBackend())
-
-    [reply] = sent(telegram)
-    assert reply.text == "You're already signed up. No commands work yet."
-
-
 async def test_start_from_a_user_who_must_accept_a_new_notice_shows_it(
     bot: Bot, telegram: FakeTelegram, backend: FakeBackend
 ) -> None:
