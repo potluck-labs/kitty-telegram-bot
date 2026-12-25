@@ -22,7 +22,7 @@ _MOST_CLOSE_NAMES = 5
 
 # The backend reserves these two names, so no Member and no Account that a User adds has one.
 _ME = "me"
-_UNTRACKED = "untracked"
+UNTRACKED_KEY = "untracked"
 
 
 class _Named(Protocol):
@@ -110,7 +110,7 @@ def _find_account(
     accounts = [account for account in directory.accounts if not account.is_untracked]
     untracked = [account for account in directory.accounts if account.is_untracked]
     # This comes first, because `untracked` is also a prefix of a name like "Untracked savings".
-    if match_key(name) == _UNTRACKED or _by_key(name, untracked):
+    if match_key(name) == UNTRACKED_KEY or _by_key(name, untracked):
         return DraftProblem(
             kind=NameProblemKind.UNTRACKED_MONEY,
             input=name,

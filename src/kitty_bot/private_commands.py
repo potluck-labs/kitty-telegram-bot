@@ -14,7 +14,7 @@ from aiogram import Router
 from aiogram.enums import ChatType
 from aiogram.types import Message, User
 
-from kitty_bot.accounts import show_accounts
+from kitty_bot.accounts import add_account, show_accounts
 from kitty_bot.actors import actor_of
 from kitty_bot.backend import BackendClient, BackendError
 from kitty_bot.command_call import CommandCall
@@ -43,7 +43,11 @@ class PrivateCommand:
 # A ticket that makes a command or an action work adds it here, and nowhere else. The reply to
 # `/start` shows this list, so it must never name a command that doesn't work yet.
 PRIVATE_CHAT_COMMANDS: tuple[PrivateCommand, ...] = (
-    PrivateCommand("account", "See your Accounts", {None: show_accounts}),
+    PrivateCommand(
+        "account",
+        "See your Accounts, or add one",
+        {None: show_accounts, AccountAction.NEW: add_account},
+    ),
 )
 
 
