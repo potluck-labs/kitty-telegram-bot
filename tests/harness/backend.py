@@ -207,6 +207,7 @@ class FakeBackend:
         self.answer_account_update(account("Bank", 15000, is_default=True))
         self.answer_account_close(account("Bank", 0, is_closed=True))
         self.answer_account_reopen(account("Bank", 0))
+        self.answer_default_account(account("Bank", 15000, is_default=True))
         self.answer_transaction(income(account("Bank", 0)))
         self.answer_health(document()["info"]["version"])
         self.answer_privacy_notice(1, "# Privacy")
@@ -272,6 +273,15 @@ class FakeBackend:
         check_response("reopenAccount", response)
         self._reopened_account = failure(response)
 
+    def answer_default_account(self, item: dict[str, object]) -> None:
+        response = updated_account(item)
+        check_response("setDefaultAccount", response)
+        self._default_account: Account | Refusal = Account.model_validate_json(response.content)
+
+    def refuse_default_account(self, response: httpx.Response) -> None:
+        check_response("setDefaultAccount", response)
+        self._default_account = failure(response)
+
     def answer_transaction(self, item: dict[str, object]) -> None:
         response = created_transaction(item)
         check_response("createTransaction", response)
@@ -314,7 +324,8 @@ class FakeBackend:
         no_answer = BackendError("the backend didn't answer")
         self._health = self._privacy_notice = self._directory = self._accounts = no_answer
         self._new_account = self._updated_account = no_answer
-        self._closed_account = self._reopened_account = self._transaction = no_answer
+        self._closed_account = self._reopened_account = no_answer
+        self._default_account = self._transaction = no_answer
         self._sign_up_error = self._acceptance_error = self._time_zone_error = no_answer
 
     async def get_health(self) -> Health:
@@ -409,6 +420,15 @@ class FakeBackend:
         if isinstance(self._reopened_account, Exception):
             raise self._reopened_account
         return self._reopened_account
+
+    async def set_default_account(
+        self, actor: Actor, account_id: Id, *, idempotency_key: str
+    ) -> Account:
+        self.calls.append("setDefaultAccount")
+        self.writes.append(Write({"account_id": str(account_id.root)}, idempotency_key))
+        if isinstance(self._default_account, Exception):
+            raise self._default_account
+        return self._default_account
 
     async def create_transaction(
         self, actor: Actor, request: TransactionRequest, *, idempotency_key: str

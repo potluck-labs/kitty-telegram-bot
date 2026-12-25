@@ -18,6 +18,7 @@ from aiogram.types import Message, User
 from kitty_bot.accounts import (
     add_account,
     change_opening_balance,
+    choose_default_account,
     close_account,
     rename_account,
     reopen_account,
@@ -64,6 +65,7 @@ PRIVATE_CHAT_COMMANDS: tuple[PrivateCommand, ...] = (
             AccountAction.NEW: add_account,
             AccountAction.RENAME: rename_account,
             AccountAction.OPENING: change_opening_balance,
+            AccountAction.DEFAULT: choose_default_account,
             AccountAction.CLOSE: close_account,
             AccountAction.REOPEN: reopen_account,
         },

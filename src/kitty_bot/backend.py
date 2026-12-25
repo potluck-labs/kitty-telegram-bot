@@ -19,6 +19,7 @@ from kitty_bot.channel_api.models import (
     NoticeVersion,
     PrivacyNotice,
     Problem,
+    SetDefaultAccountRequest,
     SetTimeZoneRequest,
     Transaction,
     TransactionRequest,
@@ -139,6 +140,10 @@ class BackendClient(Protocol):
     ) -> Account: ...
 
     async def reopen_account(
+        self, actor: Actor, account_id: Id, *, idempotency_key: str
+    ) -> Account: ...
+
+    async def set_default_account(
         self, actor: Actor, account_id: Id, *, idempotency_key: str
     ) -> Account: ...
 
@@ -280,6 +285,20 @@ class HttpBackendClient:
             "POST",
             f"/v1/me/accounts/{account_id.root}/reopen",
             None,
+            actor,
+            idempotency_key,
+            expected_status=200,
+        )
+        return _parse(Account, response)
+
+    async def set_default_account(
+        self, actor: Actor, account_id: Id, *, idempotency_key: str
+    ) -> Account:
+        """Choose the Default Account. The one before it stays open."""
+        response = await self._write(
+            "PUT",
+            "/v1/me/default-account",
+            SetDefaultAccountRequest(account_id=account_id),
             actor,
             idempotency_key,
             expected_status=200,

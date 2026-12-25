@@ -511,6 +511,42 @@ async def test_a_refused_close_says_why(
     assert refusal.value.code == "account_not_empty"
 
 
+async def test_choosing_the_default_account_sends_the_actor_the_key_and_the_account(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    response = updated_account(account("Visa", 0, is_default=True) | {"id": VISA_ID})
+    check_response("setDefaultAccount", response)
+    route = respx_mock.put(f"{BACKEND_URL}/v1/me/default-account").mock(return_value=response)
+
+    chosen = await http_backend.set_default_account(
+        ANA, Id(UUID(VISA_ID)), idempotency_key="tg:5550001:7"
+    )
+
+    request = route.calls.last.request
+    check_request("setDefaultAccount", request)
+    assert request.headers["Authorization"] == "Bearer channel-key"
+    assert request.headers["Kitty-Actor"] == "5550001"
+    assert request.headers["Kitty-Actor-Username"] == "ana_berlin"
+    assert request.headers["Idempotency-Key"] == "tg:5550001:7"
+    assert json.loads(request.content) == {"account_id": VISA_ID}
+    assert chosen.model_dump(mode="json") == response.json()
+
+
+async def test_a_refused_default_account_says_why(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    response = problem(409, "account_closed")
+    check_response("setDefaultAccount", response)
+    respx_mock.put(f"{BACKEND_URL}/v1/me/default-account").mock(return_value=response)
+
+    with pytest.raises(BackendError) as refusal:
+        await http_backend.set_default_account(
+            ANA, Id(UUID(VISA_ID)), idempotency_key="tg:5550001:7"
+        )
+
+    assert refusal.value.code == "account_closed"
+
+
 @pytest.mark.parametrize(
     ("refusal", "exception"),
     [
