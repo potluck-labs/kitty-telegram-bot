@@ -7,6 +7,7 @@ from importlib import resources
 
 from kitty_bot.drafts import DraftProblem, NameProblemKind
 from kitty_bot.match_key import match_key
+from kitty_bot.resolver import MOST_CLOSE_NAMES
 
 _AREAS = frozenset(
     {
@@ -28,7 +29,6 @@ _HOURS = r"[0-9]{1,2}(?::?[0-9]{2}|[.,][0-9]{1,2})?"
 _UTC_OFFSET = re.compile(
     rf"(?:etc/)?(?:utc|gmt)(?: ?[+\-\u2212]? ?{_HOURS})?|[+\-\u2212] ?{_HOURS}", re.IGNORECASE
 )
-_MOST_CLOSE_NAMES = 5
 
 
 @dataclass(frozen=True)
@@ -111,4 +111,4 @@ def _closest(key: str) -> tuple[str, ...]:
         return max(ratios)
 
     names = _once_per_city(sorted(_ZONES, key=likeness, reverse=True))
-    return tuple(names[:_MOST_CLOSE_NAMES])
+    return tuple(names[:MOST_CLOSE_NAMES])
