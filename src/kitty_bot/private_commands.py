@@ -107,7 +107,7 @@ async def answer_command(
         await message.answer(f"/{command.name} {action} doesn't work yet.")
         return
     if draft.problems:
-        await message.answer(usage_reply(draft))
+        await message.answer(usage_reply(draft, actions=command.handlers))
         return
     call = CommandCall(draft, message, actor_of(event_from_user), clock, backend)
     try:
