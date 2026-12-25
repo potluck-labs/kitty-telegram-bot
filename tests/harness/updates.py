@@ -11,7 +11,7 @@ from aiogram.types import Update
 from kitty_bot.backend import BackendClient
 from kitty_bot.dispatcher import build_dispatcher, utc_now
 from kitty_bot.private_commands import PRIVATE_CHAT_COMMANDS, PrivateCommand
-from tests.harness.backend import FakeBackend
+from tests.harness.backend import SENT_AT, FakeBackend
 from tests.harness.logs import LogOutput
 from tests.harness.telegram import FakeTelegram
 
@@ -28,7 +28,12 @@ TELEGRAM_GROUP = {"id": -1001234567890, "type": "supergroup", "title": "Flat 3B"
 def message(
     sender: dict[str, Any] | None, chat: dict[str, Any] = PRIVATE, text: str = "37 lidl"
 ) -> dict[str, Any]:
-    raw = {"message_id": 7, "date": 1764000000, "chat": chat, "text": text}
+    raw = {
+        "message_id": 7,
+        "date": int(datetime.fromisoformat(SENT_AT).timestamp()),
+        "chat": chat,
+        "text": text,
+    }
     return raw if sender is None else raw | {"from": sender}
 
 

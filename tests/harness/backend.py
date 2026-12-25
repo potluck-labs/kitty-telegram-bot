@@ -1,8 +1,10 @@
 """An in-memory backend client. Its canned answers are checked against the YAML."""
 
 from collections.abc import Sequence
+from datetime import datetime
 from typing import NamedTuple
 from uuid import NAMESPACE_OID, uuid5
+from zoneinfo import ZoneInfo
 
 import httpx
 from pydantic import TypeAdapter
@@ -27,6 +29,10 @@ from kitty_bot.channel_api.models import (
 from tests.harness.contract import check_response, document
 
 BACKEND_URL = "http://backend:3000"
+
+# When `message()` was sent. It is 17:00 on 24 Nov 2025 in the time zone of `DIRECTORY`.
+SENT_AT = "2025-11-24T16:00:00Z"
+TIME_ZONE = "Europe/Berlin"
 
 
 def answer(status: int, body: object = None) -> httpx.Response:
@@ -88,7 +94,7 @@ DIRECTORY = httpx.Response(
     headers={"Kitty-API-Version": "1.2.0"},
     json={
         "user_id": "01890a5d-ac96-774b-bcce-b302099a8057",
-        "time_zone": "Europe/Berlin",
+        "time_zone": TIME_ZONE,
         "groups": [
             {
                 "id": PERSONAL_GROUP_ID,
@@ -184,12 +190,12 @@ def income(
     into: dict[str, object],
     *,
     amount: int = 5000,
-    happened_on: str = "2026-11-20",
+    happened_at: str = SENT_AT,
     note: str | None = None,
 ) -> dict[str, object]:
     """Build an Income at revision 1. `account()` makes the Account that it goes into."""
     side = _side(into)
-    return _first_revision(amount, happened_on, note) | {
+    return _first_revision(amount, happened_at, note) | {
         "kind": "income",
         "recorded_by": None,
         "my_account": side,
@@ -203,12 +209,12 @@ def expense(
     *,
     amount: int = 5000,
     merchant: str | None = None,
-    happened_on: str = "2026-11-20",
+    happened_at: str = SENT_AT,
     note: str | None = None,
 ) -> dict[str, object]:
     """Build an Expense of Ana alone at revision 1. `account()` makes the Account that paid."""
     ana = {"id": ANAS_MEMBER_ID, "name": "Ana"}
-    return _first_revision(amount, happened_on, note) | {
+    return _first_revision(amount, happened_at, note) | {
         "kind": "expense",
         "group": {"id": PERSONAL_GROUP_ID, "name": "Personal"},
         "recorded_by": ana,
@@ -221,14 +227,18 @@ def expense(
     }
 
 
-def _first_revision(amount: int, happened_on: str, note: str | None) -> dict[str, object]:
-    """Build the fields that a Transaction of every kind has."""
+def _first_revision(amount: int, happened_at: str, note: str | None) -> dict[str, object]:
+    """Build the fields that a Transaction of every kind has.
+
+    The backend gives it the date that `happened_at` has in the time zone of the sender.
+    """
+    moment = datetime.fromisoformat(happened_at)
     return {
         "id": "01890a5d-ac96-774b-bcce-b302099a805d",
         "revision": 1,
-        "recorded_at": "2026-11-20T17:30:00Z",
-        "happened_at": "2026-11-20T17:30:00Z",
-        "happened_on": happened_on,
+        "recorded_at": happened_at,
+        "happened_at": happened_at,
+        "happened_on": moment.astimezone(ZoneInfo(TIME_ZONE)).date().isoformat(),
         "amount": amount,
         "note": note,
         "can_change": True,
@@ -241,15 +251,16 @@ def transfer(
     receiver: dict[str, object],
     *,
     amount: int = 5000,
-    happened_on: str = "2026-11-20",
+    happened_at: str = SENT_AT,
     note: str | None = None,
 ) -> dict[str, object]:
     """Build a Transfer at revision 1. `account()` makes the two Accounts."""
-    item = income(giver, amount=amount, happened_on=happened_on, note=note)
-    from_account = item.pop("account")
-    return item | {
+    side = _side(giver)
+    return _first_revision(amount, happened_at, note) | {
         "kind": "transfer",
-        "from_account": from_account,
+        "recorded_by": None,
+        "my_account": side,
+        "from_account": side,
         "to_account": _side(receiver),
     }
 

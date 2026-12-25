@@ -1,12 +1,22 @@
 """Whole updates with `/income` in the private chat. Ana's Default Account is Cash."""
 
+from datetime import datetime
+
 import httpx
 import pytest
 from aiogram import Bot
 from aiogram.methods import SendMessage
 from aiogram.types import Message
 
-from tests.harness.backend import FakeBackend, Write, account, income, problem, untracked_money
+from tests.harness.backend import (
+    SENT_AT,
+    FakeBackend,
+    Write,
+    account,
+    income,
+    problem,
+    untracked_money,
+)
 from tests.harness.logs import LogOutput
 from tests.harness.telegram import FakeTelegram
 from tests.harness.updates import message, send, sent
@@ -14,8 +24,6 @@ from tests.harness.updates import message, send, sent
 CASH = account("Cash", 0, is_default=True)
 BANK = account("Bank", 15000)
 REVOLUT = account("Revolut", 0, is_closed=True)
-# `message()` was sent at 17:00 in Berlin, which is Ana's time zone.
-SENT_AT = "2025-11-24T16:00:00Z"
 
 
 @pytest.fixture(autouse=True)
@@ -27,9 +35,7 @@ def canned_answers(telegram: FakeTelegram, backend: FakeBackend) -> None:
 async def test_an_income_goes_into_the_account_that_the_command_names(
     bot: Bot, telegram: FakeTelegram, backend: FakeBackend
 ) -> None:
-    backend.answer_transaction(
-        income(BANK, amount=240_000, happened_on="2025-11-24", note="salary november")
-    )
+    backend.answer_transaction(income(BANK, amount=240_000, note="salary november"))
 
     await send("/income 2400 bank note:salary november", bot, backend)
 
@@ -49,7 +55,7 @@ async def test_an_income_goes_into_the_account_that_the_command_names(
 async def test_an_income_without_an_account_leaves_the_default_account_to_the_backend(
     bot: Bot, telegram: FakeTelegram, backend: FakeBackend
 ) -> None:
-    backend.answer_transaction(income(CASH, amount=5000, happened_on="2025-11-24"))
+    backend.answer_transaction(income(CASH, amount=5000))
 
     await send("/income 50", bot, backend)
 
@@ -69,15 +75,17 @@ async def test_an_income_on_another_day_happened_at_noon_in_the_time_zone_of_the
     assert backend.writes == [Write(body, "tg:5550001:7")]
 
 
-async def test_the_receipt_shows_the_transaction_date_that_the_backend_gives(
+async def test_the_receipt_shows_the_transaction_date_and_not_the_date_in_utc(
     bot: Bot, telegram: FakeTelegram, backend: FakeBackend
 ) -> None:
-    backend.answer_transaction(income(CASH, amount=5000, happened_on="2026-11-20"))
+    # 00:30 on 1 December in Berlin.
+    sent_at = "2026-11-30T23:30:00Z"
+    backend.answer_transaction(income(CASH, amount=5000, happened_at=sent_at))
 
-    await send("/income 50", bot, backend)
+    await send("/income 50", bot, backend, sent_at=datetime.fromisoformat(sent_at))
 
     [reply] = sent(telegram)
-    assert reply.text == "Income €50.00 into Cash\n20 Nov 2026"
+    assert reply.text == "Income €50.00 into Cash\n1 Dec 2026"
 
 
 UNTRACKED = "Income can't go into Untracked money."

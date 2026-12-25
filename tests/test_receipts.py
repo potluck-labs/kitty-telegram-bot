@@ -16,18 +16,18 @@ REVOLUT = account("Revolut", 0, is_closed=True)
     ("item", "text"),
     [
         pytest.param(
-            income(BANK, amount=240_000, happened_on="2026-11-20", note="salary november"),
-            "Income €2,400.00 into Bank\n20 Nov 2026\nNote: salary november",
+            income(BANK, amount=240_000, note="salary november"),
+            "Income €2,400.00 into Bank\n24 Nov 2025\nNote: salary november",
             id="with a note",
         ),
         pytest.param(
-            income(BANK, amount=5000, happened_on="2026-03-02"),
+            income(BANK, amount=5000, happened_at="2026-03-02T11:00:00Z"),
             "Income €50.00 into Bank\n2 Mar 2026",
             id="without a note",
         ),
         pytest.param(
-            income(REVOLUT, amount=5000, happened_on="2026-11-20"),
-            "Income €50.00 into Revolut (closed)\n20 Nov 2026",
+            income(REVOLUT, amount=5000),
+            "Income €50.00 into Revolut (closed)\n24 Nov 2025",
             id="closed account",
         ),
     ],
@@ -41,28 +41,28 @@ def test_the_receipt_of_an_income(item: dict[str, object], text: str) -> None:
     [
         pytest.param(
             expense("Eating out", BANK, amount=3690, merchant="Pizza Hut", note="with Ben"),
-            "Expense €36.90 for Eating out at Pizza Hut from Bank\n20 Nov 2026\nNote: with Ben",
+            "Expense €36.90 for Eating out at Pizza Hut from Bank\n24 Nov 2025\nNote: with Ben",
             id="every field",
         ),
         pytest.param(
             expense("Groceries", BANK, amount=1200),
-            "Expense €12.00 for Groceries from Bank\n20 Nov 2026",
+            "Expense €12.00 for Groceries from Bank\n24 Nov 2025",
             id="no merchant and no note",
         ),
         pytest.param(
             expense("Groceries", REVOLUT, amount=1200),
-            "Expense €12.00 for Groceries from Revolut (closed)\n20 Nov 2026",
+            "Expense €12.00 for Groceries from Revolut (closed)\n24 Nov 2025",
             id="closed account",
         ),
         pytest.param(
             expense("Groceries", untracked_money(0), amount=1200, note="milk"),
-            "Expense €12.00 for Groceries from Untracked money\n20 Nov 2026\nNote: milk\n"
+            "Expense €12.00 for Groceries from Untracked money\n24 Nov 2025\nNote: milk\n"
             "From Untracked money. Add your Accounts with /account new.",
             id="untracked money",
         ),
         pytest.param(
             expense("Groceries", None, amount=1200),
-            "Expense €12.00 for Groceries\n20 Nov 2026",
+            "Expense €12.00 for Groceries\n24 Nov 2025",
             id="no account of the sender",
         ),
     ],
@@ -76,7 +76,7 @@ def test_a_merchant_of_200_characters_is_not_shortened() -> None:
 
     receipt = write_receipt(Transaction.model_validate(expense("Rent", BANK, merchant=merchant)))
 
-    assert receipt == f"Expense €50.00 for Rent at {merchant} from Bank\n20 Nov 2026"
+    assert receipt == f"Expense €50.00 for Rent at {merchant} from Bank\n24 Nov 2025"
 
 
 def test_the_longest_receipt_fits_in_one_message() -> None:
@@ -96,7 +96,7 @@ def test_the_longest_receipt_fits_in_one_message() -> None:
     assert sizeof(receipt) <= 4096
     assert receipt == (
         f"Expense €999,999,999.99 for {emoji * 32} at {emoji * 100}… from {emoji * 64} (closed)\n"
-        f"20 Nov 2026\nNote: {emoji * 200}"
+        f"24 Nov 2025\nNote: {emoji * 200}"
     )
 
 
@@ -104,23 +104,23 @@ def test_the_longest_receipt_fits_in_one_message() -> None:
     ("item", "text"),
     [
         pytest.param(
-            transfer(BANK, CASH, amount=20_000, happened_on="2026-11-20", note="for the market"),
-            "Transfer €200.00 from Bank to Cash\n20 Nov 2026\nNote: for the market",
+            transfer(BANK, CASH, amount=20_000, note="for the market"),
+            "Transfer €200.00 from Bank to Cash\n24 Nov 2025\nNote: for the market",
             id="with a note",
         ),
         pytest.param(
-            transfer(CASH, BANK, amount=123_450, happened_on="2026-03-02"),
+            transfer(CASH, BANK, amount=123_450, happened_at="2026-03-02T11:00:00Z"),
             "Transfer €1,234.50 from Cash to Bank\n2 Mar 2026",
             id="without a note",
         ),
         pytest.param(
-            transfer(REVOLUT, CASH, amount=5000, happened_on="2026-11-20"),
-            "Transfer €50.00 from Revolut (closed) to Cash\n20 Nov 2026",
+            transfer(REVOLUT, CASH, amount=5000),
+            "Transfer €50.00 from Revolut (closed) to Cash\n24 Nov 2025",
             id="from a closed account",
         ),
         pytest.param(
-            transfer(BANK, REVOLUT, amount=5000, happened_on="2026-11-20"),
-            "Transfer €50.00 from Bank to Revolut (closed)\n20 Nov 2026",
+            transfer(BANK, REVOLUT, amount=5000),
+            "Transfer €50.00 from Bank to Revolut (closed)\n24 Nov 2025",
             id="to a closed account",
         ),
     ],

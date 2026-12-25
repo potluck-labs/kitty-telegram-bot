@@ -15,6 +15,7 @@ from tests.harness.backend import (
     FLAT_GROUP,
     FLAT_GROUP_ID,
     PERSONAL_GROUP_ID,
+    SENT_AT,
     FakeBackend,
     Write,
     account,
@@ -50,8 +51,7 @@ def request_body(category_name: str, amount: int, **others: object) -> dict[str,
         "category_id": category(category_name)["id"],
         "payer_member_id": ANAS_MEMBER_ID,
         "split": {"kind": "equal", "member_ids": [ANAS_MEMBER_ID]},
-        # `message()` was sent at 17:00 in Berlin, which is Ana's time zone.
-        "happened_at": "2025-11-24T16:00:00Z",
+        "happened_at": SENT_AT,
         "origin_chat_id": "5550001",
     } | others
 
@@ -64,7 +64,7 @@ def request_body(category_name: str, amount: int, **others: object) -> dict[str,
             [CASH, BANK, UNTRACKED],
             request_body("Eating out", 450),
             expense("Eating out", CASH, amount=450),
-            "Expense €4.50 for Eating out from Cash\n20 Nov 2026",
+            "Expense €4.50 for Eating out from Cash\n24 Nov 2025",
             id="default account",
         ),
         pytest.param(
@@ -72,7 +72,7 @@ def request_body(category_name: str, amount: int, **others: object) -> dict[str,
             [UNTRACKED],
             request_body("Eating out", 450),
             expense("Eating out", UNTRACKED, amount=450),
-            "Expense €4.50 for Eating out from Untracked money\n20 Nov 2026\n"
+            "Expense €4.50 for Eating out from Untracked money\n24 Nov 2025\n"
             "From Untracked money. Add your Accounts with /account new.",
             id="user with no account",
         ),
@@ -81,7 +81,7 @@ def request_body(category_name: str, amount: int, **others: object) -> dict[str,
             [DEFAULT_BANK, UNTRACKED],
             request_body("Eating out", 300),
             expense("Eating out", DEFAULT_BANK, amount=300),
-            "Expense €3.00 for Eating out from Bank\n20 Nov 2026",
+            "Expense €3.00 for Eating out from Bank\n24 Nov 2025",
             id="first account is the default",
         ),
         pytest.param(
@@ -89,7 +89,7 @@ def request_body(category_name: str, amount: int, **others: object) -> dict[str,
             [CASH, BANK, UNTRACKED],
             request_body("Eating out", 3690, merchant="Pizza Hut"),
             expense("Eating out", CASH, amount=3690, merchant="Pizza Hut"),
-            "Expense €36.90 for Eating out at Pizza Hut from Cash\n20 Nov 2026",
+            "Expense €36.90 for Eating out at Pizza Hut from Cash\n24 Nov 2025",
             id="category prefix and merchant",
         ),
         pytest.param(
@@ -97,7 +97,7 @@ def request_body(category_name: str, amount: int, **others: object) -> dict[str,
             [CASH, BANK, UNTRACKED],
             request_body("Groceries", 3690, merchant="lidl", account_id=BANK["id"]),
             expense("Groceries", BANK, amount=3690, merchant="lidl"),
-            "Expense €36.90 for Groceries at lidl from Bank\n20 Nov 2026",
+            "Expense €36.90 for Groceries at lidl from Bank\n24 Nov 2025",
             id="decimal comma and account",
         ),
         pytest.param(
@@ -105,7 +105,7 @@ def request_body(category_name: str, amount: int, **others: object) -> dict[str,
             [CASH, BANK, UNTRACKED],
             request_body("Household", 1200, note="light bulbs for the hall"),
             expense("Household", CASH, amount=1200, note="light bulbs for the hall"),
-            "Expense €12.00 for Household from Cash\n20 Nov 2026\nNote: light bulbs for the hall",
+            "Expense €12.00 for Household from Cash\n24 Nov 2025\nNote: light bulbs for the hall",
             id="note",
         ),
         pytest.param(
@@ -113,7 +113,7 @@ def request_body(category_name: str, amount: int, **others: object) -> dict[str,
             [CASH, BANK, UNTRACKED],
             request_body("Groceries", 1200),
             expense("Groceries", CASH, amount=1200),
-            "Expense €12.00 for Groceries from Cash\n20 Nov 2026",
+            "Expense €12.00 for Groceries from Cash\n24 Nov 2025",
             id="personal group by name",
         ),
     ],
@@ -142,7 +142,9 @@ async def test_an_expense_is_recorded_in_the_personal_group(
 async def test_an_expense_with_a_date_and_a_time_happened_then_in_the_time_zone_of_the_sender(
     bot: Bot, telegram: FakeTelegram, backend: FakeBackend
 ) -> None:
-    backend.answer_transaction(expense("Groceries", CASH, amount=1200, happened_on="2026-11-18"))
+    backend.answer_transaction(
+        expense("Groceries", CASH, amount=1200, happened_at="2026-11-18T17:30:00Z")
+    )
     sent_at = datetime.fromisoformat("2026-11-20T08:00:00Z")
 
     await send("/expense 12 groceries on:18.11 18:30", bot, backend, sent_at=sent_at)
@@ -164,7 +166,7 @@ async def test_a_long_merchant_is_recorded_in_full_and_shortened_in_the_receipt(
     body = request_body("Groceries", 1200, merchant=merchant)
     assert backend.writes == [Write(body, "tg:5550001:7")]
     [reply] = sent(telegram)
-    assert reply.text == f"Expense €12.00 for Groceries at {'x' * 200}… from Cash\n20 Nov 2026"
+    assert reply.text == f"Expense €12.00 for Groceries at {'x' * 200}… from Cash\n24 Nov 2025"
 
 
 USAGE = (
@@ -256,13 +258,11 @@ async def test_a_split_that_mixes_amounts_and_percentages_is_refused_before_any_
     ],
 )
 async def test_the_sender_can_name_themselves_in_the_split_and_as_the_payer(
-    options: str, fields: dict[str, object], bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+    options: str, fields: dict[str, object], bot: Bot, backend: FakeBackend
 ) -> None:
     await send(f"/expense 12 groceries {options}", bot, backend)
 
     assert backend.writes == [Write(request_body("Groceries", 1200, **fields), "tg:5550001:7")]
-    [reply] = sent(telegram)
-    assert reply.text == "Expense €50.00 for Groceries from Cash\n20 Nov 2026"
 
 
 FLAT = {
