@@ -14,6 +14,7 @@ from kitty_bot.amounts import (
 )
 from kitty_bot.commands import match_command
 from kitty_bot.drafts import (
+    MOST_NOTE_CHARACTERS,
     AccountAction,
     AccountDraft,
     CommandProblemKind,
@@ -21,9 +22,11 @@ from kitty_bot.drafts import (
     DraftProblem,
     ExpenseDraft,
     IncomeDraft,
+    SplitDraft,
     TimezoneDraft,
     TransferDraft,
 )
+from kitty_bot.splits import read_split
 
 # Letters and a colon at the start of a word. `18:30` is no key, because `18` is not letters.
 _KEY = re.compile(r"(?<!\S)([^\W\d_]+):")
@@ -42,13 +45,14 @@ def parse_command(text: str) -> Draft | None:
 
 def _parse_expense(text: str) -> ExpenseDraft:
     arguments = _Arguments(text, keys=("at", "by", "from", "split", "in", "on", "note"))
+    amount = arguments.amount(read_transaction_amount)
     return ExpenseDraft(
-        amount=arguments.amount(read_transaction_amount),
+        amount=amount,
         category=arguments.word(),
         merchant=arguments.option("at"),
         payer=arguments.option("by"),
         from_account=arguments.option("from"),
-        split=arguments.option("split"),
+        split=arguments.split(amount),
         group=arguments.option("in"),
         on=arguments.option("on"),
         note=arguments.option("note"),
@@ -189,6 +193,17 @@ class _Arguments:
     def option(self, key: str) -> str | None:
         return self._options[key]
 
+    def split(self, amount: int | None) -> SplitDraft | None:
+        """Read `split:`. `amount` is that of the Expense, or `None` if it has a problem."""
+        typed = self.option("split")
+        if typed is None:
+            return None
+        split = read_split(typed, amount)
+        if isinstance(split, SplitDraft):
+            return split
+        self._option_problems += split
+        return None
+
     def problems(self) -> tuple[DraftProblem, ...]:
         """List every problem. Call it last, because a word that nothing took is one of them."""
         problems = list(self._problems)
@@ -223,6 +238,8 @@ class _Arguments:
                 )
             elif key in seen:
                 self._add_option_problem(CommandProblemKind.REPEATED_OPTION, match[0])
+            elif key == "note" and len(value) > MOST_NOTE_CHARACTERS:
+                self._add_option_problem(CommandProblemKind.NOTE_TOO_LONG, match[0])
             elif value:
                 self._options[key] = value
             else:

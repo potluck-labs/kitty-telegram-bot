@@ -1,7 +1,10 @@
 """An in-memory backend client. Its canned answers are checked against the YAML."""
 
+from collections.abc import Sequence
+from datetime import datetime
 from typing import NamedTuple
 from uuid import NAMESPACE_OID, uuid5
+from zoneinfo import ZoneInfo
 
 import httpx
 from pydantic import TypeAdapter
@@ -15,10 +18,21 @@ from kitty_bot.backend import (
     NoticeNotAccepted,
     failure,
 )
-from kitty_bot.channel_api.models import Account, Directory, Id, PrivacyNotice
+from kitty_bot.channel_api.models import (
+    Account,
+    Directory,
+    Id,
+    PrivacyNotice,
+    Transaction,
+    TransactionRequest,
+)
 from tests.harness.contract import check_response, document
 
 BACKEND_URL = "http://backend:3000"
+
+# When `message()` was sent. It is 17:00 on 24 Nov 2025 in the time zone of `DIRECTORY`.
+SENT_AT = "2025-11-24T16:00:00Z"
+TIME_ZONE = "Europe/Berlin"
 
 
 def answer(status: int, body: object = None) -> httpx.Response:
@@ -36,28 +50,71 @@ CREATED_USER = httpx.Response(
     },
 )
 
+PERSONAL_GROUP_ID = "01890a5d-ac96-774b-bcce-b302099a8058"
+ANAS_MEMBER_ID = "01890a5d-ac96-774b-bcce-b302099a8059"
+
+
+FLAT_GROUP_ID = "01890a5d-ac96-774b-bcce-b302099a8060"
+ANAS_FLAT_MEMBER_ID = "01890a5d-ac96-774b-bcce-b302099a8061"
+BENS_FLAT_MEMBER_ID = "01890a5d-ac96-774b-bcce-b302099a8062"
+
+
+def category(name: str) -> dict[str, object]:
+    return {"id": str(uuid5(NAMESPACE_OID, name)), "name": name}
+
+
+# A Group of Ana and Ben. `DIRECTORY` has only the Personal Group.
+FLAT_GROUP: dict[str, object] = {
+    "id": FLAT_GROUP_ID,
+    "name": "Flat 3B",
+    "is_personal": False,
+    "has_chat": False,
+    "members": [
+        {
+            "id": ANAS_FLAT_MEMBER_ID,
+            "name": "Ana",
+            "username": "ana_berlin",
+            "is_me": True,
+            "is_placeholder": False,
+        },
+        {
+            "id": BENS_FLAT_MEMBER_ID,
+            "name": "Ben",
+            "username": "ben_lisbon",
+            "is_me": False,
+            "is_placeholder": False,
+        },
+    ],
+    "categories": [category("Rent")],
+}
+
+
 DIRECTORY = httpx.Response(
     200,
     headers={"Kitty-API-Version": "1.2.0"},
     json={
         "user_id": "01890a5d-ac96-774b-bcce-b302099a8057",
-        "time_zone": "Europe/Berlin",
+        "time_zone": TIME_ZONE,
         "groups": [
             {
-                "id": "01890a5d-ac96-774b-bcce-b302099a8058",
-                "name": "Ana",
+                "id": PERSONAL_GROUP_ID,
+                "name": "Personal",
                 "is_personal": True,
                 "has_chat": False,
                 "members": [
                     {
-                        "id": "01890a5d-ac96-774b-bcce-b302099a8059",
+                        "id": ANAS_MEMBER_ID,
                         "name": "Ana",
                         "username": "ana_berlin",
                         "is_me": True,
                         "is_placeholder": False,
                     }
                 ],
-                "categories": [{"id": "01890a5d-ac96-774b-bcce-b302099a805a", "name": "Groceries"}],
+                "categories": [
+                    category("Groceries"),
+                    category("Eating out"),
+                    category("Household"),
+                ],
             }
         ],
         "accounts": [
@@ -74,6 +131,24 @@ DIRECTORY = httpx.Response(
 
 ACCEPTED_NOTICE = httpx.Response(204, headers={"Kitty-API-Version": "1.2.0"})
 CHANGED_TIME_ZONE = answer(204)
+DELETED_ACCOUNT = answer(204)
+
+
+def directory(
+    *listed: dict[str, object], more_groups: Sequence[dict[str, object]] = ()
+) -> httpx.Response:
+    """Build the answer to `getDirectory` with these Accounts. `account()` makes the items.
+
+    `more_groups` has the Groups besides the Personal Group, such as `FLAT_GROUP`.
+    """
+    items = [
+        {name: item[name] for name in ("id", "name", "is_default", "is_untracked")}
+        | {"is_closed": item["closed_at"] is not None}
+        for item in listed
+    ]
+    personal = DIRECTORY.json()
+    body = personal | {"accounts": items, "groups": [*personal["groups"], *more_groups]}
+    return httpx.Response(200, headers=DIRECTORY.headers, json=body)
 
 
 def accounts(*listed: dict[str, object]) -> httpx.Response:
@@ -88,7 +163,7 @@ def created_account(item: dict[str, object]) -> httpx.Response:
 
 
 def updated_account(item: dict[str, object]) -> httpx.Response:
-    """Build the answer to `updateAccount`. `account()` makes the item."""
+    """Build the answer to a call that changes an Account. `account()` makes the item."""
     return answer(200, item)
 
 
@@ -111,6 +186,108 @@ def untracked_money(balance: int) -> dict[str, object]:
     return account("Untracked money", balance) | {"opening_balance": None, "is_untracked": True}
 
 
+# Three Accounts of Ana. Her Default Account is Cash.
+CASH = account("Cash", 0, is_default=True)
+BANK = account("Bank", 15000)
+REVOLUT = account("Revolut", 0, is_closed=True)
+
+
+def income(
+    into: dict[str, object],
+    *,
+    amount: int = 5000,
+    happened_at: str = SENT_AT,
+    note: str | None = None,
+) -> dict[str, object]:
+    """Build an Income at revision 1. `account()` makes the Account that it goes into."""
+    side = _side(into)
+    return _first_revision(amount, happened_at, note) | {
+        "kind": "income",
+        "recorded_by": None,
+        "my_account": side,
+        "account": side,
+    }
+
+
+def expense(
+    category_name: str,
+    paid_from: dict[str, object] | None,
+    *,
+    amount: int = 5000,
+    merchant: str | None = None,
+    happened_at: str = SENT_AT,
+    note: str | None = None,
+) -> dict[str, object]:
+    """Build an Expense of Ana alone at revision 1. `account()` makes the Account that paid."""
+    ana = {"id": ANAS_MEMBER_ID, "name": "Ana"}
+    return _first_revision(amount, happened_at, note) | {
+        "kind": "expense",
+        "group": {"id": PERSONAL_GROUP_ID, "name": "Personal"},
+        "recorded_by": ana,
+        "my_account": _side(paid_from) if paid_from else None,
+        "category": category(category_name),
+        "payer": ana,
+        "merchant": merchant,
+        "split": {"kind": "equal", "member_ids": [ANAS_MEMBER_ID]},
+        "shares": [{"member": ana, "amount": amount}],
+    }
+
+
+def _first_revision(amount: int, happened_at: str, note: str | None) -> dict[str, object]:
+    """Build the fields that a Transaction of every kind has.
+
+    The backend gives it the date that `happened_at` has in the time zone of the sender.
+    """
+    moment = datetime.fromisoformat(happened_at)
+    return {
+        "id": "01890a5d-ac96-774b-bcce-b302099a805d",
+        "revision": 1,
+        "recorded_at": happened_at,
+        "happened_at": happened_at,
+        "happened_on": moment.astimezone(ZoneInfo(TIME_ZONE)).date().isoformat(),
+        "amount": amount,
+        "note": note,
+        "can_change": True,
+        "deleted_at": None,
+    }
+
+
+def transfer(
+    giver: dict[str, object],
+    receiver: dict[str, object],
+    *,
+    amount: int = 5000,
+    happened_at: str = SENT_AT,
+    note: str | None = None,
+) -> dict[str, object]:
+    """Build a Transfer at revision 1. `account()` makes the two Accounts."""
+    side = _side(giver)
+    return _first_revision(amount, happened_at, note) | {
+        "kind": "transfer",
+        "recorded_by": None,
+        "my_account": side,
+        "from_account": side,
+        "to_account": _side(receiver),
+    }
+
+
+def _side(item: dict[str, object]) -> dict[str, object]:
+    """Show an Account the way a Transaction does. `account()` makes the item."""
+    return {
+        "id": item["id"],
+        "name": item["name"],
+        "is_untracked": item["is_untracked"],
+        "is_closed": item["closed_at"] is not None,
+    }
+
+
+def created_transaction(item: dict[str, object]) -> httpx.Response:
+    """Build the answer to `createTransaction`. A builder such as `income()` makes the item."""
+    response = answer(201, item)
+    response.headers["ETag"] = '"1"'
+    return response
+
+
 def problem(
     status: int,
     code: str,
@@ -118,9 +295,12 @@ def problem(
     *,
     current_version: int | None = None,
     limit: str | None = None,
+    detail: str | None = None,
 ) -> httpx.Response:
     """Build a Problem Details response. `field_codes` has the code of each field that failed."""
     body: dict[str, object] = {"status": status, "code": code}
+    if detail is not None:
+        body["detail"] = detail
     if current_version is not None:
         body["current_version"] = current_version
     if limit is not None:
@@ -140,7 +320,8 @@ type Refusal = BackendError | NoticeNotAccepted | ActorNotRegistered
 class Write(NamedTuple):
     """A request that changes something, as a handler asked for it."""
 
-    body: dict[str, object]
+    # `None` if the operation has no body.
+    body: dict[str, object] | None
     idempotency_key: str
     # The id in the path, if the request names an Account there.
     account_id: str | None = None
@@ -155,10 +336,15 @@ class FakeBackend:
         self._sign_up_error: Refusal | None = None
         self._acceptance_error: Refusal | None = None
         self._time_zone_error: Refusal | None = None
+        self._deletion_error: Refusal | None = None
         self._directory: Directory | Refusal = Directory.model_validate_json(DIRECTORY.content)
         self.answer_accounts(account("Bank", 15000, is_default=True), untracked_money(0))
         self.answer_new_account(account("Cash", 0))
         self.answer_account_update(account("Bank", 15000, is_default=True))
+        self.answer_account_close(account("Bank", 0, is_closed=True))
+        self.answer_account_reopen(account("Bank", 0))
+        self.answer_default_account(account("Bank", 15000, is_default=True))
+        self.answer_transaction(income(account("Bank", 0)))
         self.answer_health(document()["info"]["version"])
         self.answer_privacy_notice(1, "# Privacy")
 
@@ -205,16 +391,56 @@ class FakeBackend:
         check_response("updateAccount", response)
         self._updated_account = failure(response)
 
-    def answer_directory_accounts(self, *listed: dict[str, object]) -> None:
-        """Answer `getDirectory` with these Accounts. `account()` makes the items."""
-        items = [
-            {name: item[name] for name in ("id", "name", "is_default", "is_untracked")}
-            | {"is_closed": item["closed_at"] is not None}
-            for item in listed
-        ]
-        response = httpx.Response(
-            200, headers=DIRECTORY.headers, json=DIRECTORY.json() | {"accounts": items}
-        )
+    def answer_account_close(self, item: dict[str, object]) -> None:
+        response = updated_account(item)
+        check_response("closeAccount", response)
+        self._closed_account: Account | Refusal = Account.model_validate_json(response.content)
+
+    def refuse_account_close(self, response: httpx.Response) -> None:
+        check_response("closeAccount", response)
+        self._closed_account = failure(response)
+
+    def answer_account_reopen(self, item: dict[str, object]) -> None:
+        response = updated_account(item)
+        check_response("reopenAccount", response)
+        self._reopened_account: Account | Refusal = Account.model_validate_json(response.content)
+
+    def refuse_account_reopen(self, response: httpx.Response) -> None:
+        check_response("reopenAccount", response)
+        self._reopened_account = failure(response)
+
+    def refuse_account_deletion(self, response: httpx.Response) -> None:
+        check_response("deleteAccount", response)
+        self._deletion_error = failure(response)
+
+    def answer_default_account(self, item: dict[str, object]) -> None:
+        response = updated_account(item)
+        check_response("setDefaultAccount", response)
+        self._default_account: Account | Refusal = Account.model_validate_json(response.content)
+
+    def refuse_default_account(self, response: httpx.Response) -> None:
+        check_response("setDefaultAccount", response)
+        self._default_account = failure(response)
+
+    def answer_transaction(self, item: dict[str, object]) -> None:
+        response = created_transaction(item)
+        check_response("createTransaction", response)
+        self._transaction: Transaction | Refusal = Transaction.model_validate_json(response.content)
+
+    def refuse_transaction(self, response: httpx.Response) -> None:
+        check_response("createTransaction", response)
+        self._transaction = failure(response)
+
+    def break_transaction(self, response: httpx.Response) -> None:
+        """Answer `createTransaction` with a server error. The contract declares none for it."""
+        assert response.status_code >= 500
+        self._transaction = failure(response)
+
+    def answer_directory(
+        self, *listed: dict[str, object], more_groups: Sequence[dict[str, object]] = ()
+    ) -> None:
+        """Answer `getDirectory`. `directory()` explains the arguments."""
+        response = directory(*listed, more_groups=more_groups)
         check_response("getDirectory", response)
         self._directory = Directory.model_validate_json(response.content)
 
@@ -238,7 +464,10 @@ class FakeBackend:
         no_answer = BackendError("the backend didn't answer")
         self._health = self._privacy_notice = self._directory = self._accounts = no_answer
         self._new_account = self._updated_account = no_answer
+        self._closed_account = self._reopened_account = no_answer
+        self._default_account = self._transaction = no_answer
         self._sign_up_error = self._acceptance_error = self._time_zone_error = no_answer
+        self._deletion_error = no_answer
 
     async def get_health(self) -> Health:
         self.calls.append("getHealth")
@@ -316,3 +545,44 @@ class FakeBackend:
         if isinstance(self._updated_account, Exception):
             raise self._updated_account
         return self._updated_account
+
+    async def close_account(self, actor: Actor, account_id: Id, *, idempotency_key: str) -> Account:
+        self.calls.append("closeAccount")
+        self.writes.append(Write(None, idempotency_key, str(account_id.root)))
+        if isinstance(self._closed_account, Exception):
+            raise self._closed_account
+        return self._closed_account
+
+    async def reopen_account(
+        self, actor: Actor, account_id: Id, *, idempotency_key: str
+    ) -> Account:
+        self.calls.append("reopenAccount")
+        self.writes.append(Write(None, idempotency_key, str(account_id.root)))
+        if isinstance(self._reopened_account, Exception):
+            raise self._reopened_account
+        return self._reopened_account
+
+    async def delete_account(self, actor: Actor, account_id: Id, *, idempotency_key: str) -> None:
+        self.calls.append("deleteAccount")
+        self.writes.append(Write(None, idempotency_key, str(account_id.root)))
+        if self._deletion_error is not None:
+            raise self._deletion_error
+
+    async def set_default_account(
+        self, actor: Actor, account_id: Id, *, idempotency_key: str
+    ) -> Account:
+        self.calls.append("setDefaultAccount")
+        self.writes.append(Write({"account_id": str(account_id.root)}, idempotency_key))
+        if isinstance(self._default_account, Exception):
+            raise self._default_account
+        return self._default_account
+
+    async def create_transaction(
+        self, actor: Actor, request: TransactionRequest, *, idempotency_key: str
+    ) -> Transaction:
+        self.calls.append("createTransaction")
+        body = request.model_dump(mode="json", exclude_none=True)
+        self.writes.append(Write(body, idempotency_key))
+        if isinstance(self._transaction, Exception):
+            raise self._transaction
+        return self._transaction

@@ -18,16 +18,23 @@ from aiogram.types import Message, User
 from kitty_bot.accounts import (
     add_account,
     change_opening_balance,
+    choose_default_account,
+    close_account,
+    delete_account,
     rename_account,
+    reopen_account,
     show_accounts,
 )
 from kitty_bot.actors import actor_of
 from kitty_bot.backend import BackendClient, BackendError
 from kitty_bot.command_call import CommandCall
 from kitty_bot.drafts import AccountAction, AccountDraft, Draft
+from kitty_bot.expense import record_expense
+from kitty_bot.income import record_income
 from kitty_bot.parser import parse_command
 from kitty_bot.privacy_notice import BACKEND_FAILED
 from kitty_bot.timezone_command import show_or_set_time_zone
+from kitty_bot.transfer import record_transfer
 from kitty_bot.usage import usage_reply
 
 logger = logging.getLogger(__name__)
@@ -38,18 +45,29 @@ type Handler = Callable[[CommandCall[Any]], Awaitable[str]]
 
 @dataclass(frozen=True)
 class PrivateCommand:
-    """A command that works in the private chat. The reply to `/start` shows the description."""
+    """A command that works in the private chat.
+
+    The menu of the private chat and the reply to `/start` show the description.
+    """
 
     name: str
     description: str
-    # The handler of each action that works. `None` is the command without an action, and only
+    # The handler of each action. `None` is the command without an action, and only
     # `/account` has any others.
     handlers: Mapping[AccountAction | None, Handler]
 
 
-# A ticket that makes a command or an action work adds it here, and nowhere else. The reply to
-# `/start` shows this list, so it must never name a command that doesn't work yet.
+# A ticket that makes a command or an action work adds it here, and nowhere else. The menu of the
+# private chat and the reply to `/start` show this list, in this order, so it must never name a
+# command that doesn't work yet.
 PRIVATE_CHAT_COMMANDS: tuple[PrivateCommand, ...] = (
+    PrivateCommand("expense", "Record money that you spent", {None: record_expense}),
+    PrivateCommand(
+        "transfer", "Record money moved between two of your Accounts", {None: record_transfer}
+    ),
+    PrivateCommand(
+        "income", "Record money that enters an Account from outside", {None: record_income}
+    ),
     PrivateCommand(
         "account",
         "See your Accounts, add one, or change one",
@@ -58,6 +76,10 @@ PRIVATE_CHAT_COMMANDS: tuple[PrivateCommand, ...] = (
             AccountAction.NEW: add_account,
             AccountAction.RENAME: rename_account,
             AccountAction.OPENING: change_opening_balance,
+            AccountAction.DEFAULT: choose_default_account,
+            AccountAction.CLOSE: close_account,
+            AccountAction.REOPEN: reopen_account,
+            AccountAction.DELETE: delete_account,
         },
     ),
     PrivateCommand("timezone", "See or change your time zone", {None: show_or_set_time_zone}),
@@ -101,13 +123,9 @@ async def answer_command(
 ) -> None:
     """Run the handler of the command, and reply with what it returns."""
     action = draft.action if isinstance(draft, AccountDraft) else None
-    handler = command.handlers.get(action)
-    if handler is None:
-        # The parser knows every action, also the ones that a later ticket makes work.
-        await message.answer(f"/{command.name} {action} doesn't work yet.")
-        return
+    handler = command.handlers[action]
     if draft.problems:
-        await message.answer(usage_reply(draft, actions=command.handlers))
+        await message.answer(usage_reply(draft))
         return
     call = CommandCall(draft, message, actor_of(event_from_user), clock, backend)
     try:

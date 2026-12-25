@@ -11,12 +11,16 @@ from aiogram.types import Update
 from kitty_bot.backend import BackendClient
 from kitty_bot.dispatcher import build_dispatcher, utc_now
 from kitty_bot.private_commands import PRIVATE_CHAT_COMMANDS, PrivateCommand
-from tests.harness.backend import FakeBackend
+from tests.harness.backend import SENT_AT, FakeBackend
 from tests.harness.logs import LogOutput
 from tests.harness.telegram import FakeTelegram
 
 ANA = {"id": 5550001, "is_bot": False, "first_name": "Ana", "username": "ana_berlin"}
 BEN = {"id": 5550002, "is_bot": False, "first_name": "Ben", "username": "ben_lisbon"}
+# Zelda's values are in no file name, function name, or fixed text, so a leaked one stands out.
+ZELDA_ID = 7345550199
+ZELDA = {"id": ZELDA_ID, "is_bot": False, "first_name": "Zeldamina", "username": "zelda_porto"}
+ZELDAS_CHAT = {"id": ZELDA_ID, "type": "private", "first_name": "Zeldamina"}
 PRIVATE = {"id": 5550001, "type": "private", "first_name": "Ana"}
 TELEGRAM_GROUP = {"id": -1001234567890, "type": "supergroup", "title": "Flat 3B"}
 
@@ -24,7 +28,12 @@ TELEGRAM_GROUP = {"id": -1001234567890, "type": "supergroup", "title": "Flat 3B"
 def message(
     sender: dict[str, Any] | None, chat: dict[str, Any] = PRIVATE, text: str = "37 lidl"
 ) -> dict[str, Any]:
-    raw = {"message_id": 7, "date": 1764000000, "chat": chat, "text": text}
+    raw = {
+        "message_id": 7,
+        "date": int(datetime.fromisoformat(SENT_AT).timestamp()),
+        "chat": chat,
+        "text": text,
+    }
     return raw if sender is None else raw | {"from": sender}
 
 
@@ -48,9 +57,13 @@ async def send(
     sender: dict[str, Any] = ANA,
     clock: Callable[[], datetime] = utc_now,
     commands: Sequence[PrivateCommand] = PRIVATE_CHAT_COMMANDS,
+    sent_at: datetime | None = None,
 ) -> None:
-    """Send a message to a bot with only Ana on the allowlist."""
-    update = Update.model_validate({"update_id": 1, "message": message(sender, chat, text)})
+    """Send a message to a bot with only Ana on the allowlist. `message()` has its send time."""
+    raw = message(sender, chat, text)
+    if sent_at is not None:
+        raw["date"] = int(sent_at.timestamp())
+    update = Update.model_validate({"update_id": 1, "message": raw})
     dispatcher = build_dispatcher(frozenset({5550001}), backend, clock=clock, commands=commands)
     await dispatcher.feed_update(bot, update)
 

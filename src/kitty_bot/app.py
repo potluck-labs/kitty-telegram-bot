@@ -4,10 +4,13 @@ import asyncio
 import logging
 import sys
 import time
+from collections.abc import Iterable
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.session.middlewares.base import NextRequestMiddlewareType
+from aiogram.exceptions import AiogramError
 from aiogram.methods import GetUpdates, Response, TelegramMethod
+from aiogram.types import BotCommand, BotCommandScopeAllGroupChats, BotCommandScopeAllPrivateChats
 from pydantic import ValidationError
 from sentry_sdk.transport import Transport
 
@@ -18,9 +21,13 @@ from kitty_bot.dispatcher import build_dispatcher
 from kitty_bot.error_tracker import start_error_tracker
 from kitty_bot.health import record_poll
 from kitty_bot.logs import configure_logging
+from kitty_bot.private_commands import PrivateCommand
 from kitty_bot.telegram import TelegramSession
 
 logger = logging.getLogger(__name__)
+
+# aiogram waits 60 seconds by default, and the health check of the container needs a poll sooner.
+_MENU_TIMEOUT_SECONDS = 10
 
 
 def main(transport: Transport | None = None) -> int:
@@ -54,7 +61,7 @@ async def _run_with(settings: Settings) -> int:
 
 
 async def run(bot: Bot, dispatcher: Dispatcher, backend: BackendClient) -> int:
-    """Check Telegram and the backend, then poll until a signal stops the bot."""
+    """Check Telegram and the backend, set the menus, then poll until a signal stops the bot."""
     try:
         if (await bot.me()).can_read_all_group_messages:
             logger.error(
@@ -63,6 +70,8 @@ async def run(bot: Bot, dispatcher: Dispatcher, backend: BackendClient) -> int:
             )
             return 1
         await _check_backend(backend)
+        # The reply to `/start` reads the same list.
+        await _set_menus(bot, dispatcher["commands"])
         bot.session.middleware(_record_answered_polls)
         logger.info("The bot starts polling", extra={"contract_version": CONTRACT_VERSION})
         await dispatcher.start_polling(bot, close_bot_session=False)
@@ -97,3 +106,23 @@ async def _check_backend(backend: BackendClient) -> None:
                 "backend_version": str(health.api_version),
             },
         )
+
+
+async def _set_menus(bot: Bot, private_chat_commands: Iterable[PrivateCommand]) -> None:
+    """Set the commands that Telegram suggests in private chats, and none in groups.
+
+    Every command works without a menu, so a failure never stops the bot. The next start tries
+    again.
+    """
+    menu = [
+        BotCommand(command=command.name, description=command.description)
+        for command in private_chat_commands
+    ]
+    try:
+        for commands, scope in (
+            (menu, BotCommandScopeAllPrivateChats()),
+            ([], BotCommandScopeAllGroupChats()),
+        ):
+            await bot.set_my_commands(commands, scope, request_timeout=_MENU_TIMEOUT_SECONDS)
+    except AiogramError:
+        logger.warning("The bot couldn't set the command menus", exc_info=True)

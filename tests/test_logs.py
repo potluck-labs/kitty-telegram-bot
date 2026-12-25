@@ -1,9 +1,51 @@
-"""Every log line is JSON and can't carry a Telegram id, a username, or a first name."""
+"""The Log rule. Every log line is JSON, and none of them holds personal data.
 
+The first tests check single lines. The others send Zelda's commands as whole updates, through the
+real backend client, and look for her values in everything that the bot logs.
+"""
+
+import asyncio
+import json
 import logging
+import re
 import warnings
+from collections.abc import Callable, Iterator
+from typing import NamedTuple
 
+import httpx
+import pytest
+import respx
+from aiogram import Bot
+from aiogram.methods import SendMessage
+from aiogram.types import Message, Update
+
+from kitty_bot.app import run
+from kitty_bot.backend import HttpBackendClient
+from kitty_bot.dispatcher import build_dispatcher
+from kitty_bot.error_tracker import start_error_tracker
+from tests.harness.backend import (
+    ANAS_FLAT_MEMBER_ID,
+    BACKEND_URL,
+    BENS_FLAT_MEMBER_ID,
+    CHANGED_TIME_ZONE,
+    FLAT_GROUP,
+    account,
+    answer,
+    category,
+    created_account,
+    created_transaction,
+    directory,
+    expense,
+    income,
+    problem,
+    transfer,
+    untracked_money,
+)
+from tests.harness.contract import check_request, check_response
+from tests.harness.error_tracker import EU_DSN, FakeSentry
 from tests.harness.logs import LogOutput
+from tests.harness.telegram import FakeTelegram
+from tests.harness.updates import ZELDA, ZELDA_ID, ZELDAS_CHAT, message
 
 
 def test_a_line_from_the_bot_is_json_with_its_fields(logs: LogOutput) -> None:
@@ -63,3 +105,225 @@ def test_a_python_warning_is_one_json_line(logs: LogOutput) -> None:
     [line] = logs.lines()
     assert line["level"] == "WARNING"
     assert "5550001" not in logs.getvalue()
+
+
+SOCK = account("Sparstrumpf", 0, is_default=True)
+TIN = account("Keksdose", 0)
+MILL = FLAT_GROUP | {
+    "name": "Windmuehle",
+    "members": [
+        {
+            "id": ANAS_FLAT_MEMBER_ID,
+            "name": "Zeldamina",
+            "username": "zelda_porto",
+            "is_me": True,
+            "is_placeholder": False,
+        },
+        {
+            "id": BENS_FLAT_MEMBER_ID,
+            "name": "Bramantius",
+            "username": "bram_utrecht",
+            "is_me": False,
+            "is_placeholder": False,
+        },
+    ],
+    "categories": [category("Knoblauch")],
+}
+
+
+class Command(NamedTuple):
+    text: str
+    # The operation that makes the change, and its answer when it works.
+    operation: str
+    done: httpx.Response
+
+
+COMMANDS = {
+    "/account new": Command(
+        "/account new Honigtopf -72640.58",
+        "createAccount",
+        created_account(account("Honigtopf", -7264058)),
+    ),
+    "/timezone": Command("/timezone reykjavik", "setTimeZone", CHANGED_TIME_ZONE),
+    "/expense": Command(
+        "/expense 83914.27 knoblauch in:windmuehle at:Quarkhaus from:sparstrumpf note:geheimer dip",
+        "createTransaction",
+        created_transaction(
+            expense("Knoblauch", SOCK, amount=8391427, merchant="Quarkhaus", note="geheimer dip")
+        ),
+    ),
+    "/expense with exact amounts": Command(
+        "/expense 83914.27 knoblauch split:@zelda_porto=50000.11,@bram_utrecht=33914.16",
+        "createTransaction",
+        created_transaction(expense("Knoblauch", SOCK, amount=8391427)),
+    ),
+    "/expense with percentages": Command(
+        "/expense 83914.27 knoblauch by:me split:zeldamina=61%,bramantius=39%",
+        "createTransaction",
+        created_transaction(expense("Knoblauch", SOCK, amount=8391427)),
+    ),
+    "/income": Command(
+        "/income 61358.92 sparstrumpf note:flohmarkt",
+        "createTransaction",
+        created_transaction(income(SOCK, amount=6135892, note="flohmarkt")),
+    ),
+    "/transfer": Command(
+        "/transfer 94827.35 sparstrumpf keksdose note:notgroschen",
+        "createTransaction",
+        created_transaction(transfer(SOCK, TIN, amount=9482735, note="notgroschen")),
+    ),
+}
+
+# What no log line may hold. An amount in cents has 7 digits, so the 6 digits of the microseconds
+# in the time of a line can't look like one.
+PRIVATE_VALUES = {
+    "Telegram id": "7345550199",
+    "Username": "zelda_porto",
+    "first name": "Zeldamina",
+    "Username of the other Member": "bram_utrecht",
+    "first name of the other Member": "Bramantius",
+    "Group": "Windmuehle",
+    "Category": "Knoblauch",
+    "new Account": "Honigtopf",
+    "Account": "Sparstrumpf",
+    "other Account": "Keksdose",
+    "Merchant": "Quarkhaus",
+    "Note of the Expense": "geheimer dip",
+    "Note of the Income": "flohmarkt",
+    "Note of the Transfer": "notgroschen",
+    "zone": "Reykjavik",
+    "opening balance as typed": "72640.58",
+    "opening balance in cents": "7264058",
+    "Expense as typed": "83914.27",
+    "Expense in cents": "8391427",
+    "exact amount as typed": "50000.11",
+    "exact amount in cents": "5000011",
+    "other exact amount as typed": "33914.16",
+    "other exact amount in cents": "3391416",
+    "percentage": "61%",
+    "other percentage": "39%",
+    "Income as typed": "61358.92",
+    "Income in cents": "6135892",
+    "Transfer as typed": "94827.35",
+    "Transfer in cents": "9482735",
+} | {f"text of {name}": command.text for name, command in COMMANDS.items()}
+
+
+def private_values_in(text: str) -> set[str]:
+    """Name the private values that a text holds, in capitals or not."""
+    return {name for name, value in PRIVATE_VALUES.items() if value.casefold() in text.casefold()}
+
+
+def assert_holds_no_private_value(output: str) -> None:
+    found = sorted(private_values_in(output))
+    # pytest shortens a long diff, so the message names every value itself.
+    assert not found, f"The output holds {found}"
+
+
+@pytest.fixture
+def backend_api() -> Iterator[respx.MockRouter]:
+    """The HTTP API of a backend that knows Zelda. The test sets the answers to its changes."""
+    known = directory(SOCK, TIN, untracked_money(0), more_groups=[MILL])
+    check_response("getDirectory", known)
+    with respx.mock(base_url=BACKEND_URL, assert_all_called=False) as router:
+        router.get("/health").mock(return_value=answer(200))
+        router.get("/v1/me/directory").mock(return_value=known)
+        yield router
+
+
+def update_of(command: Command) -> dict[str, object]:
+    return {"update_id": 1, "message": message(ZELDA, ZELDAS_CHAT, command.text)}
+
+
+def refuse(command: Command) -> httpx.Response:
+    # Every change can get this code, and every command logs a warning about it.
+    refusal = problem(422, "idempotency_key_reused", detail=f"no: {command.text}")
+    check_response(command.operation, refusal)
+    return refusal
+
+
+def fail_to_connect(command: Command) -> httpx.Response:
+    raise httpx.ConnectError(f"no connection for {command.text}")
+
+
+def answer_outside_the_contract(command: Command) -> httpx.Response:
+    # The answer to `setTimeZone` has no body, so there only another status is wrong.
+    status = command.done.status_code if command.done.content else 200
+    return httpx.Response(status, json={"you_sent": command.text})
+
+
+@pytest.mark.parametrize(
+    ("answer_to", "warnings_of_each"),
+    [
+        pytest.param(lambda command: command.done, [], id="recorded"),
+        pytest.param(refuse, ["A command failed"], id="refusal without its own reply"),
+        pytest.param(fail_to_connect, ["A command failed"], id="failed call"),
+        pytest.param(answer_outside_the_contract, ["A command failed"], id="unreadable answer"),
+    ],
+)
+async def test_no_log_line_about_recording_holds_a_private_value(
+    answer_to: Callable[[Command], httpx.Response],
+    warnings_of_each: list[str],
+    backend_api: respx.MockRouter,
+    bot: Bot,
+    telegram: FakeTelegram,
+    http_backend: HttpBackendClient,
+    logs: LogOutput,
+) -> None:
+    telegram.answer(SendMessage, Message.model_validate(message(None)))
+    dispatcher = build_dispatcher(frozenset({ZELDA_ID}), http_backend)
+    handled: list[str] = []
+
+    for command in COMMANDS.values():
+        change = backend_api.route(method__in=["POST", "PUT"]).mock(
+            side_effect=lambda _, command=command: answer_to(command)
+        )
+        update = update_of(command)
+        await dispatcher.feed_update(bot, Update.model_validate(update))
+        request = change.calls.last.request
+        check_request(command.operation, request)
+        handled += [json.dumps(update), request.content.decode()]
+
+    # The bot had every value in its hands, and it reached the code that logs.
+    assert private_values_in("\n".join(handled)) == set(PRIVATE_VALUES)
+    assert logs.messages("WARNING") == warnings_of_each * len(COMMANDS)
+    assert_holds_no_private_value(logs.getvalue())
+
+
+@pytest.mark.parametrize("command", COMMANDS.values(), ids=COMMANDS)
+async def test_a_crash_after_recording_leaves_private_values_out_of_the_logs_and_the_report(
+    command: Command,
+    backend_api: respx.MockRouter,
+    bot: Bot,
+    telegram: FakeTelegram,
+    http_backend: HttpBackendClient,
+    sentry: FakeSentry,
+    logs: LogOutput,
+) -> None:
+    backend_api.route(method__in=["POST", "PUT"]).mock(return_value=command.done)
+    # The exception holds the call that failed, and the text of that call is the receipt.
+    telegram.refuse(SendMessage, f"Bad Request: can't answer {command.text}")
+    telegram.deliver(Update.model_validate(update_of(command)))
+    start_error_tracker(EU_DSN, sentry)
+    dispatcher = build_dispatcher(frozenset({ZELDA_ID}), http_backend)
+
+    running = asyncio.create_task(run(bot, dispatcher, http_backend))
+    async with asyncio.timeout(5):
+        await sentry.received.wait()
+        await dispatcher.stop_polling()
+        await running
+
+    [crash] = [line for line in logs.lines() if line["level"] == "ERROR"]
+    assert crash["exception"][0]["type"] == "TelegramBadRequest"
+    assert_holds_no_private_value(logs.getvalue())
+    [event] = sentry.events()
+    assert event["exception"]["values"][-1]["type"] == "TelegramBadRequest"
+    assert_holds_no_private_value(sentry.sent())
+
+
+@pytest.mark.parametrize("name", PRIVATE_VALUES)
+def test_the_check_fails_when_a_log_line_holds_a_private_value(name: str, logs: LogOutput) -> None:
+    logging.getLogger("kitty_bot.x").info("recorded %s", PRIVATE_VALUES[name])
+
+    with pytest.raises(AssertionError, match=re.escape(repr(name))):
+        assert_holds_no_private_value(logs.getvalue())
