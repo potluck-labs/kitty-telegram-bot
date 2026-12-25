@@ -2,7 +2,7 @@
 
 import asyncio
 import re
-from collections.abc import Awaitable, Callable, Generator
+from collections.abc import Awaitable, Callable, Generator, Mapping
 from dataclasses import dataclass, field
 from typing import NamedTuple, Protocol, Self
 
@@ -45,6 +45,11 @@ class BackendError(Exception):
         super().__init__(message)
         self.code = problem.code if problem else None
         self.field_codes = {error.code for error in (problem and problem.errors) or []}
+
+    def pick_reply(self, replies_by_code: Mapping[str, str]) -> str | None:
+        """Give the first reply whose code is that of the answer or of a field, or `None`."""
+        codes = {self.code} | self.field_codes
+        return next((reply for code, reply in replies_by_code.items() if code in codes), None)
 
 
 class NoticeNotAccepted(Exception):

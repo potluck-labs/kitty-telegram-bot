@@ -74,8 +74,7 @@ async def record(
         if "note_too_long" in error.field_codes:
             too_long = DraftProblem(kind=CommandProblemKind.NOTE_TOO_LONG, input="note:")
             return usage_reply(call.draft, too_long)
-        for code, reply in replies_by_code.items():
-            if code == error.code or code in error.field_codes:
-                return reply
+        if reply := error.pick_reply(replies_by_code):
+            return reply
         raise
     return write_receipt(transaction)
