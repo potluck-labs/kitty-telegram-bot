@@ -11,10 +11,13 @@ from aiogram.types import Message
 from tests.harness.backend import (
     ANAS_FLAT_MEMBER_ID,
     ANAS_MEMBER_ID,
+    BANK,
     BENS_FLAT_MEMBER_ID,
+    CASH,
     FLAT_GROUP,
     FLAT_GROUP_ID,
     PERSONAL_GROUP_ID,
+    REVOLUT,
     SENT_AT,
     FakeBackend,
     Write,
@@ -28,10 +31,7 @@ from tests.harness.logs import LogOutput
 from tests.harness.telegram import FakeTelegram
 from tests.harness.updates import message, send, sent
 
-CASH = account("Cash", 0, is_default=True)
-BANK = account("Bank", 15000)
 DEFAULT_BANK = account("Bank", 15000, is_default=True)
-REVOLUT = account("Revolut", 0, is_closed=True)
 UNTRACKED = untracked_money(0)
 
 

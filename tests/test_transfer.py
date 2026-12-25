@@ -7,10 +7,12 @@ from aiogram.methods import SendMessage
 from aiogram.types import Message
 
 from tests.harness.backend import (
+    BANK,
+    CASH,
+    REVOLUT,
     SENT_AT,
     FakeBackend,
     Write,
-    account,
     problem,
     transfer,
     untracked_money,
@@ -18,10 +20,6 @@ from tests.harness.backend import (
 from tests.harness.logs import LogOutput
 from tests.harness.telegram import FakeTelegram
 from tests.harness.updates import message, send, sent
-
-CASH = account("Cash", 0, is_default=True)
-BANK = account("Bank", 15000)
-REVOLUT = account("Revolut", 0, is_closed=True)
 
 
 @pytest.fixture(autouse=True)

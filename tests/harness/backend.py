@@ -186,6 +186,12 @@ def untracked_money(balance: int) -> dict[str, object]:
     return account("Untracked money", balance) | {"opening_balance": None, "is_untracked": True}
 
 
+# Three Accounts of Ana. Her Default Account is Cash.
+CASH = account("Cash", 0, is_default=True)
+BANK = account("Bank", 15000)
+REVOLUT = account("Revolut", 0, is_closed=True)
+
+
 def income(
     into: dict[str, object],
     *,
