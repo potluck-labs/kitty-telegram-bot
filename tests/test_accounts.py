@@ -1,15 +1,22 @@
 """Whole updates with `/account` in the private chat."""
 
+from collections.abc import Awaitable, Callable
+
 import httpx
 import pytest
 from aiogram import Bot
 from aiogram.methods import SendMessage
 from aiogram.types import Message
 
+from kitty_bot.accounts import add_account, change_opening_balance, rename_account
+from kitty_bot.backend import Actor
+from kitty_bot.command_call import CommandCall
+from kitty_bot.dispatcher import utc_now
+from kitty_bot.drafts import AccountAction, AccountDraft
 from tests.harness.backend import FakeBackend, Write, account, problem, untracked_money
 from tests.harness.logs import LogOutput
 from tests.harness.telegram import FakeTelegram
-from tests.harness.updates import message, send, sent
+from tests.harness.updates import ANA, message, send, sent
 
 
 @pytest.fixture(autouse=True)
@@ -445,3 +452,44 @@ async def test_a_change_that_fails_for_another_reason_gets_the_short_error(
     assert reply.text == BACKEND_FAILED
     assert logs.messages("WARNING") == ["A command failed"]
     assert "visa" not in logs.getvalue().lower()
+
+
+@pytest.mark.parametrize(
+    ("handler", "draft"),
+    [
+        pytest.param(add_account, AccountDraft(action=AccountAction.NEW), id="new"),
+        pytest.param(
+            rename_account,
+            AccountDraft(action=AccountAction.RENAME, account="visa"),
+            id="rename without a new name",
+        ),
+        pytest.param(
+            rename_account,
+            AccountDraft(action=AccountAction.RENAME, new_name="Savings"),
+            id="rename without an account",
+        ),
+        pytest.param(
+            change_opening_balance,
+            AccountDraft(action=AccountAction.OPENING, account="visa"),
+            id="opening without an amount",
+        ),
+        pytest.param(
+            change_opening_balance,
+            AccountDraft(action=AccountAction.OPENING, opening_balance=4000),
+            id="opening without an account",
+        ),
+    ],
+)
+async def test_a_draft_that_lacks_a_required_argument_is_an_error_and_not_a_write(
+    handler: Callable[[CommandCall[AccountDraft]], Awaitable[str]],
+    draft: AccountDraft,
+    backend: FakeBackend,
+) -> None:
+    """The parser never gives such a draft without a problem, so this takes a bug."""
+    sent_message = Message.model_validate(message(ANA))
+    call = CommandCall(draft, sent_message, Actor("5550001", "ana_berlin"), utc_now, backend)
+
+    with pytest.raises(ValueError, match="required argument"):
+        await handler(call)
+
+    assert backend.calls == []

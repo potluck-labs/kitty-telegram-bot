@@ -6,7 +6,7 @@ from kitty_bot.amounts import format_cents
 from kitty_bot.backend import BackendError
 from kitty_bot.channel_api.models import Account, DirectoryAccount
 from kitty_bot.command_call import CommandCall
-from kitty_bot.drafts import AccountDraft, DraftProblem, NameProblemKind
+from kitty_bot.drafts import AccountDraft, DraftProblem, NameProblemKind, required
 from kitty_bot.match_key import as_one_word, match_key
 from kitty_bot.resolver import UNTRACKED_KEY, find_account, find_open_account
 from kitty_bot.usage import usage_reply
@@ -37,8 +37,7 @@ async def show_accounts(call: CommandCall[AccountDraft]) -> str:
 
 async def add_account(call: CommandCall[AccountDraft]) -> str:
     """Add an Account. The first one becomes the Default Account."""
-    # The parser gives a problem when the name is missing.
-    name = call.draft.new_name or ""
+    name = required(call.draft.new_name)
     directory = await call.backend.get_directory(call.actor)
     if problem := _name_problem(name, directory.accounts):
         return problem
@@ -61,10 +60,10 @@ async def add_account(call: CommandCall[AccountDraft]) -> str:
 
 async def rename_account(call: CommandCall[AccountDraft]) -> str:
     """Give an open or Closed Account a new name."""
-    # The parser gives a problem when either name is missing.
-    new_name = call.draft.new_name or ""
+    typed_account = required(call.draft.account)
+    new_name = required(call.draft.new_name)
     directory = await call.backend.get_directory(call.actor)
-    account = _account_or_reply(find_account(directory, call.draft.account or ""), call.draft)
+    account = _account_or_reply(find_account(directory, typed_account), call.draft)
     if isinstance(account, str):
         return account
     # The Account can keep its own match key, so that `visa` can become `VISA`.
@@ -86,10 +85,10 @@ async def rename_account(call: CommandCall[AccountDraft]) -> str:
 
 async def change_opening_balance(call: CommandCall[AccountDraft]) -> str:
     """Change the amount that an open Account opens with. The time stays the same."""
-    # The parser gives a problem when the amount is missing.
-    cents = call.draft.opening_balance or 0
+    typed_account = required(call.draft.account)
+    cents = required(call.draft.opening_balance)
     directory = await call.backend.get_directory(call.actor)
-    account = _account_or_reply(find_open_account(directory, call.draft.account or ""), call.draft)
+    account = _account_or_reply(find_open_account(directory, typed_account), call.draft)
     if isinstance(account, str):
         return account
     try:

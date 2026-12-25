@@ -135,6 +135,13 @@ class TimezoneDraft(_Draft):
     zone: str | None = None
 
 
+def required[T](argument: T | None) -> T:
+    """Give an argument that a draft without problems always has. A missing one is a bug."""
+    if argument is None:
+        raise ValueError("the draft has no problem, but it lacks a required argument")
+    return argument
+
+
 type Draft = Annotated[
     ExpenseDraft | TransferDraft | IncomeDraft | AccountDraft | TimezoneDraft,
     Field(discriminator="command"),
