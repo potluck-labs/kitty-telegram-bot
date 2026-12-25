@@ -19,6 +19,14 @@ from kitty_bot.channel_api.models import Account, Directory, Id, PrivacyNotice
 from tests.harness.contract import check_response, document
 
 BACKEND_URL = "http://backend:3000"
+
+
+def answer(status: int, body: object = None) -> httpx.Response:
+    """Build an answer of a backend with the contract version of this repo's copy."""
+    version = document()["info"]["version"]
+    return httpx.Response(status, headers={"Kitty-API-Version": version}, json=body)
+
+
 CREATED_USER = httpx.Response(
     201,
     headers={"Kitty-API-Version": "1.1.0"},
@@ -65,29 +73,23 @@ DIRECTORY = httpx.Response(
 )
 
 ACCEPTED_NOTICE = httpx.Response(204, headers={"Kitty-API-Version": "1.1.0"})
-CHANGED_TIME_ZONE = httpx.Response(
-    204, headers={"Kitty-API-Version": document()["info"]["version"]}
-)
+CHANGED_TIME_ZONE = answer(204)
 
 
 def accounts(*listed: dict[str, object]) -> httpx.Response:
     """Build the answer to `listAccounts`. `account()` makes the items."""
-    version = document()["info"]["version"]
-    return httpx.Response(200, headers={"Kitty-API-Version": version}, json=listed)
+    return answer(200, listed)
 
 
 def created_account(item: dict[str, object]) -> httpx.Response:
     """Build the answer to `createAccount`. `account()` makes the item."""
-    version = document()["info"]["version"]
     # A new Account holds only its opening balance.
-    new = item | {"opening_balance": item["balance"]}
-    return httpx.Response(201, headers={"Kitty-API-Version": version}, json=new)
+    return answer(201, item | {"opening_balance": item["balance"]})
 
 
 def updated_account(item: dict[str, object]) -> httpx.Response:
     """Build the answer to `updateAccount`. `account()` makes the item."""
-    version = document()["info"]["version"]
-    return httpx.Response(200, headers={"Kitty-API-Version": version}, json=item)
+    return answer(200, item)
 
 
 def account(
@@ -149,7 +151,7 @@ class FakeBackend:
 
     def __init__(self) -> None:
         self.calls: list[str] = []
-        self.account_writes: list[Write] = []
+        self.writes: list[Write] = []
         self._sign_up_error: Refusal | None = None
         self._acceptance_error: Refusal | None = None
         self._time_zone_error: Refusal | None = None
@@ -168,11 +170,7 @@ class FakeBackend:
         self._health: Health | BackendError = Health(ok, ApiVersion.parse(api_version))
 
     def answer_privacy_notice(self, version: int, markdown: str) -> None:
-        response = httpx.Response(
-            200,
-            headers={"Kitty-API-Version": document()["info"]["version"]},
-            json={"version": version, "markdown": markdown},
-        )
+        response = answer(200, {"version": version, "markdown": markdown})
         check_response("getPrivacyNotice", response)
         self._privacy_notice: PrivacyNotice | BackendError = PrivacyNotice.model_validate_json(
             response.content
@@ -258,6 +256,8 @@ class FakeBackend:
         self, actor: Actor, *, notice_version: int, first_name: str, idempotency_key: str
     ) -> None:
         self.calls.append("createUser")
+        body: dict[str, object] = {"notice_version": notice_version, "first_name": first_name}
+        self.writes.append(Write(body, idempotency_key))
         if self._sign_up_error is not None:
             raise self._sign_up_error
 
@@ -265,6 +265,7 @@ class FakeBackend:
         self, actor: Actor, *, notice_version: int, idempotency_key: str
     ) -> None:
         self.calls.append("acceptNotice")
+        self.writes.append(Write({"version": notice_version}, idempotency_key))
         if self._acceptance_error is not None:
             raise self._acceptance_error
 
@@ -276,6 +277,7 @@ class FakeBackend:
 
     async def set_time_zone(self, actor: Actor, *, time_zone: str, idempotency_key: str) -> None:
         self.calls.append("setTimeZone")
+        self.writes.append(Write({"time_zone": time_zone}, idempotency_key))
         if self._time_zone_error is not None:
             raise self._time_zone_error
 
@@ -289,7 +291,7 @@ class FakeBackend:
         self, actor: Actor, *, name: str, opening_balance: int, idempotency_key: str
     ) -> Account:
         self.calls.append("createAccount")
-        self.account_writes.append(
+        self.writes.append(
             Write({"name": name, "opening_balance": opening_balance}, idempotency_key)
         )
         if isinstance(self._new_account, Exception):
@@ -310,7 +312,7 @@ class FakeBackend:
         body: dict[str, object] = {
             field: value for field, value in changes.items() if value is not None
         }
-        self.account_writes.append(Write(body, idempotency_key, str(account_id.root)))
+        self.writes.append(Write(body, idempotency_key, str(account_id.root)))
         if isinstance(self._updated_account, Exception):
             raise self._updated_account
         return self._updated_account

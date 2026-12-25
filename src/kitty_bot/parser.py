@@ -108,7 +108,7 @@ def _parse_account(text: str) -> AccountDraft:
 
 def _parse_timezone(text: str) -> TimezoneDraft:
     arguments = _Arguments(text)
-    return TimezoneDraft(zone=arguments.optional_word(), problems=arguments.problems())
+    return TimezoneDraft(zone=arguments.optional_rest(), problems=arguments.problems())
 
 
 _PARSERS: dict[str, Callable[[str], Draft]] = {
@@ -144,12 +144,17 @@ class _Arguments:
         self._is_missing_one |= word is None
         return word
 
-    def rest(self) -> str | None:
-        """Take every word that is left, such as a new name. The command requires at least one."""
+    def optional_rest(self) -> str | None:
+        """Take every word that is left, such as the city `New York`."""
         rest = " ".join(self._words)
         self._words = []
-        self._is_missing_one |= not rest
         return rest or None
+
+    def rest(self) -> str | None:
+        """Take every word that is left, such as a new name. The command requires at least one."""
+        rest = self.optional_rest()
+        self._is_missing_one |= rest is None
+        return rest
 
     def amount(self, read: Callable[[str], int | AmountProblem]) -> int | None:
         word = self.word()

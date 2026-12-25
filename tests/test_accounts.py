@@ -1,21 +1,30 @@
 """Whole updates with `/account` in the private chat."""
 
+from collections.abc import Awaitable, Callable
+
 import httpx
 import pytest
 from aiogram import Bot
 from aiogram.methods import SendMessage
 from aiogram.types import Message
 
-from kitty_bot.privacy_notice import BACKEND_FAILED
+from kitty_bot.accounts import add_account, change_opening_balance, rename_account
+from kitty_bot.backend import Actor
+from kitty_bot.command_call import CommandCall
+from kitty_bot.dispatcher import utc_now
+from kitty_bot.drafts import AccountAction, AccountDraft
 from tests.harness.backend import FakeBackend, Write, account, problem, untracked_money
 from tests.harness.logs import LogOutput
 from tests.harness.telegram import FakeTelegram
-from tests.harness.updates import message, send, sent
+from tests.harness.updates import ANA, message, send, sent
 
 
 @pytest.fixture(autouse=True)
 def canned_answers(telegram: FakeTelegram) -> None:
     telegram.answer(SendMessage, Message.model_validate(message(None)))
+
+
+BACKEND_FAILED = "Something went wrong on our side. Please send your command again shortly."
 
 
 async def test_account_lists_open_accounts_then_closed_ones_with_money_then_closed_ones_at_zero(
@@ -92,9 +101,7 @@ async def test_a_first_account_opens_at_its_amount_and_is_the_default_account(
     await send("/account new bank 150", bot, backend)
 
     assert backend.calls == ["getDirectory", "createAccount"]
-    assert backend.account_writes == [
-        Write({"name": "bank", "opening_balance": 15000}, "tg:5550001:7")
-    ]
+    assert backend.writes == [Write({"name": "bank", "opening_balance": 15000}, "tg:5550001:7")]
     [reply] = sent(telegram)
     assert reply.text == "bank opens at €150.00. It's your Default Account."
 
@@ -120,9 +127,7 @@ async def test_another_account_opens_at_its_amount_or_at_zero(
 
     await send(text, bot, backend)
 
-    assert backend.account_writes == [
-        Write({"name": name, "opening_balance": cents}, "tg:5550001:7")
-    ]
+    assert backend.writes == [Write({"name": name, "opening_balance": cents}, "tg:5550001:7")]
     [reply] = sent(telegram)
     assert reply.text == reply_text
 
@@ -274,7 +279,7 @@ async def test_an_account_gets_its_new_name(
     await send(text, bot, backend)
 
     assert backend.calls == ["getDirectory", "updateAccount"]
-    assert backend.account_writes == [Write({"name": new_name}, "tg:5550001:7", str(renamed["id"]))]
+    assert backend.writes == [Write({"name": new_name}, "tg:5550001:7", str(renamed["id"]))]
     [reply] = sent(telegram)
     assert reply.text == reply_text
 
@@ -298,15 +303,16 @@ async def test_a_new_name_that_the_sender_cannot_use_is_a_problem_before_the_wri
     assert reply.text == reply_text
 
 
+UNTRACKED_RESTRICTED = "Untracked money can't be renamed and has no opening balance."
+
+
 @pytest.mark.usefixtures("four_accounts")
 @pytest.mark.parametrize(
     ("text", "reply_text"),
     [
         pytest.param(
             "/account rename untracked Savings",
-            "Untracked money can't be picked. You can pick Bank, Cash, Visa, or Revolut.\n\n"
-            "Usage: /account rename <name> <new name>\n"
-            "Example: /account rename visa Credit card",
+            UNTRACKED_RESTRICTED,
             id="rename untracked",
         ),
         pytest.param(
@@ -318,10 +324,15 @@ async def test_a_new_name_that_the_sender_cannot_use_is_a_problem_before_the_wri
         ),
         pytest.param(
             "/account opening untracked 40",
-            "Untracked money can't be picked. You can pick Bank, Cash, Visa, or Revolut.\n\n"
+            UNTRACKED_RESTRICTED,
+            id="opening untracked",
+        ),
+        pytest.param(
+            "/account opening revolut 5",
+            "Revolut is closed. Open it again with /account reopen revolut.\n\n"
             "Usage: /account opening <name> <amount>\n"
             "Example: /account opening cash 40",
-            id="opening untracked",
+            id="opening closed",
         ),
     ],
 )
@@ -333,9 +344,6 @@ async def test_an_account_that_the_command_cannot_change_is_a_problem_before_the
     assert backend.calls == ["getDirectory"]
     [reply] = sent(telegram)
     assert reply.text == reply_text
-
-
-UNTRACKED_RESTRICTED = "Untracked money can't be renamed and has no opening balance."
 
 
 @pytest.mark.usefixtures("four_accounts")
@@ -390,13 +398,6 @@ async def test_a_rename_that_the_backend_refuses_says_what_went_wrong(
             "Visa now opens at \N{MINUS SIGN}€320.00.",
             id="below zero",
         ),
-        pytest.param(
-            "/account opening revolut 5",
-            REVOLUT,
-            500,
-            "Revolut now opens at €5.00.",
-            id="closed",
-        ),
     ],
 )
 async def test_an_account_gets_its_new_opening_balance(
@@ -414,9 +415,7 @@ async def test_an_account_gets_its_new_opening_balance(
     await send(text, bot, backend)
 
     assert backend.calls == ["getDirectory", "updateAccount"]
-    assert backend.account_writes == [
-        Write({"opening_balance": cents}, "tg:5550001:7", str(changed["id"]))
-    ]
+    assert backend.writes == [Write({"opening_balance": cents}, "tg:5550001:7", str(changed["id"]))]
     [reply] = sent(telegram)
     assert reply.text == reply_text
 
@@ -447,3 +446,44 @@ async def test_a_change_that_fails_for_another_reason_gets_the_short_error(
     assert reply.text == BACKEND_FAILED
     assert logs.messages("WARNING") == ["A command failed"]
     assert "visa" not in logs.getvalue().lower()
+
+
+@pytest.mark.parametrize(
+    ("handler", "draft"),
+    [
+        pytest.param(add_account, AccountDraft(action=AccountAction.NEW), id="new"),
+        pytest.param(
+            rename_account,
+            AccountDraft(action=AccountAction.RENAME, account="visa"),
+            id="rename without a new name",
+        ),
+        pytest.param(
+            rename_account,
+            AccountDraft(action=AccountAction.RENAME, new_name="Savings"),
+            id="rename without an account",
+        ),
+        pytest.param(
+            change_opening_balance,
+            AccountDraft(action=AccountAction.OPENING, account="visa"),
+            id="opening without an amount",
+        ),
+        pytest.param(
+            change_opening_balance,
+            AccountDraft(action=AccountAction.OPENING, opening_balance=4000),
+            id="opening without an account",
+        ),
+    ],
+)
+async def test_a_draft_that_lacks_a_required_argument_is_an_error_and_not_a_write(
+    handler: Callable[[CommandCall[AccountDraft]], Awaitable[str]],
+    draft: AccountDraft,
+    backend: FakeBackend,
+) -> None:
+    """The parser never gives such a draft without a problem, so this takes a bug."""
+    sent_message = Message.model_validate(message(ANA))
+    call = CommandCall(draft, sent_message, Actor("5550001", "ana_berlin"), utc_now, backend)
+
+    with pytest.raises(ValueError, match="required argument"):
+        await handler(call)
+
+    assert backend.calls == []

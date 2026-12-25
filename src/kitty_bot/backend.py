@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from typing import NamedTuple, Protocol, Self
 
 import httpx
-from pydantic import TypeAdapter, ValidationError
+from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from kitty_bot.channel_api.models import (
     AcceptNoticeRequest,
@@ -183,41 +183,29 @@ class HttpBackendClient:
         body = CreateUserRequest(
             notice_version=NoticeVersion(notice_version), first_name=first_name
         )
-        response = await self._send(
-            "POST",
-            "/v1/users",
-            headers=_actor_headers(actor) | {"Idempotency-Key": idempotency_key},
-            json=body.model_dump(mode="json"),
-        )
-        if response.status_code != 201:
-            raise failure(response)
+        await self._write("POST", "/v1/users", body, actor, idempotency_key, expected_status=201)
 
     async def accept_notice(
         self, actor: Actor, *, notice_version: int, idempotency_key: str
     ) -> None:
         body = AcceptNoticeRequest(version=NoticeVersion(notice_version))
-        response = await self._send(
-            "POST",
-            "/v1/me/notice-acceptances",
-            headers=_actor_headers(actor) | {"Idempotency-Key": idempotency_key},
-            json=body.model_dump(mode="json"),
+        await self._write(
+            "POST", "/v1/me/notice-acceptances", body, actor, idempotency_key, expected_status=204
         )
-        if response.status_code != 204:
-            raise failure(response)
 
     async def get_directory(self, actor: Actor) -> Directory:
         """Read everything that the User can name in a command."""
         return await self._read(Directory, "/v1/me/directory", headers=_actor_headers(actor))
 
     async def set_time_zone(self, actor: Actor, *, time_zone: str, idempotency_key: str) -> None:
-        response = await self._send(
+        await self._write(
             "PUT",
             "/v1/me/time-zone",
-            headers=_actor_headers(actor) | {"Idempotency-Key": idempotency_key},
-            json=SetTimeZoneRequest(time_zone=time_zone).model_dump(mode="json"),
+            SetTimeZoneRequest(time_zone=time_zone),
+            actor,
+            idempotency_key,
+            expected_status=204,
         )
-        if response.status_code != 204:
-            raise failure(response)
 
     async def list_accounts(self, actor: Actor) -> list[Account]:
         """Read every Account of the User with its balance, Closed Accounts too."""
@@ -232,14 +220,9 @@ class HttpBackendClient:
         self, actor: Actor, *, name: str, opening_balance: int, idempotency_key: str
     ) -> Account:
         body = CreateAccountRequest(name=name, opening_balance=opening_balance)
-        response = await self._send(
-            "POST",
-            "/v1/me/accounts",
-            headers=_actor_headers(actor) | {"Idempotency-Key": idempotency_key},
-            json=body.model_dump(mode="json"),
+        response = await self._write(
+            "POST", "/v1/me/accounts", body, actor, idempotency_key, expected_status=201
         )
-        if response.status_code != 201:
-            raise failure(response)
         return _parse(Account, response)
 
     async def update_account(
@@ -253,19 +236,19 @@ class HttpBackendClient:
     ) -> Account:
         """Change the name of an Account, its opening balance, or both. `None` changes nothing."""
         body = UpdateAccountRequest(name=name, opening_balance=opening_balance)
-        response = await self._send(
+        response = await self._write(
             "PATCH",
             f"/v1/me/accounts/{account_id.root}",
-            headers=_actor_headers(actor) | {"Idempotency-Key": idempotency_key},
-            json=body.model_dump(mode="json", exclude_none=True),
+            body,
+            actor,
+            idempotency_key,
+            expected_status=200,
         )
-        if response.status_code != 200:
-            raise failure(response)
         return _parse(Account, response)
 
     async def _read[T](
         self,
-        answer: type[T],
+        answer_type: type[T],
         path: str,
         *,
         headers: dict[str, str] | None = None,
@@ -274,7 +257,28 @@ class HttpBackendClient:
         response = await self._send("GET", path, headers=headers, params=params)
         if response.status_code != 200:
             raise failure(response)
-        return _parse(answer, response)
+        return _parse(answer_type, response)
+
+    async def _write(
+        self,
+        method: str,
+        path: str,
+        body: BaseModel,
+        actor: Actor,
+        idempotency_key: str,
+        *,
+        expected_status: int,
+    ) -> httpx.Response:
+        """Send a change for a User. A field of the body that is `None` isn't sent."""
+        response = await self._send(
+            method,
+            path,
+            headers=_actor_headers(actor) | {"Idempotency-Key": idempotency_key},
+            json=body.model_dump(mode="json", exclude_none=True),
+        )
+        if response.status_code != expected_status:
+            raise failure(response)
+        return response
 
     async def _send(
         self,
@@ -305,11 +309,11 @@ class HttpBackendClient:
             pause = min(pause * 2, _LONGEST_PAUSE_SECONDS)
 
 
-def _parse[T](answer: type[T], response: httpx.Response) -> T:
+def _parse[T](answer_type: type[T], response: httpx.Response) -> T:
     try:
-        return TypeAdapter(answer).validate_json(response.content)
+        return TypeAdapter(answer_type).validate_json(response.content)
     except ValidationError as error:
-        raise BackendError(f"the body doesn't fit {answer}") from error
+        raise BackendError(f"the body doesn't fit {answer_type}") from error
 
 
 def _can_succeed_later(response: httpx.Response) -> bool:

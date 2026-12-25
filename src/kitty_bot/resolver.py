@@ -18,7 +18,8 @@ from kitty_bot.channel_api.models import (
 from kitty_bot.drafts import DraftProblem, NameProblemKind
 from kitty_bot.match_key import match_key
 
-_MOST_CLOSE_NAMES = 5
+# How many names a problem lists when nothing has the name that was typed.
+MOST_CLOSE_NAMES = 5
 
 # The backend reserves these two names, so no Member and no Account that a User adds has one.
 _ME = "me"
@@ -40,7 +41,7 @@ def find_account(directory: Directory, name: str) -> DirectoryAccount | DraftPro
 
 
 def find_open_account(directory: Directory, name: str) -> DirectoryAccount | DraftProblem:
-    """Find an Account to record on, or to make the Default Account."""
+    """Find an Account for a command that needs an open one, such as to record on it."""
     found = _find_account(directory, name, can_use=lambda account: not account.is_closed)
     if isinstance(found, DirectoryAccount) and found.is_closed:
         return DraftProblem(
@@ -170,7 +171,7 @@ def _unknown(typed: str, items: Iterable[_Named], kind: NameProblemKind) -> Draf
 
     # Members of several Groups can have the same name.
     names = sorted(dict.fromkeys(_names(items)), key=likeness, reverse=True)
-    return DraftProblem(kind=kind, input=typed, candidates=tuple(names[:_MOST_CLOSE_NAMES]))
+    return DraftProblem(kind=kind, input=typed, candidates=tuple(names[:MOST_CLOSE_NAMES]))
 
 
 def _names(items: Iterable[_Named]) -> tuple[str, ...]:

@@ -6,9 +6,9 @@ from kitty_bot.amounts import format_cents
 from kitty_bot.backend import BackendError
 from kitty_bot.channel_api.models import Account, DirectoryAccount
 from kitty_bot.command_call import CommandCall
-from kitty_bot.drafts import AccountDraft, DraftProblem
+from kitty_bot.drafts import AccountDraft, DraftProblem, NameProblemKind, required
 from kitty_bot.match_key import as_one_word, match_key
-from kitty_bot.resolver import UNTRACKED_KEY, find_account
+from kitty_bot.resolver import UNTRACKED_KEY, find_account, find_open_account
 from kitty_bot.usage import usage_reply
 
 NO_ACCOUNTS = "You have no Accounts yet. Add one with /account new <name> [opening balance]."
@@ -37,11 +37,10 @@ async def show_accounts(call: CommandCall[AccountDraft]) -> str:
 
 async def add_account(call: CommandCall[AccountDraft]) -> str:
     """Add an Account. The first one becomes the Default Account."""
-    # The parser gives a problem when the name is missing.
-    name = call.draft.new_name or ""
+    name = required(call.draft.new_name)
     directory = await call.backend.get_directory(call.actor)
-    if problem := _name_problem(name, directory.accounts):
-        return problem
+    if reply := _reply_if_unusable(name, directory.accounts):
+        return reply
     try:
         created = await call.backend.create_account(
             call.actor,
@@ -52,8 +51,8 @@ async def add_account(call: CommandCall[AccountDraft]) -> str:
     except BackendError as error:
         if error.code == "limit_reached":
             return LIMIT_REACHED
-        if refusal := _name_refusal(name, error):
-            return refusal
+        if reply := _reply_to_refusal(name, error):
+            return reply
         raise
     default = " It's your Default Account." if created.is_default else ""
     return f"{created.name} opens at {format_cents(created.balance.root)}.{default}"
@@ -61,16 +60,16 @@ async def add_account(call: CommandCall[AccountDraft]) -> str:
 
 async def rename_account(call: CommandCall[AccountDraft]) -> str:
     """Give an open or Closed Account a new name."""
-    # The parser gives a problem when either name is missing.
-    new_name = call.draft.new_name or ""
+    typed_account = required(call.draft.account)
+    new_name = required(call.draft.new_name)
     directory = await call.backend.get_directory(call.actor)
-    account = find_account(directory, call.draft.account or "")
-    if isinstance(account, DraftProblem):
-        return usage_reply(AccountDraft(action=call.draft.action, problems=(account,)))
+    account = _account_or_reply(find_account(directory, typed_account), call.draft)
+    if isinstance(account, str):
+        return account
     # The Account can keep its own match key, so that `visa` can become `VISA`.
     others = [other for other in directory.accounts if other.id != account.id]
-    if problem := _name_problem(new_name, others):
-        return problem
+    if reply := _reply_if_unusable(new_name, others):
+        return reply
     try:
         updated = await call.backend.update_account(
             call.actor, account.id, name=new_name, idempotency_key=call.idempotency_key
@@ -78,20 +77,20 @@ async def rename_account(call: CommandCall[AccountDraft]) -> str:
     except BackendError as error:
         if error.code == "untracked_money_restricted":
             return UNTRACKED_RESTRICTED
-        if refusal := _name_refusal(new_name, error):
-            return refusal
+        if reply := _reply_to_refusal(new_name, error):
+            return reply
         raise
     return f"{account.name} is now {updated.name}."
 
 
 async def change_opening_balance(call: CommandCall[AccountDraft]) -> str:
-    """Change the amount that an open or Closed Account opens with. The time stays the same."""
-    # The parser gives a problem when the amount is missing.
-    cents = call.draft.opening_balance or 0
+    """Change the amount that an open Account opens with. The time stays the same."""
+    typed_account = required(call.draft.account)
+    cents = required(call.draft.opening_balance)
     directory = await call.backend.get_directory(call.actor)
-    account = find_account(directory, call.draft.account or "")
-    if isinstance(account, DraftProblem):
-        return usage_reply(AccountDraft(action=call.draft.action, problems=(account,)))
+    account = _account_or_reply(find_open_account(directory, typed_account), call.draft)
+    if isinstance(account, str):
+        return account
     try:
         updated = await call.backend.update_account(
             call.actor, account.id, opening_balance=cents, idempotency_key=call.idempotency_key
@@ -103,7 +102,18 @@ async def change_opening_balance(call: CommandCall[AccountDraft]) -> str:
     return f"{updated.name} now opens at {format_cents(cents)}."
 
 
-def _name_problem(name: str, accounts: Iterable[DirectoryAccount]) -> str | None:
+def _account_or_reply(
+    found: DirectoryAccount | DraftProblem, draft: AccountDraft
+) -> DirectoryAccount | str:
+    """Give the Account to change, or the reply that says why the command can't change it."""
+    if not isinstance(found, DraftProblem):
+        return found
+    if found.kind is NameProblemKind.UNTRACKED_MONEY:
+        return UNTRACKED_RESTRICTED
+    return usage_reply(draft, found)
+
+
+def _reply_if_unusable(name: str, accounts: Iterable[DirectoryAccount]) -> str | None:
     """Say why a new name can't be used, if it is reserved or one of these Accounts has it."""
     key = match_key(name)
     if key == UNTRACKED_KEY:
@@ -120,7 +130,7 @@ def _name_problem(name: str, accounts: Iterable[DirectoryAccount]) -> str | None
     return None
 
 
-def _name_refusal(name: str, error: BackendError) -> str | None:
+def _reply_to_refusal(name: str, error: BackendError) -> str | None:
     """Say why the backend refused a new name, or give `None` if the name isn't the reason."""
     if error.code == "name_taken":
         return _name_taken(name)

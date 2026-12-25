@@ -1,6 +1,5 @@
 """Whole updates with `/timezone` in the private chat."""
 
-import json
 from datetime import UTC, datetime
 
 import pytest
@@ -12,9 +11,9 @@ from aiogram.types import Message
 from kitty_bot.backend import HttpBackendClient
 from tests.harness.backend import (
     BACKEND_URL,
-    CHANGED_TIME_ZONE,
     DIRECTORY,
     FakeBackend,
+    Write,
     problem,
 )
 from tests.harness.contract import check_request, check_response
@@ -55,22 +54,20 @@ async def test_timezone_shows_the_time_zone_of_the_sender_and_the_time_there_now
     assert reply.text == f"Your time zone is Europe/Berlin. The time there is now {local_time}."
 
 
+@pytest.mark.parametrize(
+    ("text", "zone"),
+    [("/timezone lisbon", "Europe/Lisbon"), ("/timezone new york", "America/New_York")],
+)
 async def test_timezone_with_a_city_changes_the_time_zone(
-    respx_mock: respx.MockRouter, bot: Bot, telegram: FakeTelegram, http_backend: HttpBackendClient
+    text: str, zone: str, bot: Bot, telegram: FakeTelegram, backend: FakeBackend
 ) -> None:
-    check_response("setTimeZone", CHANGED_TIME_ZONE)
-    route = respx_mock.put(f"{BACKEND_URL}/v1/me/time-zone").mock(return_value=CHANGED_TIME_ZONE)
+    await send(text, bot, backend)
 
-    await send("/timezone lisbon", bot, http_backend)
-
-    [call] = route.calls
-    check_request("setTimeZone", call.request)
-    assert call.request.headers["Kitty-Actor"] == "5550001"
-    assert call.request.headers["Idempotency-Key"] == "tg:5550001:7"
-    assert json.loads(call.request.content) == {"time_zone": "Europe/Lisbon"}
+    assert backend.calls == ["setTimeZone"]
+    assert backend.writes == [Write({"time_zone": zone}, "tg:5550001:7")]
     [reply] = sent(telegram)
     assert reply.text == (
-        "Your time zone is now Europe/Lisbon. Only Transactions recorded from now on use it."
+        f"Your time zone is now {zone}. Only Transactions recorded from now on use it."
         " Earlier Transaction dates don't change."
     )
 
@@ -80,6 +77,10 @@ async def test_timezone_with_a_city_changes_the_time_zone(
     [
         (
             "/timezone +01:00",
+            "UTC offsets don't follow summer time. Send a city, such as /timezone lisbon.",
+        ),
+        (
+            "/timezone UTC +1",
             "UTC offsets don't follow summer time. Send a city, such as /timezone lisbon.",
         ),
         (

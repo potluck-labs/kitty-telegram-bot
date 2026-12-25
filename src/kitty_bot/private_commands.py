@@ -6,7 +6,7 @@ only the refusals that have their own reply, and raises the others again.
 """
 
 import logging
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -64,15 +64,13 @@ PRIVATE_CHAT_COMMANDS: tuple[PrivateCommand, ...] = (
 )
 
 
-def list_commands() -> str:
-    """Name each command that works in the private chat, with its description."""
-    if not PRIVATE_CHAT_COMMANDS:
-        return "No commands work yet."
-    lines = [f"/{command.name} - {command.description}" for command in PRIVATE_CHAT_COMMANDS]
+def list_commands(commands: Iterable[PrivateCommand]) -> str:
+    """Name each of these commands, with its description."""
+    lines = [f"/{command.name} - {command.description}" for command in commands]
     return "\n".join(["These commands work:", "", *lines])
 
 
-def read_private_command(message: Message) -> dict[str, Any]:
+def read_private_command(message: Message, commands: Iterable[PrivateCommand]) -> dict[str, Any]:
     """Read a command that works in the private chat into arguments for `answer_command`.
 
     Any other message gives an empty dict, which aiogram takes as "not for this handler".
@@ -80,7 +78,7 @@ def read_private_command(message: Message) -> dict[str, Any]:
     if message.chat.type != ChatType.PRIVATE:
         return {}
     draft = parse_command(message.text or "")
-    for command in PRIVATE_CHAT_COMMANDS:
+    for command in commands:
         if draft is not None and draft.command == command.name:
             return {"draft": draft, "command": command}
     return {}
@@ -109,7 +107,7 @@ async def answer_command(
         await message.answer(f"/{command.name} {action} doesn't work yet.")
         return
     if draft.problems:
-        await message.answer(usage_reply(draft))
+        await message.answer(usage_reply(draft, actions=command.handlers))
         return
     call = CommandCall(draft, message, actor_of(event_from_user), clock, backend)
     try:

@@ -15,7 +15,7 @@ async def show_or_set_time_zone(call: CommandCall[TimezoneDraft]) -> str:
         return await _show(call)
     found = find_time_zone(call.draft.zone)
     if isinstance(found, DraftProblem):
-        return usage_reply(TimezoneDraft(problems=(found,)))
+        return usage_reply(call.draft, found)
     return await _set(call, found)
 
 
