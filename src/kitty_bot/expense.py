@@ -65,7 +65,7 @@ def _look_up(
     """Find everything that the command names, or give every problem."""
     draft = call.draft
     typed = draft.from_account
-    group = choose_group(directory, draft.group, _typed_members(draft))
+    group = choose_group(directory, draft.group, _typed_names(draft))
     account = None if typed is None else find_open_account(directory, typed)
     happened_at = read_moment(call, directory)
     if isinstance(group, DraftProblem):
@@ -87,11 +87,11 @@ def _look_up(
     return ExpenseParts(group, category, payer, split_members, account, happened_at)
 
 
-def _typed_members(draft: ExpenseDraft) -> list[str]:
+def _typed_names(draft: ExpenseDraft) -> list[str]:
     """List each Member that the command names, as typed."""
     payer = [] if draft.payer is None else [draft.payer]
-    split_members = [] if draft.split is None else draft.split.members
-    return [*payer, *split_members]
+    in_split = [] if draft.split is None else draft.split.members
+    return [*payer, *in_split]
 
 
 def _find_payer(group: DirectoryGroup, name: str) -> DirectoryMember | DraftProblem:
