@@ -9,7 +9,11 @@ from aiogram.methods import SendMessage
 from aiogram.types import Message
 
 from tests.harness.backend import (
+    ANAS_FLAT_MEMBER_ID,
     ANAS_MEMBER_ID,
+    BENS_FLAT_MEMBER_ID,
+    FLAT_GROUP,
+    FLAT_GROUP_ID,
     PERSONAL_GROUP_ID,
     FakeBackend,
     Write,
@@ -194,22 +198,149 @@ async def test_an_expense_with_a_problem_is_not_recorded(
     assert reply.text == reply_text
 
 
+async def test_a_split_that_mixes_amounts_and_percentages_is_refused_before_any_call(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    await send("/expense 36.90 groceries split:@ana=20,@ben=50%", bot, backend)
+
+    assert backend.calls == []
+    [reply] = sent(telegram)
+    assert reply.text == (
+        "A Split can't mix amounts and percentages."
+        f" Give every Member an amount, or give every Member a percentage.{USAGE}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("options", "fields"),
+    [
+        pytest.param(
+            "split:me=100%",
+            {
+                "split": {
+                    "kind": "percent",
+                    "shares": [{"member_id": ANAS_MEMBER_ID, "percent": 100}],
+                }
+            },
+            id="percent",
+        ),
+        pytest.param(
+            "split:@ana=12",
+            {
+                "split": {
+                    "kind": "exact",
+                    "shares": [{"member_id": ANAS_MEMBER_ID, "amount": 1200}],
+                }
+            },
+            id="exact",
+        ),
+        pytest.param("split:@ana_berlin", {}, id="equal"),
+        pytest.param("by:me from:bank", {"account_id": BANK["id"]}, id="by me from an account"),
+        pytest.param(
+            "by:@ana from:bank", {"account_id": BANK["id"]}, id="by the own name from an account"
+        ),
+    ],
+)
+async def test_the_sender_can_name_themselves_in_the_split_and_as_the_payer(
+    options: str, fields: dict[str, object], bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    await send(f"/expense 12 groceries {options}", bot, backend)
+
+    assert backend.writes == [Write(request_body("Groceries", 1200, **fields), "tg:5550001:7")]
+    [reply] = sent(telegram)
+    assert reply.text == "Expense €50.00 for Groceries from Cash\n20 Nov 2026"
+
+
+FLAT = {
+    "group_id": FLAT_GROUP_ID,
+    "payer_member_id": ANAS_FLAT_MEMBER_ID,
+    "split": {"kind": "equal", "member_ids": [ANAS_FLAT_MEMBER_ID, BENS_FLAT_MEMBER_ID]},
+}
+
+
+@pytest.mark.parametrize(
+    ("options", "fields"),
+    [
+        pytest.param("in:flat", {}, id="no split"),
+        pytest.param(
+            "split:@ben",
+            {"split": {"kind": "equal", "member_ids": [BENS_FLAT_MEMBER_ID]}},
+            id="only ben, and the payer is not added",
+        ),
+        pytest.param("by:@ben", {"payer_member_id": BENS_FLAT_MEMBER_ID}, id="ben paid"),
+        pytest.param(
+            "split:@ben=16.90,me=20",
+            {
+                "split": {
+                    "kind": "exact",
+                    "shares": [
+                        {"member_id": BENS_FLAT_MEMBER_ID, "amount": 1690},
+                        {"member_id": ANAS_FLAT_MEMBER_ID, "amount": 2000},
+                    ],
+                }
+            },
+            id="exact",
+        ),
+        pytest.param(
+            "split:@ana=60%,@ben=40%",
+            {
+                "split": {
+                    "kind": "percent",
+                    "shares": [
+                        {"member_id": ANAS_FLAT_MEMBER_ID, "percent": 60},
+                        {"member_id": BENS_FLAT_MEMBER_ID, "percent": 40},
+                    ],
+                }
+            },
+            id="percent",
+        ),
+    ],
+)
+async def test_the_members_that_a_command_names_choose_the_group(
+    options: str, fields: dict[str, object], bot: Bot, backend: FakeBackend
+) -> None:
+    backend.answer_directory_accounts(CASH, BANK, UNTRACKED, more_groups=[FLAT_GROUP])
+
+    await send(f"/expense 36.90 rent {options}", bot, backend)
+
+    assert backend.writes == [Write(request_body("Rent", 3690, **(FLAT | fields)), "tg:5550001:7")]
+
+
+UNKNOWN_BEN = 'No Member is named "@ben". Type the whole name or username. The closest is Ana.'
+
+
 @pytest.mark.parametrize(
     ("options", "explanations"),
     [
-        ("by:me", '"by:" is not supported yet.'),
-        ("split:me=100%", '"split:" is not supported yet.'),
-        ("split:me by:me", '"by:" is not supported yet.\n"split:" is not supported yet.'),
+        pytest.param("split:@ben,me", UNKNOWN_BEN, id="split"),
+        pytest.param("by:@ben", UNKNOWN_BEN, id="payer"),
+        pytest.param("by:@ben split:@ben in:personal", UNKNOWN_BEN, id="named group"),
+        pytest.param("split:me,@ana", '"@ana" is in the Split more than once.', id="two names"),
     ],
 )
-async def test_an_expense_with_an_option_that_does_not_work_yet_says_so(
+async def test_an_expense_that_names_a_wrong_member_is_not_recorded(
     options: str, explanations: str, bot: Bot, telegram: FakeTelegram, backend: FakeBackend
 ) -> None:
     await send(f"/expense 12 groceries {options}", bot, backend)
 
-    assert "createTransaction" not in backend.calls
+    assert backend.calls == ["getDirectory"]
     [reply] = sent(telegram)
     assert reply.text == f"{explanations}{USAGE}"
+
+
+async def test_an_account_cannot_be_named_when_another_member_paid(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    backend.answer_directory_accounts(CASH, BANK, UNTRACKED, more_groups=[FLAT_GROUP])
+
+    await send("/expense 12 rent by:@ben from:bank", bot, backend)
+
+    assert backend.calls == ["getDirectory"]
+    [reply] = sent(telegram)
+    assert reply.text == (
+        '"@ben" paid, so the command can\'t name one of your Accounts.'
+        f" Leave out from: or by:.{USAGE}"
+    )
 
 
 @pytest.mark.parametrize(
@@ -250,6 +381,32 @@ async def test_an_expense_with_an_option_that_does_not_work_yet_says_so(
             problem(422, "validation_failed", {"note": "note_too_long"}),
             f"A Note has at most 200 characters, and this one is longer.{USAGE}",
             id="note too long",
+        ),
+        pytest.param(
+            "/expense 12 groceries by:me from:bank",
+            problem(422, "validation_failed", {"split": "split_does_not_add_up"}),
+            "The Split doesn't add up. Amounts must add up to the amount of the Expense,"
+            " and percentages to 100.",
+            id="split does not add up",
+        ),
+        pytest.param(
+            "/expense 12 groceries split:me",
+            problem(422, "validation_failed", {"split": "member_listed_twice"}),
+            "The Split has a Member more than once.",
+            id="member listed twice",
+        ),
+        pytest.param(
+            "/expense 12 groceries split:me=100%",
+            problem(422, "validation_failed", {"split": "percent_invalid"}),
+            "A percentage in the Split doesn't work."
+            " Type a whole number from 1 to 100, such as 60%.",
+            id="percentage",
+        ),
+        pytest.param(
+            "/expense 12 groceries",
+            problem(422, "validation_failed", {"split": "member_not_in_group"}),
+            "Someone in this Expense is no longer a Member of Personal. Send the command again.",
+            id="former member",
         ),
     ],
 )

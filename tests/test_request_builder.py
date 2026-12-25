@@ -100,6 +100,7 @@ def test_an_expense_draft_becomes_a_request(
         group=PERSONAL,
         category=GROCERIES,
         payer=ANA,
+        sharers=[ANA],
         account=account,
         happened_at=HAPPENED_AT,
         chat_id=5550001,

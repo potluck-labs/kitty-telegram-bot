@@ -23,7 +23,8 @@ class CommandProblemKind(StrEnum):
     UNKNOWN_ACTION = "unknown_action"
     MORE_LINES = "more_lines"
     NOTE_TOO_LONG = "note_too_long"
-    UNSUPPORTED_OPTION = "unsupported_option"
+    # `from:` names an Account of the sender, but `by:` names another Member, who is the input.
+    FROM_WITHOUT_PAYING = "from_without_paying"
 
 
 class SplitProblemKind(StrEnum):
@@ -95,7 +96,7 @@ class SplitKind(StrEnum):
 
 
 class SplitDraft(BaseModel):
-    """How `split:` divides an Expense. `repr` shows only the kind, so no log line shows the rest."""
+    """What `split:` asks for. `repr` shows only the kind, so no log line shows the rest."""
 
     model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
 

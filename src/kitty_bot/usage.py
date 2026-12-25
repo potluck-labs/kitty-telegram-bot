@@ -136,8 +136,11 @@ def _explain(problem: DraftProblem, actions: Container[AccountAction | None]) ->
             return "A command is one line. Send each command as its own message."
         case CommandProblemKind.NOTE_TOO_LONG:
             return f"A Note has at most {MOST_NOTE_CHARACTERS} characters, and this one is longer."
-        case CommandProblemKind.UNSUPPORTED_OPTION:
-            return f"{typed} is not supported yet."
+        case CommandProblemKind.FROM_WITHOUT_PAYING:
+            return (
+                f"{typed} paid, so the command can't name one of your Accounts."
+                " Leave out from: or by:."
+            )
         case SplitProblemKind.MIXED:
             return (
                 "A Split can't mix amounts and percentages."
