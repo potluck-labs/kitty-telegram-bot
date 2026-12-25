@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Kitty Channel API
-  version: 1.1.0
+  version: 1.2.0
   description: |
     Every endpoint and Notification type between a Channel, such as the Telegram bot, and the Kitty backend.
 
@@ -81,7 +81,7 @@ info:
 
     Two names match when their keys are equal. An empty key means the name has no letter or digit.
 
-    Both services use Unicode 16.0. Each service's CI fails when `unicodedata.unidata_version` (Python) or `process.versions.unicode` (Node) is not `16.0`.
+    Both services use Unicode 17.0: Node 26 in the backend and Python 3.15 in the bot. Each service's CI fails when `process.versions.unicode` (Node) is not `17.0`, or `unicodedata.unidata_version` (Python) is not `17.0.0`.
 
     | Input | Key | Note |
     |---|---|---|
@@ -103,6 +103,7 @@ info:
     | `ガス` | `ガス` | The voiced mark stays. `カス` doesn't match it. |
     | `किताब` | `किताब` | Devanagari vowel signs stay. `कातब` doesn't match it. |
     | `١٢٣` | `١٢٣` | Arabic-Indic digits stay as they are. `123` doesn't match them. |
+    | `꟒` | `ꟓ` | New in Unicode 17.0. Its small letter `ꟓ` is older, so `ꟓ` matches it. Unicode 16.0 gives an empty key. |
     | `Flat 3B` | `flat3b` | |
     | `🏠🏠` | (empty) | No letter or digit. |
     | `!!!` | (empty) | |
