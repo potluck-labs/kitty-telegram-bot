@@ -44,10 +44,20 @@ def find_open_account(directory: Directory, name: str) -> DirectoryAccount | Dra
     """Find an Account for a command that needs an open one, such as to record on it."""
     found = _find_account(directory, name, can_use=lambda account: not account.is_closed)
     if isinstance(found, DirectoryAccount) and found.is_closed:
-        return DraftProblem(
-            kind=NameProblemKind.CLOSED_ACCOUNT, input=name, candidates=_names([found])
-        )
+        return closed_account(found, name)
     return found
+
+
+def closed_account(account: DirectoryAccount, name: str) -> DraftProblem:
+    """Give the problem of a Closed Account that a command names. `name` is what was typed."""
+    return DraftProblem(
+        kind=NameProblemKind.CLOSED_ACCOUNT, input=name, candidates=_names([account])
+    )
+
+
+def default_account(directory: Directory) -> DirectoryAccount | None:
+    """Give the Account that a command uses when it names none. A new User doesn't have one."""
+    return next((account for account in directory.accounts if account.is_default), None)
 
 
 def find_member(group: DirectoryGroup, name: str) -> DirectoryMember | DraftProblem:

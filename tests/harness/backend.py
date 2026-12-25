@@ -15,7 +15,14 @@ from kitty_bot.backend import (
     NoticeNotAccepted,
     failure,
 )
-from kitty_bot.channel_api.models import Account, Directory, Id, PrivacyNotice
+from kitty_bot.channel_api.models import (
+    Account,
+    Directory,
+    Id,
+    PrivacyNotice,
+    Transaction,
+    TransactionRequest,
+)
 from tests.harness.contract import check_response, document
 
 BACKEND_URL = "http://backend:3000"
@@ -111,6 +118,44 @@ def untracked_money(balance: int) -> dict[str, object]:
     return account("Untracked money", balance) | {"opening_balance": None, "is_untracked": True}
 
 
+def income(
+    into: dict[str, object],
+    *,
+    amount: int = 5000,
+    happened_on: str = "2026-11-20",
+    note: str | None = None,
+) -> dict[str, object]:
+    """Build an Income at revision 1. `account()` makes the Account that it goes into."""
+    side = {
+        "id": into["id"],
+        "name": into["name"],
+        "is_untracked": into["is_untracked"],
+        "is_closed": into["closed_at"] is not None,
+    }
+    return {
+        "id": "01890a5d-ac96-774b-bcce-b302099a805d",
+        "kind": "income",
+        "revision": 1,
+        "recorded_by": None,
+        "recorded_at": "2026-11-20T17:30:00Z",
+        "happened_at": "2026-11-20T17:30:00Z",
+        "happened_on": happened_on,
+        "amount": amount,
+        "note": note,
+        "my_account": side,
+        "can_change": True,
+        "deleted_at": None,
+        "account": side,
+    }
+
+
+def created_transaction(item: dict[str, object]) -> httpx.Response:
+    """Build the answer to `createTransaction`. `income()` makes the item."""
+    response = answer(201, item)
+    response.headers["ETag"] = '"1"'
+    return response
+
+
 def problem(
     status: int,
     code: str,
@@ -163,6 +208,7 @@ class FakeBackend:
         self.answer_account_close(account("Bank", 0, is_closed=True))
         self.answer_account_reopen(account("Bank", 0))
         self.answer_default_account(account("Bank", 15000, is_default=True))
+        self.answer_transaction(income(account("Bank", 0)))
         self.answer_health(document()["info"]["version"])
         self.answer_privacy_notice(1, "# Privacy")
 
@@ -236,6 +282,15 @@ class FakeBackend:
         check_response("setDefaultAccount", response)
         self._default_account = failure(response)
 
+    def answer_transaction(self, item: dict[str, object]) -> None:
+        response = created_transaction(item)
+        check_response("createTransaction", response)
+        self._transaction: Transaction | Refusal = Transaction.model_validate_json(response.content)
+
+    def refuse_transaction(self, response: httpx.Response) -> None:
+        check_response("createTransaction", response)
+        self._transaction = failure(response)
+
     def answer_directory_accounts(self, *listed: dict[str, object]) -> None:
         """Answer `getDirectory` with these Accounts. `account()` makes the items."""
         items = [
@@ -269,7 +324,8 @@ class FakeBackend:
         no_answer = BackendError("the backend didn't answer")
         self._health = self._privacy_notice = self._directory = self._accounts = no_answer
         self._new_account = self._updated_account = no_answer
-        self._closed_account = self._reopened_account = self._default_account = no_answer
+        self._closed_account = self._reopened_account = no_answer
+        self._default_account = self._transaction = no_answer
         self._sign_up_error = self._acceptance_error = self._time_zone_error = no_answer
 
     async def get_health(self) -> Health:
@@ -373,3 +429,13 @@ class FakeBackend:
         if isinstance(self._default_account, Exception):
             raise self._default_account
         return self._default_account
+
+    async def create_transaction(
+        self, actor: Actor, request: TransactionRequest, *, idempotency_key: str
+    ) -> Transaction:
+        self.calls.append("createTransaction")
+        body = request.model_dump(mode="json", exclude_none=True)
+        self.writes.append(Write(body, idempotency_key))
+        if isinstance(self._transaction, Exception):
+            raise self._transaction
+        return self._transaction
