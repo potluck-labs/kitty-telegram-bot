@@ -1,10 +1,11 @@
-"""What the bot makes of an amount typed in a command."""
+"""What the bot makes of an amount typed in a command, and how it shows an amount."""
 
 import pytest
 
 from kitty_bot.amounts import (
     AmountProblem,
     AmountProblemKind,
+    format_cents,
     read_opening_balance,
     read_transaction_amount,
 )
@@ -105,3 +106,21 @@ def test_a_wrong_opening_balance_is_a_problem_with_its_input(
 
 def test_the_repr_of_a_problem_leaves_out_what_was_typed() -> None:
     assert "1,000" not in repr(read_transaction_amount("1,000"))
+
+
+@pytest.mark.parametrize(
+    ("cents", "shown"),
+    [
+        (3690, "€36.90"),
+        (240_000, "€2,400.00"),
+        (-32_000, "\N{MINUS SIGN}€320.00"),
+        (0, "€0.00"),
+        (5, "€0.05"),
+        (-450, "\N{MINUS SIGN}€4.50"),
+        (99_999_999_999, "€999,999,999.99"),
+        # A balance has no limit, and a float would round this one.
+        (900_719_925_474_099_301, "€9,007,199,254,740,993.01"),
+    ],
+)
+def test_an_amount_is_shown_in_euros(cents: int, shown: str) -> None:
+    assert format_cents(cents) == shown

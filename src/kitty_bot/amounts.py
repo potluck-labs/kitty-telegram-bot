@@ -1,4 +1,4 @@
-"""Reads an amount typed in a command into integer cents."""
+"""Reads an amount typed in a command into integer cents, and shows cents to people."""
 
 import re
 from dataclasses import dataclass, field
@@ -42,6 +42,13 @@ def read_transaction_amount(text: str) -> int | AmountProblem:
 def read_opening_balance(text: str) -> int | AmountProblem:
     """Read the opening balance of an Account. It is the only amount that may be zero or below."""
     return _read_cents(text)
+
+
+def format_cents(cents: int) -> str:
+    """Show an amount the way every reply does, such as `€2,400.00`. A minus is the real sign."""
+    minus = "\N{MINUS SIGN}" if cents < 0 else ""
+    euros, decimals = divmod(abs(cents), 100)
+    return f"{minus}€{euros:,}.{decimals:02}"
 
 
 def _read_cents(text: str) -> int | AmountProblem:
