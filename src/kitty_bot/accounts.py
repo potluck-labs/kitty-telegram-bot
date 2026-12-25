@@ -8,7 +8,7 @@ from kitty_bot.channel_api.models import Account, DirectoryAccount, Id
 from kitty_bot.command_call import CommandCall
 from kitty_bot.drafts import AccountDraft, DraftProblem, NameProblemKind, required
 from kitty_bot.match_key import as_one_word, match_key
-from kitty_bot.resolver import UNTRACKED_KEY, find_account, find_open_account
+from kitty_bot.resolver import UNTRACKED_KEY, closed_account, find_account, find_open_account
 from kitty_bot.usage import usage_reply
 
 NO_ACCOUNTS = "You have no Accounts yet. Add one with /account new <name> [opening balance]."
@@ -166,10 +166,7 @@ async def choose_default_account(call: CommandCall[AccountDraft]) -> str:
         if error.code == "untracked_money_restricted":
             return UNTRACKED_NOT_DEFAULT
         if error.code == "account_closed":
-            closed = DraftProblem(
-                kind=NameProblemKind.CLOSED_ACCOUNT, input=typed_account, candidates=(account.name,)
-            )
-            return usage_reply(call.draft, closed)
+            return usage_reply(call.draft, closed_account(account, typed_account))
         raise
     return f"{chosen.name} is now your Default Account."
 
