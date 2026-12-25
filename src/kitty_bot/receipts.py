@@ -8,6 +8,7 @@ from kitty_bot.channel_api.models import (
     IncomeTransaction,
     Transaction,
     TransactionAccount,
+    TransferTransaction,
 )
 
 FROM_UNTRACKED = "From Untracked money. Add your Accounts with /account new."
@@ -23,6 +24,8 @@ def write_receipt(transaction: Transaction) -> str:
                 hints.append(FROM_UNTRACKED)
         case IncomeTransaction() as income:
             lines = _income(income)
+        case TransferTransaction() as transfer:
+            lines = _transfer(transfer)
         case other:
             raise NotImplementedError(f"no receipt for the kind {other.kind}")
     lines.append(_date(transaction.root.happened_on.root.root))
@@ -48,6 +51,11 @@ def _own_account(expense: ExpenseTransaction) -> TransactionAccount | None:
 
 def _income(income: IncomeTransaction) -> list[str]:
     return [f"Income {format_cents(income.amount.root)} into {_account(income.account)}"]
+
+
+def _transfer(transfer: TransferTransaction) -> list[str]:
+    sides = f"from {_account(transfer.from_account)} to {_account(transfer.to_account)}"
+    return [f"Transfer {format_cents(transfer.amount.root)} {sides}"]
 
 
 def _account(account: TransactionAccount) -> str:

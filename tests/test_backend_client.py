@@ -31,6 +31,7 @@ from tests.harness.backend import (
     BACKEND_URL,
     CHANGED_TIME_ZONE,
     CREATED_USER,
+    DELETED_ACCOUNT,
     DIRECTORY,
     account,
     accounts,
@@ -39,6 +40,7 @@ from tests.harness.backend import (
     expense,
     income,
     problem,
+    transfer,
     untracked_money,
     updated_account,
 )
@@ -512,6 +514,72 @@ async def test_a_refused_close_says_why(
     assert refusal.value.code == "account_not_empty"
 
 
+async def test_deleting_an_account_sends_the_actor_and_the_key_without_a_body(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    check_response("deleteAccount", DELETED_ACCOUNT)
+    route = respx_mock.delete(VISA_URL).mock(return_value=DELETED_ACCOUNT)
+
+    await http_backend.delete_account(ANA, Id(UUID(VISA_ID)), idempotency_key="tg:5550001:7")
+
+    request = route.calls.last.request
+    check_request("deleteAccount", request)
+    assert request.headers["Authorization"] == "Bearer channel-key"
+    assert request.headers["Kitty-Actor"] == "5550001"
+    assert request.headers["Kitty-Actor-Username"] == "ana_berlin"
+    assert request.headers["Idempotency-Key"] == "tg:5550001:7"
+    assert request.content == b""
+
+
+async def test_a_refused_deletion_says_why(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    response = problem(409, "account_has_postings")
+    check_response("deleteAccount", response)
+    respx_mock.delete(VISA_URL).mock(return_value=response)
+
+    with pytest.raises(BackendError) as refusal:
+        await http_backend.delete_account(ANA, Id(UUID(VISA_ID)), idempotency_key="tg:5550001:7")
+
+    assert refusal.value.code == "account_has_postings"
+
+
+async def test_choosing_the_default_account_sends_the_actor_the_key_and_the_account(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    response = updated_account(account("Visa", 0, is_default=True) | {"id": VISA_ID})
+    check_response("setDefaultAccount", response)
+    route = respx_mock.put(f"{BACKEND_URL}/v1/me/default-account").mock(return_value=response)
+
+    chosen = await http_backend.set_default_account(
+        ANA, Id(UUID(VISA_ID)), idempotency_key="tg:5550001:7"
+    )
+
+    request = route.calls.last.request
+    check_request("setDefaultAccount", request)
+    assert request.headers["Authorization"] == "Bearer channel-key"
+    assert request.headers["Kitty-Actor"] == "5550001"
+    assert request.headers["Kitty-Actor-Username"] == "ana_berlin"
+    assert request.headers["Idempotency-Key"] == "tg:5550001:7"
+    assert json.loads(request.content) == {"account_id": VISA_ID}
+    assert chosen.model_dump(mode="json") == response.json()
+
+
+async def test_a_refused_default_account_says_why(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    response = problem(409, "account_closed")
+    check_response("setDefaultAccount", response)
+    respx_mock.put(f"{BACKEND_URL}/v1/me/default-account").mock(return_value=response)
+
+    with pytest.raises(BackendError) as refusal:
+        await http_backend.set_default_account(
+            ANA, Id(UUID(VISA_ID)), idempotency_key="tg:5550001:7"
+        )
+
+    assert refusal.value.code == "account_closed"
+
+
 @pytest.mark.parametrize(
     ("refusal", "exception"),
     [
@@ -675,31 +743,49 @@ INCOME_BODY = {
     "happened_at": "2026-11-20T17:30:00Z",
     "account_id": VISA_ID,
 }
+VISA = account("Visa", 0) | {"id": VISA_ID}
+CASH = account("Cash", 0)
 
 
-async def record(backend: HttpBackendClient, body: dict[str, object]) -> Transaction:
+async def record_transaction(backend: HttpBackendClient, body: dict[str, object]) -> Transaction:
     request = TransactionRequest.model_validate(body)
     return await backend.create_transaction(ANA, request, idempotency_key="tg:5550001:7")
 
 
 @pytest.mark.parametrize(
-    "body",
+    ("body", "item"),
     [
-        pytest.param(INCOME_BODY, id="every field"),
+        pytest.param(INCOME_BODY, income(VISA, note="salary"), id="income with every field"),
         pytest.param(
             {"kind": "income", "amount": 5000, "happened_at": "2026-11-20T17:30:00Z"},
-            id="no account and no note",
+            income(VISA),
+            id="income without an account and a note",
+        ),
+        pytest.param(
+            {
+                "kind": "transfer",
+                "amount": 20_000,
+                "note": "for the market",
+                "happened_at": "2026-11-20T17:30:00Z",
+                "from_account_id": VISA_ID,
+                "to_account_id": CASH["id"],
+            },
+            transfer(VISA, CASH, note="for the market"),
+            id="transfer",
         ),
     ],
 )
-async def test_an_income_sends_the_actor_the_key_and_only_the_fields_it_has(
-    respx_mock: respx.MockRouter, http_backend: HttpBackendClient, body: dict[str, object]
+async def test_a_transaction_sends_the_actor_the_key_and_only_the_fields_it_has(
+    respx_mock: respx.MockRouter,
+    http_backend: HttpBackendClient,
+    body: dict[str, object],
+    item: dict[str, object],
 ) -> None:
-    response = created_transaction(income(account("Visa", 0) | {"id": VISA_ID}, note="salary"))
+    response = created_transaction(item)
     check_response("createTransaction", response)
     route = respx_mock.post(f"{BACKEND_URL}/v1/transactions").mock(return_value=response)
 
-    recorded = await record(http_backend, body)
+    recorded = await record_transaction(http_backend, body)
 
     request = route.calls.last.request
     check_request("createTransaction", request)
@@ -741,7 +827,7 @@ async def test_an_expense_matches_the_contract_and_has_only_the_fields_it_was_gi
     check_response("createTransaction", response)
     route = respx_mock.post(f"{BACKEND_URL}/v1/transactions").mock(return_value=response)
 
-    recorded = await record(http_backend, body)
+    recorded = await record_transaction(http_backend, body)
 
     request = route.calls.last.request
     check_request("createTransaction", request)
@@ -772,7 +858,7 @@ async def test_a_refused_transaction_says_why(
     respx_mock.post(f"{BACKEND_URL}/v1/transactions").mock(return_value=response)
 
     with pytest.raises(BackendError) as refusal:
-        await record(http_backend, INCOME_BODY)
+        await record_transaction(http_backend, INCOME_BODY)
 
     assert refusal.value.code == code
     assert refusal.value.field_codes == field_codes

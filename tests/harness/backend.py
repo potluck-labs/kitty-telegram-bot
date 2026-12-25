@@ -93,6 +93,7 @@ DIRECTORY = httpx.Response(
 
 ACCEPTED_NOTICE = httpx.Response(204, headers={"Kitty-API-Version": "1.2.0"})
 CHANGED_TIME_ZONE = answer(204)
+DELETED_ACCOUNT = answer(204)
 
 
 def accounts(*listed: dict[str, object]) -> httpx.Response:
@@ -171,15 +172,6 @@ def expense(
     }
 
 
-def _side(item: dict[str, object]) -> dict[str, object]:
-    return {
-        "id": item["id"],
-        "name": item["name"],
-        "is_untracked": item["is_untracked"],
-        "is_closed": item["closed_at"] is not None,
-    }
-
-
 def _first_revision(amount: int, happened_on: str, note: str | None) -> dict[str, object]:
     """Build the fields that a Transaction of every kind has."""
     return {
@@ -195,8 +187,36 @@ def _first_revision(amount: int, happened_on: str, note: str | None) -> dict[str
     }
 
 
+def transfer(
+    giver: dict[str, object],
+    receiver: dict[str, object],
+    *,
+    amount: int = 5000,
+    happened_on: str = "2026-11-20",
+    note: str | None = None,
+) -> dict[str, object]:
+    """Build a Transfer at revision 1. `account()` makes the two Accounts."""
+    item = income(giver, amount=amount, happened_on=happened_on, note=note)
+    from_account = item.pop("account")
+    return item | {
+        "kind": "transfer",
+        "from_account": from_account,
+        "to_account": _side(receiver),
+    }
+
+
+def _side(item: dict[str, object]) -> dict[str, object]:
+    """Show an Account the way a Transaction does. `account()` makes the item."""
+    return {
+        "id": item["id"],
+        "name": item["name"],
+        "is_untracked": item["is_untracked"],
+        "is_closed": item["closed_at"] is not None,
+    }
+
+
 def created_transaction(item: dict[str, object]) -> httpx.Response:
-    """Build the answer to `createTransaction`. `income()` or `expense()` makes the item."""
+    """Build the answer to `createTransaction`. A builder such as `income()` makes the item."""
     response = answer(201, item)
     response.headers["ETag"] = '"1"'
     return response
@@ -247,12 +267,14 @@ class FakeBackend:
         self._sign_up_error: Refusal | None = None
         self._acceptance_error: Refusal | None = None
         self._time_zone_error: Refusal | None = None
+        self._deletion_error: Refusal | None = None
         self._directory: Directory | Refusal = Directory.model_validate_json(DIRECTORY.content)
         self.answer_accounts(account("Bank", 15000, is_default=True), untracked_money(0))
         self.answer_new_account(account("Cash", 0))
         self.answer_account_update(account("Bank", 15000, is_default=True))
         self.answer_account_close(account("Bank", 0, is_closed=True))
         self.answer_account_reopen(account("Bank", 0))
+        self.answer_default_account(account("Bank", 15000, is_default=True))
         self.answer_transaction(income(account("Bank", 0)))
         self.answer_health(document()["info"]["version"])
         self.answer_privacy_notice(1, "# Privacy")
@@ -318,6 +340,19 @@ class FakeBackend:
         check_response("reopenAccount", response)
         self._reopened_account = failure(response)
 
+    def refuse_account_deletion(self, response: httpx.Response) -> None:
+        check_response("deleteAccount", response)
+        self._deletion_error = failure(response)
+
+    def answer_default_account(self, item: dict[str, object]) -> None:
+        response = updated_account(item)
+        check_response("setDefaultAccount", response)
+        self._default_account: Account | Refusal = Account.model_validate_json(response.content)
+
+    def refuse_default_account(self, response: httpx.Response) -> None:
+        check_response("setDefaultAccount", response)
+        self._default_account = failure(response)
+
     def answer_transaction(self, item: dict[str, object]) -> None:
         response = created_transaction(item)
         check_response("createTransaction", response)
@@ -360,8 +395,10 @@ class FakeBackend:
         no_answer = BackendError("the backend didn't answer")
         self._health = self._privacy_notice = self._directory = self._accounts = no_answer
         self._new_account = self._updated_account = no_answer
-        self._closed_account = self._reopened_account = self._transaction = no_answer
+        self._closed_account = self._reopened_account = no_answer
+        self._default_account = self._transaction = no_answer
         self._sign_up_error = self._acceptance_error = self._time_zone_error = no_answer
+        self._deletion_error = no_answer
 
     async def get_health(self) -> Health:
         self.calls.append("getHealth")
@@ -455,6 +492,21 @@ class FakeBackend:
         if isinstance(self._reopened_account, Exception):
             raise self._reopened_account
         return self._reopened_account
+
+    async def delete_account(self, actor: Actor, account_id: Id, *, idempotency_key: str) -> None:
+        self.calls.append("deleteAccount")
+        self.writes.append(Write(None, idempotency_key, str(account_id.root)))
+        if self._deletion_error is not None:
+            raise self._deletion_error
+
+    async def set_default_account(
+        self, actor: Actor, account_id: Id, *, idempotency_key: str
+    ) -> Account:
+        self.calls.append("setDefaultAccount")
+        self.writes.append(Write({"account_id": str(account_id.root)}, idempotency_key))
+        if isinstance(self._default_account, Exception):
+            raise self._default_account
+        return self._default_account
 
     async def create_transaction(
         self, actor: Actor, request: TransactionRequest, *, idempotency_key: str
