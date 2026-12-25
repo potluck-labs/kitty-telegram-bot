@@ -6,23 +6,27 @@ from aiogram import Bot
 from aiogram.methods import SendMessage
 from aiogram.types import Message
 
-from tests.harness.backend import FakeBackend, Write, account, problem, transfer, untracked_money
+from tests.harness.backend import (
+    BANK,
+    CASH,
+    REVOLUT,
+    SENT_AT,
+    FakeBackend,
+    Write,
+    problem,
+    transfer,
+    untracked_money,
+)
 from tests.harness.logs import LogOutput
 from tests.harness.telegram import FakeTelegram
 from tests.harness.updates import message, send, sent
-
-CASH = account("Cash", 0, is_default=True)
-BANK = account("Bank", 15000)
-REVOLUT = account("Revolut", 0, is_closed=True)
-# `message()` was sent at 17:00 in Berlin, which is Ana's time zone.
-SENT_AT = "2025-11-24T16:00:00Z"
 
 
 @pytest.fixture(autouse=True)
 def canned_answers(telegram: FakeTelegram, backend: FakeBackend) -> None:
     telegram.answer(SendMessage, Message.model_validate(message(None)))
-    backend.answer_directory_accounts(CASH, BANK, REVOLUT, untracked_money(0))
-    backend.answer_transaction(transfer(BANK, CASH, amount=20_000, happened_on="2025-11-24"))
+    backend.answer_directory(CASH, BANK, REVOLUT, untracked_money(0))
+    backend.answer_transaction(transfer(BANK, CASH, amount=20_000))
 
 
 async def test_a_transfer_goes_from_the_first_account_to_the_second(
@@ -46,9 +50,7 @@ async def test_a_transfer_goes_from_the_first_account_to_the_second(
 async def test_a_transfer_can_have_a_note(
     bot: Bot, telegram: FakeTelegram, backend: FakeBackend
 ) -> None:
-    backend.answer_transaction(
-        transfer(BANK, CASH, amount=20_000, happened_on="2025-11-24", note="for the market")
-    )
+    backend.answer_transaction(transfer(BANK, CASH, amount=20_000, note="for the market"))
 
     await send("/transfer 200 bank cash note:for the market", bot, backend)
 

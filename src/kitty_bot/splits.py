@@ -4,6 +4,7 @@ import re
 
 from kitty_bot.amounts import AmountProblem, read_transaction_amount
 from kitty_bot.drafts import DraftProblem, SplitDraft, SplitKind, SplitProblemKind
+from kitty_bot.match_key import username_key
 
 # A whole number from 1 to 100.
 _PERCENT = re.compile(r"(100|[1-9][0-9]?)%")
@@ -60,7 +61,7 @@ def _listed_twice(members: tuple[str, ...]) -> list[DraftProblem]:
     seen: set[str] = set()
     problems: list[DraftProblem] = []
     for name in members:
-        key = name.removeprefix("@").lower()
+        key = username_key(name)
         if key in seen:
             problems.append(DraftProblem(kind=SplitProblemKind.LISTED_TWICE, input=name))
         seen.add(key)

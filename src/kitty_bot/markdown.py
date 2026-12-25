@@ -12,6 +12,8 @@ from aiogram.utils.formatting import BlockQuote, Bold, Code, Italic, Pre, Text, 
 from markdown_it import MarkdownIt
 from markdown_it.tree import SyntaxTreeNode
 
+from kitty_bot.utf16 import first_units
+
 # With `html` off, a tag in the Markdown is shown as it is written.
 _PARSER = MarkdownIt("commonmark", {"html": False}).enable("table")
 
@@ -44,8 +46,7 @@ def _split(text: str) -> Iterator[str]:
     """Split a text into parts that each fit in one message. White space at a cut is lost."""
     rest = text.strip()
     while sizeof(rest) > _MAX_UNITS:
-        # `ignore` drops half an emoji at the end.
-        fitting = rest.encode("utf-16-le")[: _MAX_UNITS * 2].decode("utf-16-le", "ignore")
+        fitting = first_units(rest, _MAX_UNITS)
         breaks = (
             rest.rfind(separator, 0, len(fitting) + len(separator))
             for separator in ("\n\n", "\n", " ")

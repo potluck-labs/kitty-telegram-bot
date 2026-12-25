@@ -5,9 +5,9 @@ from aiogram import Bot
 from aiogram.methods import SendMessage
 from aiogram.types import Message
 
-from kitty_bot.accounts import add_account, rename_account, show_accounts
+from kitty_bot.accounts import show_accounts
 from kitty_bot.command_call import CommandCall
-from kitty_bot.drafts import AccountAction, AccountDraft
+from kitty_bot.drafts import AccountDraft
 from kitty_bot.private_commands import PrivateCommand
 from tests.harness.backend import FakeBackend, problem
 from tests.harness.logs import LogOutput
@@ -56,42 +56,6 @@ async def test_a_message_with_no_command_that_works_leaves_no_trace(
     await send(text, bot, backend, commands=COMMANDS)
 
     assert_no_trace(telegram, backend, logs)
-
-
-async def test_an_unknown_action_gets_the_actions_that_work_and_no_backend_request(
-    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
-) -> None:
-    handlers = {
-        None: show_accounts,
-        AccountAction.NEW: add_account,
-        AccountAction.RENAME: rename_account,
-    }
-    command = PrivateCommand("account", "See your Accounts", handlers)
-
-    await send("/account bank", bot, backend, commands=(command,))
-
-    [reply] = sent(telegram)
-    assert reply.text == (
-        '"bank" is not something /account does. Its actions are new and rename.\n\n'
-        "Usage:\n"
-        "/account\n"
-        "/account new <name> [opening balance]\n"
-        "/account rename <name> <new name>\n"
-        "Example: /account new bank 150"
-    )
-    assert backend.calls == []
-    assert logs.getvalue() == ""
-
-
-@pytest.mark.parametrize("text", ["/account close bank", "/account close"])
-async def test_an_action_that_does_not_work_yet_says_so(
-    text: str, bot: Bot, telegram: FakeTelegram, backend: FakeBackend
-) -> None:
-    await send(text, bot, backend, commands=COMMANDS)
-
-    [reply] = sent(telegram)
-    assert reply.text == "/account close doesn't work yet."
-    assert backend.calls == []
 
 
 async def test_a_command_from_an_unknown_person_shows_the_notice(

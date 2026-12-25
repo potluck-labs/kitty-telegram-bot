@@ -13,7 +13,7 @@ from kitty_bot.channel_api.models import (
     Id,
 )
 from kitty_bot.drafts import ExpenseDraft, IncomeDraft, TransferDraft
-from kitty_bot.request_builder import build_expense, build_income, build_transfer
+from kitty_bot.request_builder import ExpenseParts, build_expense, build_income, build_transfer
 
 HAPPENED_AT = datetime(2026, 11, 20, 17, 30, tzinfo=UTC)
 BANK_ID = "01890a5d-ac96-774b-bcce-b302099a805b"
@@ -95,16 +95,9 @@ PERSONAL = DirectoryGroup(
 def test_an_expense_draft_becomes_a_request(
     draft: ExpenseDraft, account: DirectoryAccount | None, optional_fields: dict[str, object]
 ) -> None:
-    request = build_expense(
-        draft,
-        group=PERSONAL,
-        category=GROCERIES,
-        payer=ANA,
-        sharers=[ANA],
-        account=account,
-        happened_at=HAPPENED_AT,
-        chat_id=5550001,
-    )
+    parts = ExpenseParts(PERSONAL, GROCERIES, ANA, [ANA], account, HAPPENED_AT)
+
+    request = build_expense(draft, parts, 5550001)
 
     assert request.model_dump(mode="json", exclude_none=True) == optional_fields | {
         "kind": "expense",

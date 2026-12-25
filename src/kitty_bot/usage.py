@@ -3,7 +3,7 @@
 The reply is plain text, so send it without a parse mode.
 """
 
-from collections.abc import Container, Sequence
+from collections.abc import Sequence
 from typing import assert_never
 
 from kitty_bot.amounts import AmountProblemKind
@@ -19,6 +19,7 @@ from kitty_bot.drafts import (
 )
 from kitty_bot.happened_at import DateProblemKind
 from kitty_bot.match_key import as_one_word, match_key
+from kitty_bot.utf16 import cut
 
 # Each one is the usage line and an example.
 _COMMANDS = {
@@ -55,38 +56,33 @@ _MOST_PROBLEMS = 5
 _MOST_UNITS = 40
 _MOST_NAMES = 10
 
+HOW_A_SPLIT_ADDS_UP = "Amounts must add up to the amount of the Expense, and percentages to 100."
+HOW_TO_TYPE_A_PERCENTAGE = "Type a whole number from 1 to 100, such as 60%."
 _ADD_AN_ACCOUNT = "Add an Account with /account new."
 _RENAME_ONE = "Their names match, so one of them needs a new name."
 
 
-def usage_reply(
-    draft: Draft,
-    *found_later: DraftProblem,
-    actions: Container[AccountAction | None] = tuple(AccountAction),
-) -> str:
+def usage_reply(draft: Draft, *found_later: DraftProblem) -> str:
     """Say what is wrong with a draft, and how to type the command.
 
-    `found_later` has the problems that only a look at the names finds. `actions` has the actions
-    of `/account` that work, and the reply lists no others.
+    `found_later` has the problems that only a look at the names finds.
     """
     if not isinstance(draft, AccountDraft):
         usage, example = _COMMANDS[draft.command]
     elif draft.action is not None:
         usage, example = _ACCOUNT_ACTIONS[draft.action]
     else:
-        usage = "\n/account\n" + "\n".join(
-            usage for action, (usage, _) in _ACCOUNT_ACTIONS.items() if action in actions
-        )
+        usage = "\n".join(["\n/account", *(usage for usage, _ in _ACCOUNT_ACTIONS.values())])
         _, example = _ACCOUNT_ACTIONS[AccountAction.NEW]
     # Two names in one command can both mean Untracked money, and one explanation is enough.
     problems = (*draft.problems, *found_later)[:_MOST_PROBLEMS]
-    lines = dict.fromkeys(_explain(problem, actions) for problem in problems)
+    lines = dict.fromkeys(_explain(problem) for problem in problems)
     explanations = "\n".join(lines)
     gap = "" if usage.startswith("\n") else " "
     return f"{explanations}\n\nUsage:{gap}{usage}\nExample: {example}"
 
 
-def _explain(problem: DraftProblem, actions: Container[AccountAction | None]) -> str:
+def _explain(problem: DraftProblem) -> str:
     typed = _quote(problem.input)
     match problem.kind:
         case AmountProblemKind.NOT_AN_AMOUNT:
@@ -130,16 +126,16 @@ def _explain(problem: DraftProblem, actions: Container[AccountAction | None]) ->
         case CommandProblemKind.EMPTY_OPTION:
             return f"{typed} has nothing after it."
         case CommandProblemKind.UNKNOWN_ACTION:
-            working = _list([name for name in problem.candidates if AccountAction(name) in actions])
-            return f"{typed} is not something /account does. Its actions are {working}."
+            actions = _list(problem.candidates)
+            return f"{typed} is not something /account does. Its actions are {actions}."
         case CommandProblemKind.MORE_LINES:
             return "A command is one line. Send each command as its own message."
         case CommandProblemKind.NOTE_TOO_LONG:
             return f"A Note has at most {MOST_NOTE_CHARACTERS} characters, and this one is longer."
-        case CommandProblemKind.FROM_WITHOUT_PAYING:
+        case CommandProblemKind.ANOTHER_MEMBER_PAID:
             return (
-                f"{typed} paid, so the command can't name one of your Accounts."
-                " Leave out from: or by:."
+                f"{typed} can't be the Payer, because you can only record an Expense that you paid."
+                " Leave out by:."
             )
         case SplitProblemKind.MIXED:
             return (
@@ -152,17 +148,11 @@ def _explain(problem: DraftProblem, actions: Container[AccountAction | None]) ->
                 " Type it like @ana,@ben or @ana=20,@ben=16.90 or @ana=60%,@ben=40%."
             )
         case SplitProblemKind.DOES_NOT_ADD_UP:
-            return (
-                f"{typed} doesn't add up."
-                " Amounts must add up to the amount of the Expense, and percentages to 100."
-            )
+            return f"{typed} doesn't add up. {HOW_A_SPLIT_ADDS_UP}"
         case SplitProblemKind.LISTED_TWICE:
             return f"{typed} is in the Split more than once."
         case SplitProblemKind.INVALID_PERCENT:
-            return (
-                f"{typed} doesn't work as a percentage."
-                " Type a whole number from 1 to 100, such as 60%."
-            )
+            return f"{typed} doesn't work as a percentage. {HOW_TO_TYPE_A_PERCENTAGE}"
         case NameProblemKind.UNKNOWN_CATEGORY:
             return f"No Category is named {typed}.{_closest(problem.candidates)}"
         case NameProblemKind.UNKNOWN_ACCOUNT:
@@ -215,13 +205,7 @@ def _closest(names: Sequence[str]) -> str:
 
 
 def _quote(typed: str) -> str:
-    return f'"{_cut(typed)}"'
-
-
-def _cut(text: str) -> str:
-    # `ignore` drops half an emoji at the end.
-    fitting = text.encode("utf-16-le")[: _MOST_UNITS * 2].decode("utf-16-le", "ignore")
-    return text if fitting == text else f"{fitting}…"
+    return f'"{cut(typed, _MOST_UNITS)}"'
 
 
 def _list(words: Sequence[str], conjunction: str = "and") -> str:
@@ -232,7 +216,7 @@ def _list(words: Sequence[str], conjunction: str = "and") -> str:
 
 
 def _list_all(words: Sequence[str], conjunction: str) -> str:
-    *first, last = (_cut(word) for word in words)
+    *first, last = (cut(word, _MOST_UNITS) for word in words)
     if not first:
         return last
     comma = "," if len(first) > 1 else ""

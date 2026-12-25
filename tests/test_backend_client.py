@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from collections.abc import Awaitable, Callable
 from typing import Any
 from uuid import UUID
 
@@ -138,6 +139,14 @@ async def test_a_privacy_notice_the_bot_cannot_read_is_a_backend_error(
 ANA = Actor(channel_user_id="5550001", username="ana_berlin")
 
 
+def assert_sent_for_ana(request: httpx.Request, *, idempotency_key: str | None = None) -> None:
+    """Check the headers of a request for a User. Only a change has an idempotency key."""
+    assert request.headers["Authorization"] == "Bearer channel-key"
+    assert request.headers["Kitty-Actor"] == "5550001"
+    assert request.headers["Kitty-Actor-Username"] == "ana_berlin"
+    assert request.headers.get("Idempotency-Key") == idempotency_key
+
+
 async def sign_up(backend: HttpBackendClient, actor: Actor = ANA) -> None:
     await backend.create_user(actor, notice_version=3, first_name="Ana", idempotency_key="tg:cb:99")
 
@@ -153,10 +162,7 @@ async def test_a_sign_up_sends_the_actor_the_key_and_the_agreed_notice(
 
     request = route.calls.last.request
     check_request("createUser", request)
-    assert request.headers["Authorization"] == "Bearer channel-key"
-    assert request.headers["Kitty-Actor"] == "5550001"
-    assert request.headers["Kitty-Actor-Username"] == "ana_berlin"
-    assert request.headers["Idempotency-Key"] == "tg:cb:99"
+    assert_sent_for_ana(request, idempotency_key="tg:cb:99")
     assert json.loads(request.content) == {"notice_version": 3, "first_name": "Ana"}
 
 
@@ -234,10 +240,7 @@ async def test_a_notice_acceptance_sends_the_actor_the_key_and_the_agreed_versio
 
     request = route.calls.last.request
     check_request("acceptNotice", request)
-    assert request.headers["Authorization"] == "Bearer channel-key"
-    assert request.headers["Kitty-Actor"] == "5550001"
-    assert request.headers["Kitty-Actor-Username"] == "ana_berlin"
-    assert request.headers["Idempotency-Key"] == "tg:cb:99"
+    assert_sent_for_ana(request, idempotency_key="tg:cb:99")
     assert json.loads(request.content) == {"version": 4}
 
 
@@ -264,10 +267,7 @@ async def test_a_time_zone_change_sends_the_actor_the_key_and_the_zone(
 
     request = route.calls.last.request
     check_request("setTimeZone", request)
-    assert request.headers["Authorization"] == "Bearer channel-key"
-    assert request.headers["Kitty-Actor"] == "5550001"
-    assert request.headers["Kitty-Actor-Username"] == "ana_berlin"
-    assert request.headers["Idempotency-Key"] == "tg:5550001:7"
+    assert_sent_for_ana(request, idempotency_key="tg:5550001:7")
     assert json.loads(request.content) == {"time_zone": "Europe/Lisbon"}
 
 
@@ -296,9 +296,7 @@ async def test_the_directory_is_read_for_the_actor(
 
     request = route.calls.last.request
     check_request("getDirectory", request)
-    assert request.headers["Authorization"] == "Bearer channel-key"
-    assert request.headers["Kitty-Actor"] == "5550001"
-    assert request.headers["Kitty-Actor-Username"] == "ana_berlin"
+    assert_sent_for_ana(request)
     assert directory.model_dump(mode="json") == DIRECTORY.json()
 
 
@@ -318,9 +316,7 @@ async def test_the_accounts_are_read_for_the_actor_with_the_closed_ones(
     request = route.calls.last.request
     check_request("listAccounts", request)
     assert request.url.params["include_closed"] == "true"
-    assert request.headers["Authorization"] == "Bearer channel-key"
-    assert request.headers["Kitty-Actor"] == "5550001"
-    assert request.headers["Kitty-Actor-Username"] == "ana_berlin"
+    assert_sent_for_ana(request)
     assert [item.model_dump(mode="json") for item in listed] == response.json()
 
 
@@ -353,10 +349,7 @@ async def test_a_new_account_sends_the_actor_the_key_the_name_and_the_cents(
 
     request = route.calls.last.request
     check_request("createAccount", request)
-    assert request.headers["Authorization"] == "Bearer channel-key"
-    assert request.headers["Kitty-Actor"] == "5550001"
-    assert request.headers["Kitty-Actor-Username"] == "ana_berlin"
-    assert request.headers["Idempotency-Key"] == "tg:5550001:7"
+    assert_sent_for_ana(request, idempotency_key="tg:5550001:7")
     assert json.loads(request.content) == {"name": "visa", "opening_balance": -32000}
     assert created.model_dump(mode="json") == response.json()
 
@@ -418,10 +411,7 @@ async def test_a_renamed_account_sends_the_actor_the_key_and_only_the_name(
 
     request = route.calls.last.request
     check_request("updateAccount", request)
-    assert request.headers["Authorization"] == "Bearer channel-key"
-    assert request.headers["Kitty-Actor"] == "5550001"
-    assert request.headers["Kitty-Actor-Username"] == "ana_berlin"
-    assert request.headers["Idempotency-Key"] == "tg:5550001:7"
+    assert_sent_for_ana(request, idempotency_key="tg:5550001:7")
     assert json.loads(request.content) == {"name": "Credit card"}
     assert updated.model_dump(mode="json") == response.json()
 
@@ -459,59 +449,34 @@ async def test_a_refused_account_update_says_why(
     assert refusal.value.code == "untracked_money_restricted"
 
 
-async def test_closing_an_account_sends_the_actor_and_the_key_without_a_body(
-    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+@pytest.mark.parametrize(
+    ("change", "action", "operation", "is_closed"),
+    [
+        pytest.param(HttpBackendClient.close_account, "close", "closeAccount", True, id="close"),
+        pytest.param(
+            HttpBackendClient.reopen_account, "reopen", "reopenAccount", False, id="reopen"
+        ),
+    ],
+)
+async def test_closing_or_reopening_an_account_sends_the_actor_and_the_key_without_a_body(
+    respx_mock: respx.MockRouter,
+    http_backend: HttpBackendClient,
+    change: Callable[..., Awaitable[Account]],
+    action: str,
+    operation: str,
+    is_closed: bool,
 ) -> None:
-    response = updated_account(account("Visa", 0, is_closed=True) | {"id": VISA_ID})
-    check_response("closeAccount", response)
-    route = respx_mock.post(f"{VISA_URL}/close").mock(return_value=response)
+    response = updated_account(account("Visa", 0, is_closed=is_closed) | {"id": VISA_ID})
+    check_response(operation, response)
+    route = respx_mock.post(f"{VISA_URL}/{action}").mock(return_value=response)
 
-    closed = await http_backend.close_account(
-        ANA, Id(UUID(VISA_ID)), idempotency_key="tg:5550001:7"
-    )
+    changed = await change(http_backend, ANA, Id(UUID(VISA_ID)), idempotency_key="tg:5550001:7")
 
     request = route.calls.last.request
-    check_request("closeAccount", request)
-    assert request.headers["Authorization"] == "Bearer channel-key"
-    assert request.headers["Kitty-Actor"] == "5550001"
-    assert request.headers["Kitty-Actor-Username"] == "ana_berlin"
-    assert request.headers["Idempotency-Key"] == "tg:5550001:7"
+    check_request(operation, request)
+    assert_sent_for_ana(request, idempotency_key="tg:5550001:7")
     assert request.content == b""
-    assert closed.model_dump(mode="json") == response.json()
-
-
-async def test_reopening_an_account_sends_the_actor_and_the_key_without_a_body(
-    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
-) -> None:
-    response = updated_account(account("Visa", 0) | {"id": VISA_ID})
-    check_response("reopenAccount", response)
-    route = respx_mock.post(f"{VISA_URL}/reopen").mock(return_value=response)
-
-    reopened = await http_backend.reopen_account(
-        ANA, Id(UUID(VISA_ID)), idempotency_key="tg:5550001:7"
-    )
-
-    request = route.calls.last.request
-    check_request("reopenAccount", request)
-    assert request.headers["Authorization"] == "Bearer channel-key"
-    assert request.headers["Kitty-Actor"] == "5550001"
-    assert request.headers["Kitty-Actor-Username"] == "ana_berlin"
-    assert request.headers["Idempotency-Key"] == "tg:5550001:7"
-    assert request.content == b""
-    assert reopened.model_dump(mode="json") == response.json()
-
-
-async def test_a_refused_close_says_why(
-    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
-) -> None:
-    response = problem(409, "account_not_empty")
-    check_response("closeAccount", response)
-    respx_mock.post(f"{VISA_URL}/close").mock(return_value=response)
-
-    with pytest.raises(BackendError) as refusal:
-        await http_backend.close_account(ANA, Id(UUID(VISA_ID)), idempotency_key="tg:5550001:7")
-
-    assert refusal.value.code == "account_not_empty"
+    assert changed.model_dump(mode="json") == response.json()
 
 
 async def test_deleting_an_account_sends_the_actor_and_the_key_without_a_body(
@@ -524,24 +489,8 @@ async def test_deleting_an_account_sends_the_actor_and_the_key_without_a_body(
 
     request = route.calls.last.request
     check_request("deleteAccount", request)
-    assert request.headers["Authorization"] == "Bearer channel-key"
-    assert request.headers["Kitty-Actor"] == "5550001"
-    assert request.headers["Kitty-Actor-Username"] == "ana_berlin"
-    assert request.headers["Idempotency-Key"] == "tg:5550001:7"
+    assert_sent_for_ana(request, idempotency_key="tg:5550001:7")
     assert request.content == b""
-
-
-async def test_a_refused_deletion_says_why(
-    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
-) -> None:
-    response = problem(409, "account_has_postings")
-    check_response("deleteAccount", response)
-    respx_mock.delete(VISA_URL).mock(return_value=response)
-
-    with pytest.raises(BackendError) as refusal:
-        await http_backend.delete_account(ANA, Id(UUID(VISA_ID)), idempotency_key="tg:5550001:7")
-
-    assert refusal.value.code == "account_has_postings"
 
 
 async def test_choosing_the_default_account_sends_the_actor_the_key_and_the_account(
@@ -557,27 +506,57 @@ async def test_choosing_the_default_account_sends_the_actor_the_key_and_the_acco
 
     request = route.calls.last.request
     check_request("setDefaultAccount", request)
-    assert request.headers["Authorization"] == "Bearer channel-key"
-    assert request.headers["Kitty-Actor"] == "5550001"
-    assert request.headers["Kitty-Actor-Username"] == "ana_berlin"
-    assert request.headers["Idempotency-Key"] == "tg:5550001:7"
+    assert_sent_for_ana(request, idempotency_key="tg:5550001:7")
     assert json.loads(request.content) == {"account_id": VISA_ID}
     assert chosen.model_dump(mode="json") == response.json()
 
 
-async def test_a_refused_default_account_says_why(
-    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+@pytest.mark.parametrize(
+    ("change", "method", "url", "operation", "code"),
+    [
+        pytest.param(
+            HttpBackendClient.close_account,
+            "POST",
+            f"{VISA_URL}/close",
+            "closeAccount",
+            "account_not_empty",
+            id="close",
+        ),
+        pytest.param(
+            HttpBackendClient.delete_account,
+            "DELETE",
+            VISA_URL,
+            "deleteAccount",
+            "account_has_postings",
+            id="delete",
+        ),
+        pytest.param(
+            HttpBackendClient.set_default_account,
+            "PUT",
+            f"{BACKEND_URL}/v1/me/default-account",
+            "setDefaultAccount",
+            "account_closed",
+            id="default",
+        ),
+    ],
+)
+async def test_a_refused_change_of_an_account_says_why(
+    respx_mock: respx.MockRouter,
+    http_backend: HttpBackendClient,
+    change: Callable[..., Awaitable[object]],
+    method: str,
+    url: str,
+    operation: str,
+    code: str,
 ) -> None:
-    response = problem(409, "account_closed")
-    check_response("setDefaultAccount", response)
-    respx_mock.put(f"{BACKEND_URL}/v1/me/default-account").mock(return_value=response)
+    response = problem(409, code)
+    check_response(operation, response)
+    respx_mock.request(method, url).mock(return_value=response)
 
     with pytest.raises(BackendError) as refusal:
-        await http_backend.set_default_account(
-            ANA, Id(UUID(VISA_ID)), idempotency_key="tg:5550001:7"
-        )
+        await change(http_backend, ANA, Id(UUID(VISA_ID)), idempotency_key="tg:5550001:7")
 
-    assert refusal.value.code == "account_closed"
+    assert refusal.value.code == code
 
 
 @pytest.mark.parametrize(
@@ -736,11 +715,12 @@ async def test_an_answer_that_cannot_be_decoded_is_not_retried(
     assert route.call_count == 1
 
 
+HAPPENED_AT = "2026-11-20T17:30:00Z"
 INCOME_BODY = {
     "kind": "income",
     "amount": 240_000,
     "note": "salary november",
-    "happened_at": "2026-11-20T17:30:00Z",
+    "happened_at": HAPPENED_AT,
     "account_id": VISA_ID,
 }
 MEMBER_ID = "01890a5d-ac96-774b-bcce-b302099a8059"
@@ -751,7 +731,7 @@ EXPENSE_BODY = {
     "category_id": "01890a5d-ac96-774b-bcce-b302099a805a",
     "payer_member_id": MEMBER_ID,
     "split": {"kind": "equal", "member_ids": [MEMBER_ID]},
-    "happened_at": "2026-11-20T17:30:00Z",
+    "happened_at": HAPPENED_AT,
     "origin_chat_id": "5550001",
 }
 VISA = account("Visa", 0) | {"id": VISA_ID}
@@ -766,10 +746,14 @@ async def record_transaction(backend: HttpBackendClient, body: dict[str, object]
 @pytest.mark.parametrize(
     ("body", "item"),
     [
-        pytest.param(INCOME_BODY, income(VISA, note="salary"), id="income with every field"),
         pytest.param(
-            {"kind": "income", "amount": 5000, "happened_at": "2026-11-20T17:30:00Z"},
-            income(VISA),
+            INCOME_BODY,
+            income(VISA, amount=240_000, happened_at=HAPPENED_AT, note="salary november"),
+            id="income with every field",
+        ),
+        pytest.param(
+            {"kind": "income", "amount": 5000, "happened_at": HAPPENED_AT},
+            income(VISA, amount=5000, happened_at=HAPPENED_AT),
             id="income without an account and a note",
         ),
         pytest.param(
@@ -777,20 +761,29 @@ async def record_transaction(backend: HttpBackendClient, body: dict[str, object]
                 "kind": "transfer",
                 "amount": 20_000,
                 "note": "for the market",
-                "happened_at": "2026-11-20T17:30:00Z",
+                "happened_at": HAPPENED_AT,
                 "from_account_id": VISA_ID,
                 "to_account_id": CASH["id"],
             },
-            transfer(VISA, CASH, note="for the market"),
+            transfer(VISA, CASH, amount=20_000, happened_at=HAPPENED_AT, note="for the market"),
             id="transfer",
         ),
         pytest.param(
             EXPENSE_BODY | {"account_id": VISA_ID, "merchant": "Lidl", "note": "milk"},
-            expense("Groceries", VISA, merchant="Lidl", note="milk"),
+            expense(
+                "Groceries",
+                VISA,
+                amount=3690,
+                happened_at=HAPPENED_AT,
+                merchant="Lidl",
+                note="milk",
+            ),
             id="expense with every field",
         ),
         pytest.param(
-            EXPENSE_BODY, expense("Groceries", VISA), id="expense without its optional fields"
+            EXPENSE_BODY,
+            expense("Groceries", VISA, amount=3690, happened_at=HAPPENED_AT),
+            id="expense without its optional fields",
         ),
     ],
 )
@@ -808,10 +801,7 @@ async def test_a_transaction_sends_the_actor_the_key_and_only_the_fields_it_has(
 
     request = route.calls.last.request
     check_request("createTransaction", request)
-    assert request.headers["Authorization"] == "Bearer channel-key"
-    assert request.headers["Kitty-Actor"] == "5550001"
-    assert request.headers["Kitty-Actor-Username"] == "ana_berlin"
-    assert request.headers["Idempotency-Key"] == "tg:5550001:7"
+    assert_sent_for_ana(request, idempotency_key="tg:5550001:7")
     assert json.loads(request.content) == body
     assert recorded.model_dump(mode="json") == response.json()
 

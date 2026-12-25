@@ -153,10 +153,9 @@ COMMANDS = {
         ),
     ),
     "/expense with exact amounts": Command(
-        "/expense 83914.27 knoblauch by:@bram_utrecht"
-        " split:@zelda_porto=50000.11,@bram_utrecht=33914.16",
+        "/expense 83914.27 knoblauch split:@zelda_porto=50000.11,@bram_utrecht=33914.16",
         "createTransaction",
-        created_transaction(expense("Knoblauch", None, amount=8391427)),
+        created_transaction(expense("Knoblauch", SOCK, amount=8391427)),
     ),
     "/expense with percentages": Command(
         "/expense 83914.27 knoblauch by:me split:zeldamina=61%,bramantius=39%",
@@ -237,7 +236,7 @@ def update_of(command: Command) -> dict[str, object]:
 
 
 def refuse(command: Command) -> httpx.Response:
-    # Every change can get this code, and no command has its own reply to it.
+    # Every change can get this code, and every command logs a warning about it.
     refusal = problem(422, "idempotency_key_reused", detail=f"no: {command.text}")
     check_response(command.operation, refusal)
     return refusal

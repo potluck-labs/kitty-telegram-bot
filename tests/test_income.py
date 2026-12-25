@@ -1,35 +1,39 @@
 """Whole updates with `/income` in the private chat. Ana's Default Account is Cash."""
 
+from datetime import datetime
+
 import httpx
 import pytest
 from aiogram import Bot
 from aiogram.methods import SendMessage
 from aiogram.types import Message
 
-from tests.harness.backend import FakeBackend, Write, account, income, problem, untracked_money
+from tests.harness.backend import (
+    BANK,
+    CASH,
+    REVOLUT,
+    SENT_AT,
+    FakeBackend,
+    Write,
+    income,
+    problem,
+    untracked_money,
+)
 from tests.harness.logs import LogOutput
 from tests.harness.telegram import FakeTelegram
 from tests.harness.updates import message, send, sent
-
-CASH = account("Cash", 0, is_default=True)
-BANK = account("Bank", 15000)
-REVOLUT = account("Revolut", 0, is_closed=True)
-# `message()` was sent at 17:00 in Berlin, which is Ana's time zone.
-SENT_AT = "2025-11-24T16:00:00Z"
 
 
 @pytest.fixture(autouse=True)
 def canned_answers(telegram: FakeTelegram, backend: FakeBackend) -> None:
     telegram.answer(SendMessage, Message.model_validate(message(None)))
-    backend.answer_directory_accounts(CASH, BANK, REVOLUT, untracked_money(0))
+    backend.answer_directory(CASH, BANK, REVOLUT, untracked_money(0))
 
 
 async def test_an_income_goes_into_the_account_that_the_command_names(
     bot: Bot, telegram: FakeTelegram, backend: FakeBackend
 ) -> None:
-    backend.answer_transaction(
-        income(BANK, amount=240_000, happened_on="2025-11-24", note="salary november")
-    )
+    backend.answer_transaction(income(BANK, amount=240_000, note="salary november"))
 
     await send("/income 2400 bank note:salary november", bot, backend)
 
@@ -49,7 +53,7 @@ async def test_an_income_goes_into_the_account_that_the_command_names(
 async def test_an_income_without_an_account_leaves_the_default_account_to_the_backend(
     bot: Bot, telegram: FakeTelegram, backend: FakeBackend
 ) -> None:
-    backend.answer_transaction(income(CASH, amount=5000, happened_on="2025-11-24"))
+    backend.answer_transaction(income(CASH, amount=5000))
 
     await send("/income 50", bot, backend)
 
@@ -69,15 +73,17 @@ async def test_an_income_on_another_day_happened_at_noon_in_the_time_zone_of_the
     assert backend.writes == [Write(body, "tg:5550001:7")]
 
 
-async def test_the_receipt_shows_the_transaction_date_that_the_backend_gives(
+async def test_the_receipt_shows_the_transaction_date_and_not_the_date_in_utc(
     bot: Bot, telegram: FakeTelegram, backend: FakeBackend
 ) -> None:
-    backend.answer_transaction(income(CASH, amount=5000, happened_on="2026-11-20"))
+    # 00:30 on 1 December in Berlin.
+    sent_at = "2026-11-30T23:30:00Z"
+    backend.answer_transaction(income(CASH, amount=5000, happened_at=sent_at))
 
-    await send("/income 50", bot, backend)
+    await send("/income 50", bot, backend, sent_at=datetime.fromisoformat(sent_at))
 
     [reply] = sent(telegram)
-    assert reply.text == "Income €50.00 into Cash\n20 Nov 2026"
+    assert reply.text == "Income €50.00 into Cash\n1 Dec 2026"
 
 
 UNTRACKED = "Income can't go into Untracked money."
@@ -140,7 +146,7 @@ async def test_a_note_that_is_too_long_gets_the_limit_and_no_backend_request(
 async def test_an_income_from_a_user_with_no_account_says_to_make_one(
     bot: Bot, telegram: FakeTelegram, backend: FakeBackend
 ) -> None:
-    backend.answer_directory_accounts(untracked_money(0))
+    backend.answer_directory(untracked_money(0))
 
     await send("/income 2400", bot, backend)
 
@@ -206,6 +212,54 @@ async def test_an_income_that_the_backend_refuses_says_what_went_wrong(
     [reply] = sent(telegram)
     assert reply.text == reply_text
     assert logs.getvalue() == ""
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        pytest.param(httpx.Response(502, text="<html>"), id="server error without a code"),
+        pytest.param(problem(500, "internal_error"), id="server error with a code"),
+        pytest.param(problem(409, "request_in_progress"), id="first request still running"),
+        # The backend has handled a request with this key, and its answer never reached the sender.
+        pytest.param(problem(422, "idempotency_key_reused"), id="key used before"),
+    ],
+)
+async def test_an_income_that_the_backend_may_have_recorded_says_to_check_first(
+    answer: httpx.Response,
+    bot: Bot,
+    telegram: FakeTelegram,
+    backend: FakeBackend,
+    logs: LogOutput,
+) -> None:
+    if answer.is_server_error:
+        backend.break_transaction(answer)
+    else:
+        backend.refuse_transaction(answer)
+
+    await send("/income 50 bank note:salary", bot, backend)
+
+    assert backend.calls == ["getDirectory", "createTransaction"]
+    [reply] = sent(telegram)
+    assert reply.text == (
+        "I couldn't confirm that this was recorded. Check /account before you send it again."
+    )
+    assert logs.messages("WARNING") == ["A command failed"]
+    for personal in ("salary", "Bank"):
+        assert personal not in logs.getvalue()
+
+
+async def test_an_income_that_fails_before_the_recording_can_be_sent_again(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    backend.stop_answering()
+
+    await send("/income 50 bank", bot, backend)
+
+    assert backend.calls == ["getDirectory"]
+    [reply] = sent(telegram)
+    assert reply.text == (
+        "Something went wrong on our side. Please send your command again shortly."
+    )
 
 
 @pytest.mark.parametrize(

@@ -2,7 +2,7 @@
 
 import asyncio
 import re
-from collections.abc import Awaitable, Callable, Generator
+from collections.abc import Awaitable, Callable, Generator, Mapping
 from dataclasses import dataclass, field
 from typing import NamedTuple, Protocol, Self
 
@@ -34,17 +34,31 @@ _FIRST_PAUSE_SECONDS = 0.5
 _LONGEST_PAUSE_SECONDS = 2.0
 _RETRIED_ERRORS = (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError)
 
+# The codes of a write that the backend may still make, or may have made for the same key.
+_UNCONFIRMED_CODES = ("request_in_progress", "idempotency_key_reused")
+
 
 class BackendError(Exception):
     """The backend didn't answer, refused, or answered something the contract doesn't allow.
 
     A refusal has the `code` of its Problem Details, and the codes of the fields that failed.
+    `is_unconfirmed` says that a write may have worked, or may still work.
     """
 
-    def __init__(self, message: str, problem: Problem | None = None) -> None:
+    def __init__(
+        self, message: str, problem: Problem | None = None, *, is_server_error: bool = False
+    ) -> None:
         super().__init__(message)
         self.code = problem.code if problem else None
         self.field_codes = {error.code for error in (problem and problem.errors) or []}
+        self.is_unconfirmed = (
+            is_server_error or self.code is None or self.code in _UNCONFIRMED_CODES
+        )
+
+    def pick_reply(self, replies_by_code: Mapping[str, str]) -> str | None:
+        """Give the first reply whose code is that of the answer or of a field, or `None`."""
+        codes = {self.code} | self.field_codes
+        return next((reply for code, reply in replies_by_code.items() if code in codes), None)
 
 
 class NoticeNotAccepted(Exception):
@@ -426,7 +440,11 @@ def failure(response: httpx.Response) -> BackendError | NoticeNotAccepted | Acto
         return NoticeNotAccepted("the User hasn't accepted the current privacy notice")
     if problem is not None and problem.code == "actor_not_registered":
         return ActorNotRegistered("the sender hasn't signed up")
-    return BackendError(f"the backend answered {response.status_code}", problem)
+    return BackendError(
+        f"the backend answered {response.status_code}",
+        problem,
+        is_server_error=response.is_server_error,
+    )
 
 
 def _problem(response: httpx.Response) -> Problem | None:
