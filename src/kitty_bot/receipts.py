@@ -3,12 +3,24 @@
 from datetime import date
 
 from kitty_bot.amounts import format_cents
-from kitty_bot.channel_api.models import IncomeTransaction, Transaction, TransactionAccount
+from kitty_bot.channel_api.models import (
+    ExpenseTransaction,
+    IncomeTransaction,
+    Transaction,
+    TransactionAccount,
+)
+
+FROM_UNTRACKED = "From Untracked money. Add your Accounts with /account new."
 
 
 def write_receipt(transaction: Transaction) -> str:
     """Write what was recorded, from the answer of the backend and not from the command."""
+    hints: list[str] = []
     match transaction.root:
+        case ExpenseTransaction() as expense:
+            lines = _expense(expense)
+            if (account := _own_account(expense)) and account.is_untracked:
+                hints.append(FROM_UNTRACKED)
         case IncomeTransaction() as income:
             lines = _income(income)
         case other:
@@ -17,7 +29,21 @@ def write_receipt(transaction: Transaction) -> str:
     note = transaction.root.note
     if note is not None and note.root:
         lines.append(f"Note: {note.root}")
-    return "\n".join(lines)
+    return "\n".join([*lines, *hints])
+
+
+def _expense(expense: ExpenseTransaction) -> list[str]:
+    line = f"Expense {format_cents(expense.amount.root)} for {expense.category.name}"
+    if expense.merchant:
+        line += f" at {expense.merchant}"
+    if account := _own_account(expense):
+        line += f" from {_account(account)}"
+    return [line]
+
+
+def _own_account(expense: ExpenseTransaction) -> TransactionAccount | None:
+    """Give the sender's Account. The sender has none if another Member paid."""
+    return expense.my_account.root if expense.my_account else None
 
 
 def _income(income: IncomeTransaction) -> list[str]:

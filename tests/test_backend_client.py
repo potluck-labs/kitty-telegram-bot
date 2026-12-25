@@ -36,6 +36,7 @@ from tests.harness.backend import (
     accounts,
     created_account,
     created_transaction,
+    expense,
     income,
     problem,
     untracked_money,
@@ -676,7 +677,7 @@ INCOME_BODY = {
 }
 
 
-async def record_income(backend: HttpBackendClient, body: dict[str, object]) -> Transaction:
+async def record(backend: HttpBackendClient, body: dict[str, object]) -> Transaction:
     request = TransactionRequest.model_validate(body)
     return await backend.create_transaction(ANA, request, idempotency_key="tg:5550001:7")
 
@@ -698,7 +699,7 @@ async def test_an_income_sends_the_actor_the_key_and_only_the_fields_it_has(
     check_response("createTransaction", response)
     route = respx_mock.post(f"{BACKEND_URL}/v1/transactions").mock(return_value=response)
 
-    recorded = await record_income(http_backend, body)
+    recorded = await record(http_backend, body)
 
     request = route.calls.last.request
     check_request("createTransaction", request)
@@ -706,6 +707,44 @@ async def test_an_income_sends_the_actor_the_key_and_only_the_fields_it_has(
     assert request.headers["Kitty-Actor"] == "5550001"
     assert request.headers["Kitty-Actor-Username"] == "ana_berlin"
     assert request.headers["Idempotency-Key"] == "tg:5550001:7"
+    assert json.loads(request.content) == body
+    assert recorded.model_dump(mode="json") == response.json()
+
+
+MEMBER_ID = "01890a5d-ac96-774b-bcce-b302099a8059"
+EXPENSE_BODY = {
+    "kind": "expense",
+    "amount": 3690,
+    "group_id": "01890a5d-ac96-774b-bcce-b302099a8058",
+    "category_id": "01890a5d-ac96-774b-bcce-b302099a805a",
+    "payer_member_id": MEMBER_ID,
+    "split": {"kind": "equal", "member_ids": [MEMBER_ID]},
+    "happened_at": "2026-11-20T17:30:00Z",
+    "origin_chat_id": "5550001",
+}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param(
+            EXPENSE_BODY | {"account_id": VISA_ID, "merchant": "Lidl", "note": "milk"},
+            id="every field",
+        ),
+        pytest.param(EXPENSE_BODY, id="no account, no merchant, and no note"),
+    ],
+)
+async def test_an_expense_matches_the_contract_and_has_only_the_fields_it_was_given(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient, body: dict[str, object]
+) -> None:
+    response = created_transaction(expense("Groceries", account("Visa", 0) | {"id": VISA_ID}))
+    check_response("createTransaction", response)
+    route = respx_mock.post(f"{BACKEND_URL}/v1/transactions").mock(return_value=response)
+
+    recorded = await record(http_backend, body)
+
+    request = route.calls.last.request
+    check_request("createTransaction", request)
     assert json.loads(request.content) == body
     assert recorded.model_dump(mode="json") == response.json()
 
@@ -733,7 +772,7 @@ async def test_a_refused_transaction_says_why(
     respx_mock.post(f"{BACKEND_URL}/v1/transactions").mock(return_value=response)
 
     with pytest.raises(BackendError) as refusal:
-        await record_income(http_backend, INCOME_BODY)
+        await record(http_backend, INCOME_BODY)
 
     assert refusal.value.code == code
     assert refusal.value.field_codes == field_codes

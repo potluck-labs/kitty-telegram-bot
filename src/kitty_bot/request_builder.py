@@ -2,8 +2,51 @@
 
 from datetime import datetime
 
-from kitty_bot.channel_api.models import DirectoryAccount, IncomeRequest, TransactionRequest
-from kitty_bot.drafts import IncomeDraft, required
+from kitty_bot.channel_api.models import (
+    Category,
+    ChannelId,
+    DirectoryAccount,
+    DirectoryGroup,
+    DirectoryMember,
+    EqualSplit,
+    ExpenseRequest,
+    IncomeRequest,
+    OriginChatId,
+    Split,
+    TransactionRequest,
+)
+from kitty_bot.drafts import ExpenseDraft, IncomeDraft, required
+
+
+def build_expense(
+    draft: ExpenseDraft,
+    *,
+    group: DirectoryGroup,
+    category: Category,
+    payer: DirectoryMember,
+    account: DirectoryAccount | None,
+    happened_at: datetime,
+    chat_id: int,
+) -> TransactionRequest:
+    """Build the request of an Expense that only the Payer shares.
+
+    Without `account`, the backend uses the Default Account, or Untracked money if there is none.
+    """
+    return TransactionRequest(
+        ExpenseRequest(
+            kind="expense",
+            amount=required(draft.amount),
+            group_id=group.id,
+            category_id=category.id,
+            payer_member_id=payer.id,
+            split=Split(EqualSplit(kind="equal", member_ids=[payer.id])),
+            account_id=account.id if account else None,
+            merchant=draft.merchant,
+            note=draft.note,
+            happened_at=happened_at,
+            origin_chat_id=OriginChatId(ChannelId(str(chat_id))),
+        )
+    )
 
 
 def build_income(
