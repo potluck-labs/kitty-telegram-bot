@@ -3,7 +3,7 @@
 The reply is plain text, so send it without a parse mode.
 """
 
-from collections.abc import Sequence
+from collections.abc import Container, Sequence
 from typing import assert_never
 
 from kitty_bot.amounts import AmountProblemKind
@@ -57,23 +57,34 @@ _ADD_AN_ACCOUNT = "Add an Account with /account new."
 _RENAME_ONE = "Their names match, so one of them needs a new name."
 
 
-def usage_reply(draft: Draft) -> str:
-    """Say what is wrong with a draft that has problems, and how to type the command."""
+def usage_reply(
+    draft: Draft,
+    *found_later: DraftProblem,
+    actions: Container[AccountAction | None] = tuple(AccountAction),
+) -> str:
+    """Say what is wrong with a draft, and how to type the command.
+
+    `found_later` has the problems that only a look at the names finds. `actions` has the actions
+    of `/account` that work, and the reply lists no others.
+    """
     if not isinstance(draft, AccountDraft):
         usage, example = _COMMANDS[draft.command]
     elif draft.action is not None:
         usage, example = _ACCOUNT_ACTIONS[draft.action]
     else:
-        usage = "\n/account\n" + "\n".join(usage for usage, _ in _ACCOUNT_ACTIONS.values())
+        usage = "\n/account\n" + "\n".join(
+            usage for action, (usage, _) in _ACCOUNT_ACTIONS.items() if action in actions
+        )
         _, example = _ACCOUNT_ACTIONS[AccountAction.NEW]
     # Two names in one command can both mean Untracked money, and one explanation is enough.
-    lines = dict.fromkeys(_explain(problem) for problem in draft.problems[:_MOST_PROBLEMS])
+    problems = (*draft.problems, *found_later)[:_MOST_PROBLEMS]
+    lines = dict.fromkeys(_explain(problem, actions) for problem in problems)
     explanations = "\n".join(lines)
     gap = "" if usage.startswith("\n") else " "
     return f"{explanations}\n\nUsage:{gap}{usage}\nExample: {example}"
 
 
-def _explain(problem: DraftProblem) -> str:
+def _explain(problem: DraftProblem, actions: Container[AccountAction | None]) -> str:
     typed = _quote(problem.input)
     match problem.kind:
         case AmountProblemKind.NOT_AN_AMOUNT:
@@ -117,8 +128,8 @@ def _explain(problem: DraftProblem) -> str:
         case CommandProblemKind.EMPTY_OPTION:
             return f"{typed} has nothing after it."
         case CommandProblemKind.UNKNOWN_ACTION:
-            actions = _list(problem.candidates)
-            return f"{typed} is not something /account does. Its actions are {actions}."
+            working = _list([name for name in problem.candidates if AccountAction(name) in actions])
+            return f"{typed} is not something /account does. Its actions are {working}."
         case CommandProblemKind.MORE_LINES:
             return "A command is one line. Send each command as its own message."
         case NameProblemKind.UNKNOWN_CATEGORY:
@@ -131,6 +142,10 @@ def _explain(problem: DraftProblem) -> str:
         case NameProblemKind.UNKNOWN_MEMBER:
             closest = _closest(problem.candidates)
             return f"No Member is named {typed}. Type the whole name or username.{closest}"
+        case NameProblemKind.UNKNOWN_TIME_ZONE:
+            return f"No time zone is named {typed}.{_closest(problem.candidates)}"
+        case NameProblemKind.UTC_OFFSET:
+            return "UTC offsets don't follow summer time. Send a city, such as /timezone lisbon."
         case NameProblemKind.SEVERAL_MATCHES:
             names = problem.candidates
             rename = "" if _name_with_its_own_key(names) else f" {_RENAME_ONE}"

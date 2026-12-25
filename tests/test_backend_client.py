@@ -3,6 +3,7 @@
 import asyncio
 import json
 from typing import Any
+from uuid import UUID
 
 import httpx
 import pytest
@@ -17,8 +18,20 @@ from kitty_bot.backend import (
     HttpBackendClient,
     NoticeNotAccepted,
 )
-from kitty_bot.channel_api.models import NoticeVersion, PrivacyNotice
-from tests.harness.backend import ACCEPTED_NOTICE, BACKEND_URL, CREATED_USER, DIRECTORY, problem
+from kitty_bot.channel_api.models import Account, Id, NoticeVersion, PrivacyNotice
+from tests.harness.backend import (
+    ACCEPTED_NOTICE,
+    BACKEND_URL,
+    CHANGED_TIME_ZONE,
+    CREATED_USER,
+    DIRECTORY,
+    account,
+    accounts,
+    created_account,
+    problem,
+    untracked_money,
+    updated_account,
+)
 from tests.harness.contract import check_request, check_response
 from tests.harness.time import FakeTime
 
@@ -229,6 +242,38 @@ async def test_a_refused_notice_acceptance_says_why(
     assert refusal.value.field_codes == {"notice_version_outdated"}
 
 
+async def test_a_time_zone_change_sends_the_actor_the_key_and_the_zone(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    check_response("setTimeZone", CHANGED_TIME_ZONE)
+    route = respx_mock.put(f"{BACKEND_URL}/v1/me/time-zone").mock(return_value=CHANGED_TIME_ZONE)
+
+    await http_backend.set_time_zone(ANA, time_zone="Europe/Lisbon", idempotency_key="tg:5550001:7")
+
+    request = route.calls.last.request
+    check_request("setTimeZone", request)
+    assert request.headers["Authorization"] == "Bearer channel-key"
+    assert request.headers["Kitty-Actor"] == "5550001"
+    assert request.headers["Kitty-Actor-Username"] == "ana_berlin"
+    assert request.headers["Idempotency-Key"] == "tg:5550001:7"
+    assert json.loads(request.content) == {"time_zone": "Europe/Lisbon"}
+
+
+async def test_a_refused_time_zone_change_says_why(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    unknown = problem(422, "validation_failed", {"time_zone": "time_zone_unknown"})
+    check_response("setTimeZone", unknown)
+    respx_mock.put(f"{BACKEND_URL}/v1/me/time-zone").mock(return_value=unknown)
+
+    with pytest.raises(BackendError) as refusal:
+        await http_backend.set_time_zone(
+            ANA, time_zone="Europe/Lisbon", idempotency_key="tg:5550001:7"
+        )
+
+    assert refusal.value.field_codes == {"time_zone_unknown"}
+
+
 async def test_the_directory_is_read_for_the_actor(
     respx_mock: respx.MockRouter, http_backend: HttpBackendClient
 ) -> None:
@@ -243,6 +288,163 @@ async def test_the_directory_is_read_for_the_actor(
     assert request.headers["Kitty-Actor"] == "5550001"
     assert request.headers["Kitty-Actor-Username"] == "ana_berlin"
     assert directory.model_dump(mode="json") == DIRECTORY.json()
+
+
+async def test_the_accounts_are_read_for_the_actor_with_the_closed_ones(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    response = accounts(
+        account("Bank", 15000, is_default=True),
+        account("Revolut", 0, is_closed=True),
+        untracked_money(-450),
+    )
+    check_response("listAccounts", response)
+    route = respx_mock.get(f"{BACKEND_URL}/v1/me/accounts").mock(return_value=response)
+
+    listed = await http_backend.list_accounts(ANA)
+
+    request = route.calls.last.request
+    check_request("listAccounts", request)
+    assert request.url.params["include_closed"] == "true"
+    assert request.headers["Authorization"] == "Bearer channel-key"
+    assert request.headers["Kitty-Actor"] == "5550001"
+    assert request.headers["Kitty-Actor-Username"] == "ana_berlin"
+    assert [item.model_dump(mode="json") for item in listed] == response.json()
+
+
+@pytest.mark.parametrize("body", [{"accounts": []}, [{"name": "Bank"}]])
+async def test_accounts_the_bot_cannot_read_are_a_backend_error(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient, body: object
+) -> None:
+    respx_mock.get(f"{BACKEND_URL}/v1/me/accounts").mock(
+        return_value=httpx.Response(200, json=body)
+    )
+
+    with pytest.raises(BackendError):
+        await http_backend.list_accounts(ANA)
+
+
+async def add_visa(backend: HttpBackendClient) -> Account:
+    return await backend.create_account(
+        ANA, name="visa", opening_balance=-32000, idempotency_key="tg:5550001:7"
+    )
+
+
+async def test_a_new_account_sends_the_actor_the_key_the_name_and_the_cents(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    response = created_account(account("visa", -32000))
+    check_response("createAccount", response)
+    route = respx_mock.post(f"{BACKEND_URL}/v1/me/accounts").mock(return_value=response)
+
+    created = await add_visa(http_backend)
+
+    request = route.calls.last.request
+    check_request("createAccount", request)
+    assert request.headers["Authorization"] == "Bearer channel-key"
+    assert request.headers["Kitty-Actor"] == "5550001"
+    assert request.headers["Kitty-Actor-Username"] == "ana_berlin"
+    assert request.headers["Idempotency-Key"] == "tg:5550001:7"
+    assert json.loads(request.content) == {"name": "visa", "opening_balance": -32000}
+    assert created.model_dump(mode="json") == response.json()
+
+
+@pytest.mark.parametrize(
+    ("response", "code", "field_codes"),
+    [
+        pytest.param(problem(409, "name_taken"), "name_taken", set(), id="taken"),
+        pytest.param(
+            problem(422, "validation_failed", {"name": "name_invalid"}),
+            "validation_failed",
+            {"name_invalid"},
+            id="invalid",
+        ),
+    ],
+)
+async def test_a_refused_new_account_says_why(
+    respx_mock: respx.MockRouter,
+    http_backend: HttpBackendClient,
+    response: httpx.Response,
+    code: str,
+    field_codes: set[str],
+) -> None:
+    check_response("createAccount", response)
+    respx_mock.post(f"{BACKEND_URL}/v1/me/accounts").mock(return_value=response)
+
+    with pytest.raises(BackendError) as refusal:
+        await add_visa(http_backend)
+
+    assert refusal.value.code == code
+    assert refusal.value.field_codes == field_codes
+
+
+async def test_a_new_account_the_bot_cannot_read_is_a_backend_error(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    respx_mock.post(f"{BACKEND_URL}/v1/me/accounts").mock(
+        return_value=httpx.Response(201, json={"name": "visa"})
+    )
+
+    with pytest.raises(BackendError):
+        await add_visa(http_backend)
+
+
+VISA_ID = "01890a5d-ac96-774b-bcce-b302099a805c"
+VISA_URL = f"{BACKEND_URL}/v1/me/accounts/{VISA_ID}"
+
+
+async def test_a_renamed_account_sends_the_actor_the_key_and_only_the_name(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    response = updated_account(account("Credit card", -32000) | {"id": VISA_ID})
+    check_response("updateAccount", response)
+    route = respx_mock.patch(VISA_URL).mock(return_value=response)
+
+    updated = await http_backend.update_account(
+        ANA, Id(UUID(VISA_ID)), name="Credit card", idempotency_key="tg:5550001:7"
+    )
+
+    request = route.calls.last.request
+    check_request("updateAccount", request)
+    assert request.headers["Authorization"] == "Bearer channel-key"
+    assert request.headers["Kitty-Actor"] == "5550001"
+    assert request.headers["Kitty-Actor-Username"] == "ana_berlin"
+    assert request.headers["Idempotency-Key"] == "tg:5550001:7"
+    assert json.loads(request.content) == {"name": "Credit card"}
+    assert updated.model_dump(mode="json") == response.json()
+
+
+@pytest.mark.parametrize("cents", [4000, 0, -32000])
+async def test_a_changed_opening_balance_sends_only_the_cents(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient, cents: int
+) -> None:
+    response = updated_account(account("Visa", cents) | {"id": VISA_ID, "opening_balance": cents})
+    check_response("updateAccount", response)
+    route = respx_mock.patch(VISA_URL).mock(return_value=response)
+
+    updated = await http_backend.update_account(
+        ANA, Id(UUID(VISA_ID)), opening_balance=cents, idempotency_key="tg:5550001:7"
+    )
+
+    request = route.calls.last.request
+    check_request("updateAccount", request)
+    assert json.loads(request.content) == {"opening_balance": cents}
+    assert updated.opening_balance == cents
+
+
+async def test_a_refused_account_update_says_why(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    response = problem(409, "untracked_money_restricted")
+    check_response("updateAccount", response)
+    respx_mock.patch(VISA_URL).mock(return_value=response)
+
+    with pytest.raises(BackendError) as refusal:
+        await http_backend.update_account(
+            ANA, Id(UUID(VISA_ID)), opening_balance=0, idempotency_key="tg:5550001:7"
+        )
+
+    assert refusal.value.code == "untracked_money_restricted"
 
 
 @pytest.mark.parametrize(

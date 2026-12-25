@@ -6,6 +6,7 @@ the error handler here shows the notice.
 """
 
 import logging
+from collections.abc import Iterable
 from typing import ClassVar
 
 from aiogram import Bot, Router
@@ -16,9 +17,10 @@ from aiogram.types import CallbackQuery, ErrorEvent, Message, User
 
 from kitty_bot.actors import actor_of
 from kitty_bot.backend import ActorNotRegistered, BackendClient, BackendError
-from kitty_bot.commands import command_name, list_commands
+from kitty_bot.commands import command_name
 from kitty_bot.privacy_notice import BACKEND_FAILED as COMMAND_FAILED
 from kitty_bot.privacy_notice import send_notice
+from kitty_bot.private_commands import PrivateCommand, list_commands
 from kitty_bot.taps import answer_tap, idempotency_key_of
 
 logger = logging.getLogger(__name__)
@@ -63,7 +65,13 @@ def sign_up_router() -> Router:
     return router
 
 
-async def start(message: Message, event_from_user: User, bot: Bot, backend: BackendClient) -> None:
+async def start(
+    message: Message,
+    event_from_user: User,
+    bot: Bot,
+    backend: BackendClient,
+    commands: Iterable[PrivateCommand],
+) -> None:
     """List the commands for a User, and show anyone else the current privacy notice.
 
     Nothing is stored about a new person until they tap the button.
@@ -77,7 +85,7 @@ async def start(message: Message, event_from_user: User, bot: Bot, backend: Back
         logger.warning("A /start failed", exc_info=True, extra={"backend_code": error.code})
         reply = BACKEND_FAILED
     else:
-        reply = f"{ALREADY_SIGNED_UP} {list_commands()}"
+        reply = f"{ALREADY_SIGNED_UP} {list_commands(commands)}"
     await bot.send_message(message.chat.id, reply)
 
 

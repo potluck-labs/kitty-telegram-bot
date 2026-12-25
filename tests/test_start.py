@@ -7,10 +7,10 @@ import pytest
 import respx
 from aiogram import Bot
 from aiogram.methods import SendMessage
-from aiogram.types import BotCommand, Message
+from aiogram.types import Message
 
-from kitty_bot import commands
 from kitty_bot.backend import HttpBackendClient
+from kitty_bot.private_commands import PrivateCommand
 from tests.harness.backend import BACKEND_URL, DIRECTORY, FakeBackend, problem
 from tests.harness.contract import check_request, check_response
 from tests.harness.logs import LogOutput
@@ -47,16 +47,15 @@ async def test_start_in_a_private_chat_shows_the_notice_with_an_agree_button(
 
 
 async def test_start_from_a_user_lists_the_commands_that_work(
-    bot: Bot, telegram: FakeTelegram, monkeypatch: pytest.MonkeyPatch
+    bot: Bot, telegram: FakeTelegram
 ) -> None:
-    listed = (
-        BotCommand(command="expense", description="Record an expense"),
-        BotCommand(command="account", description="See your Accounts"),
+    commands = (
+        PrivateCommand("expense", "Record an expense", {}),
+        PrivateCommand("account", "See your Accounts", {}),
     )
-    monkeypatch.setattr(commands, "PRIVATE_CHAT_COMMANDS", listed)
     backend = FakeBackend()
 
-    await send("/start", bot, backend)
+    await send("/start", bot, backend, commands=commands)
 
     assert backend.calls == ["getDirectory"]
     [reply] = sent(telegram)
@@ -66,17 +65,6 @@ async def test_start_from_a_user_lists_the_commands_that_work(
         "/account - See your Accounts"
     )
     assert buttons(reply) == []
-
-
-async def test_start_from_a_user_says_so_while_no_command_works(
-    bot: Bot, telegram: FakeTelegram, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(commands, "PRIVATE_CHAT_COMMANDS", ())
-
-    await send("/start", bot, FakeBackend())
-
-    [reply] = sent(telegram)
-    assert reply.text == "You're already signed up. No commands work yet."
 
 
 async def test_start_from_a_user_who_must_accept_a_new_notice_shows_it(

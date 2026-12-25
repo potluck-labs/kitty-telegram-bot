@@ -37,7 +37,7 @@ def reply_to(text: str) -> str:
             "/income <amount> [account] [on:] [note:]",
             "/income 2400 bank note:salary november",
         ),
-        ("/timezone New York", "/timezone [zone]", "/timezone lisbon"),
+        ("/timezone lisbon on:today", "/timezone [zone]", "/timezone lisbon"),
         (
             "/account new",
             "/account new <name> [opening balance]",
@@ -231,6 +231,18 @@ def reply_about(*problems: DraftProblem) -> str:
             ),
             '"@ben" fits more than one Group: Flat 3B and Lisbon trip.'
             " Name one with in:, such as in:flat-3b.",
+        ),
+        (
+            DraftProblem(
+                kind=NameProblemKind.UNKNOWN_TIME_ZONE,
+                input="lisboa",
+                candidates=("Europe/Lisbon", "Africa/Lagos"),
+            ),
+            'No time zone is named "lisboa". The closest are Europe/Lisbon and Africa/Lagos.',
+        ),
+        (
+            DraftProblem(kind=NameProblemKind.UTC_OFFSET, input="+01:00"),
+            "UTC offsets don't follow summer time. Send a city, such as /timezone lisbon.",
         ),
     ],
 )

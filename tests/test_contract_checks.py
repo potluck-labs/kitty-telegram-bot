@@ -68,3 +68,54 @@ def test_a_request_with_an_api_key_on_health_fails() -> None:
 
     with pytest.raises(ContractViolation):
         check_request("getHealth", request)
+
+
+def accounts_request(query: str) -> httpx.Request:
+    headers = {"Authorization": "Bearer key", "Kitty-Actor": "42"}
+    return httpx.Request("GET", f"http://backend/v1/me/accounts{query}", headers=headers)
+
+
+@pytest.mark.parametrize("query", ["", "?include_closed=true", "?include_closed=false"])
+def test_a_query_the_yaml_allows_passes(query: str) -> None:
+    check_request("listAccounts", accounts_request(query))
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        pytest.param("?include_closed=1", id="wrong type"),
+        pytest.param("?include_closed=true&include_closed=false", id="twice"),
+        pytest.param("?closed=true", id="undeclared"),
+    ],
+)
+def test_a_query_the_yaml_does_not_allow_fails(query: str) -> None:
+    with pytest.raises(ContractViolation):
+        check_request("listAccounts", accounts_request(query))
+
+
+ACCOUNT_ID = "01890a5d-ac96-774b-bcce-b302099a805b"
+
+
+def account_request(path: str) -> httpx.Request:
+    return httpx.Request(
+        "PATCH", f"http://backend{path}", headers=SIGN_UP_HEADERS, json={"name": "Credit card"}
+    )
+
+
+def test_a_path_with_an_id_in_the_place_of_its_parameter_passes() -> None:
+    check_request("updateAccount", account_request(f"/v1/me/accounts/{ACCOUNT_ID}"))
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        pytest.param("/v1/me/accounts/visa", id="no id"),
+        pytest.param("/v1/me/accounts/{account_id}", id="not filled in"),
+        pytest.param("/v1/me/accounts/", id="empty"),
+        pytest.param(f"/v1/me/accounts/{ACCOUNT_ID}/close", id="longer path"),
+        pytest.param(f"/v1/me/accountsX{ACCOUNT_ID}", id="other path"),
+    ],
+)
+def test_a_path_the_yaml_does_not_allow_fails(path: str) -> None:
+    with pytest.raises(ContractViolation):
+        check_request("updateAccount", account_request(path))

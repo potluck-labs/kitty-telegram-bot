@@ -21,13 +21,17 @@ class CommandProblemKind(StrEnum):
 
 
 class NameProblemKind(StrEnum):
-    """What the resolver finds. The candidates are names, as the directory spells them."""
+    """What the resolver finds, or the search for a time zone.
 
-    # These four carry the closest names.
+    The candidates are names, as the directory or the time zone data spells them.
+    """
+
+    # These five carry the closest names.
     UNKNOWN_CATEGORY = "unknown_category"
     UNKNOWN_ACCOUNT = "unknown_account"
     UNKNOWN_GROUP = "unknown_group"
     UNKNOWN_MEMBER = "unknown_member"
+    UNKNOWN_TIME_ZONE = "unknown_time_zone"
     SEVERAL_MATCHES = "several_matches"
     # The candidates are the Accounts that the command could name instead.
     UNTRACKED_MONEY = "untracked_money"
@@ -36,6 +40,8 @@ class NameProblemKind(StrEnum):
     # The input is the Members that the command names, and the candidates are Groups.
     NO_GROUP_HAS_ALL = "no_group_has_all"
     SEVERAL_GROUPS_HAVE_ALL = "several_groups_have_all"
+    # Someone typed `+01:00` instead of a time zone.
+    UTC_OFFSET = "utc_offset"
 
 
 class DraftProblem(BaseModel):
@@ -127,6 +133,13 @@ class TimezoneDraft(_Draft):
 
     command: Literal["timezone"] = "timezone"
     zone: str | None = None
+
+
+def required[T](argument: T | None) -> T:
+    """Give an argument that a draft without problems always has. A missing one is a bug."""
+    if argument is None:
+        raise ValueError("the draft has no problem, but it lacks a required argument")
+    return argument
 
 
 type Draft = Annotated[

@@ -1,5 +1,7 @@
 """People, chats, and messages to build updates from, and checks on what the bot did with one."""
 
+from collections.abc import Callable, Sequence
+from datetime import datetime
 from typing import Any
 
 from aiogram import Bot
@@ -7,7 +9,8 @@ from aiogram.methods import AnswerCallbackQuery, SendMessage
 from aiogram.types import Update
 
 from kitty_bot.backend import BackendClient
-from kitty_bot.dispatcher import build_dispatcher
+from kitty_bot.dispatcher import build_dispatcher, utc_now
+from kitty_bot.private_commands import PRIVATE_CHAT_COMMANDS, PrivateCommand
 from tests.harness.backend import FakeBackend
 from tests.harness.logs import LogOutput
 from tests.harness.telegram import FakeTelegram
@@ -43,10 +46,13 @@ async def send(
     backend: BackendClient,
     chat: dict[str, Any] = PRIVATE,
     sender: dict[str, Any] = ANA,
+    clock: Callable[[], datetime] = utc_now,
+    commands: Sequence[PrivateCommand] = PRIVATE_CHAT_COMMANDS,
 ) -> None:
     """Send a message to a bot with only Ana on the allowlist."""
     update = Update.model_validate({"update_id": 1, "message": message(sender, chat, text)})
-    await build_dispatcher(frozenset({5550001}), backend).feed_update(bot, update)
+    dispatcher = build_dispatcher(frozenset({5550001}), backend, clock=clock, commands=commands)
+    await dispatcher.feed_update(bot, update)
 
 
 def sent(telegram: FakeTelegram) -> list[SendMessage]:
