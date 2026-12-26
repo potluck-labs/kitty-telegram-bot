@@ -9,8 +9,8 @@ from aiogram.methods import AnswerCallbackQuery, SendMessage
 from aiogram.types import Update
 
 from kitty_bot.backend import BackendClient
+from kitty_bot.command_list import COMMANDS, Command
 from kitty_bot.dispatcher import build_dispatcher, utc_now
-from kitty_bot.private_commands import PRIVATE_CHAT_COMMANDS, PrivateCommand
 from tests.harness.backend import SENT_AT, FakeBackend
 from tests.harness.logs import LogOutput
 from tests.harness.telegram import FakeTelegram
@@ -56,7 +56,7 @@ async def send(
     chat: dict[str, Any] = PRIVATE,
     sender: dict[str, Any] = ANA,
     clock: Callable[[], datetime] = utc_now,
-    commands: Sequence[PrivateCommand] = PRIVATE_CHAT_COMMANDS,
+    commands: Sequence[Command] = COMMANDS,
     sent_at: datetime | None = None,
 ) -> None:
     """Send a message to a bot with only Ana on the allowlist. `message()` has its send time."""

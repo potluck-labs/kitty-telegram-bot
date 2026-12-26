@@ -17,10 +17,10 @@ from aiogram.types import CallbackQuery, ErrorEvent, Message, User
 
 from kitty_bot.actors import actor_of
 from kitty_bot.backend import ActorNotRegistered, BackendClient, BackendError
+from kitty_bot.command_list import Command, list_commands
 from kitty_bot.commands import command_name
 from kitty_bot.privacy_notice import BACKEND_FAILED as COMMAND_FAILED
 from kitty_bot.privacy_notice import send_notice
-from kitty_bot.private_commands import PrivateCommand, list_commands
 from kitty_bot.taps import answer_tap, idempotency_key_of
 
 logger = logging.getLogger(__name__)
@@ -70,7 +70,7 @@ async def start(
     event_from_user: User,
     bot: Bot,
     backend: BackendClient,
-    commands: Iterable[PrivateCommand],
+    commands: Iterable[Command],
 ) -> None:
     """List the commands for a User, and show anyone else the current privacy notice.
 

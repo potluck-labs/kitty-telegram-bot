@@ -8,8 +8,7 @@ from aiogram.utils.formatting import sizeof
 
 from kitty_bot.drafts import DraftProblem, ExpenseDraft, NameProblemKind
 from kitty_bot.happened_at import DateProblem, read_happened_at
-from kitty_bot.parser import parse_command
-from kitty_bot.usage import usage_reply
+from tests.harness.commands import parse_command, usage_reply
 
 
 def reply_to(text: str) -> str:

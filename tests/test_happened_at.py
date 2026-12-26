@@ -12,7 +12,7 @@ import tzdata
 
 from kitty_bot.drafts import DraftProblem, ExpenseDraft
 from kitty_bot.happened_at import DateProblem, DateProblemKind, read_happened_at
-from kitty_bot.parser import parse_command
+from tests.harness.commands import parse_command
 from tests.harness.contract import document
 from tests.harness.tables import read_table
 

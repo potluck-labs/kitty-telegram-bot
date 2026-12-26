@@ -23,7 +23,6 @@ from kitty_bot.app import run
 from kitty_bot.backend import HttpBackendClient
 from kitty_bot.dispatcher import build_dispatcher
 from kitty_bot.error_tracker import start_error_tracker
-from kitty_bot.parser import parse_command
 from tests.harness.backend import (
     ANAS_FLAT_MEMBER_ID,
     BACKEND_URL,
@@ -42,6 +41,7 @@ from tests.harness.backend import (
     transfer,
     untracked_money,
 )
+from tests.harness.commands import parse_command
 from tests.harness.contract import check_request, check_response
 from tests.harness.error_tracker import EU_DSN, FakeSentry
 from tests.harness.logs import LogOutput

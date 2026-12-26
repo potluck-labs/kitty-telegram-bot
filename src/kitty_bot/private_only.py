@@ -1,28 +1,16 @@
-"""The commands that work only in the private chat, and the answer to them in a group chat."""
+"""The answer in a group chat to a command that works only in the private chat."""
 
-from aiogram import Bot, Router
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
+from typing import Any
 
-from kitty_bot.commands import command_name, is_in_group_chat
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
-PRIVATE_ONLY = frozenset({"transfer", "income", "account", "timezone"})
+from kitty_bot.command_call import CommandCall, Reply
+
 REPLY = "This command works only in our private chat. Nothing was recorded."
 
 
-def is_private_only_in_group(message: Message) -> bool:
-    """Say if this is a command in a group chat that works only in the private chat."""
-    return is_in_group_chat(message) and command_name(message) in PRIVATE_ONLY
-
-
-def private_only_router() -> Router:
-    """Build a new router, because aiogram lets each one join only one dispatcher."""
-    router = Router()
-    router.message.register(point_to_private_chat, is_private_only_in_group)
-    return router
-
-
-async def point_to_private_chat(message: Message, bot: Bot) -> None:
+async def point_to_private_chat(call: CommandCall[Any]) -> Reply:
     """Reply with a button to the private chat. The group sees nothing about the sender's money."""
-    username = (await bot.me()).username
+    username = (await call.bot.me()).username
     button = InlineKeyboardButton(text="Open private chat", url=f"https://t.me/{username}")
-    await message.reply(REPLY, reply_markup=InlineKeyboardMarkup(inline_keyboard=[[button]]))
+    return Reply(REPLY, InlineKeyboardMarkup(inline_keyboard=[[button]]))

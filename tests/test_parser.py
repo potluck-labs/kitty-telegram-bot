@@ -18,7 +18,7 @@ from kitty_bot.drafts import (
     TimezoneDraft,
     TransferDraft,
 )
-from kitty_bot.parser import parse_command
+from tests.harness.commands import parse_command
 
 
 @pytest.mark.parametrize(

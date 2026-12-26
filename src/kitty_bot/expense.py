@@ -21,7 +21,7 @@ from kitty_bot.resolver import (
     own_member,
     untracked_money_problem,
 )
-from kitty_bot.usage import HOW_A_SPLIT_ADDS_UP, HOW_TO_TYPE_A_PERCENTAGE, usage_reply
+from kitty_bot.usage import HOW_A_SPLIT_ADDS_UP, HOW_TO_TYPE_A_PERCENTAGE
 
 # The backend can't record an Expense of several Members until milestone 4.
 SHARED_NOT_YET = "Kitty can't record shared Expenses yet."
@@ -40,7 +40,7 @@ async def record_expense(call: CommandCall[ExpenseDraft]) -> str:
     directory = await call.backend.get_directory(call.actor)
     parts = _look_up(call, directory)
     if isinstance(parts, list):
-        return usage_reply(draft, *parts)
+        return call.usage_reply(*parts)
     if not all(member.is_me for member in (parts.payer, *parts.split_members)):
         return SHARED_NOT_YET
 
@@ -55,12 +55,17 @@ async def record_expense(call: CommandCall[ExpenseDraft]) -> str:
     # Without `from:`, the backend uses the Default Account, and a new User has none.
     if used := parts.account or default_account(directory):
         typed = draft.from_account or used.name
-        replies_by_code["account_closed"] = usage_reply(draft, closed_account_problem(used, typed))
-        replies_by_code["account_is_untracked"] = usage_reply(
-            draft, untracked_money_problem(directory, typed)
+        replies_by_code["account_closed"] = call.usage_reply(closed_account_problem(used, typed))
+        replies_by_code["account_is_untracked"] = call.usage_reply(
+            untracked_money_problem(directory, typed)
         )
     request = build_expense(draft, parts, call.message.chat.id)
     return await record(call, request, replies_by_code)
+
+
+async def say_that_shared_expenses_wait(_: CommandCall[ExpenseDraft]) -> str:
+    """Answer in a group chat, where every Expense would be a shared one."""
+    return SHARED_NOT_YET
 
 
 def _look_up(

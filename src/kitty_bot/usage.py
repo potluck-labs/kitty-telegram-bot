@@ -3,16 +3,15 @@
 The reply is plain text, so send it without a parse mode.
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import assert_never
 
 from kitty_bot.amounts import AmountProblemKind
 from kitty_bot.drafts import (
     MOST_NOTE_CHARACTERS,
-    AccountAction,
-    AccountDraft,
+    CommandDraft,
     CommandProblemKind,
-    Draft,
     DraftProblem,
     NameProblemKind,
     SplitProblemKind,
@@ -20,35 +19,6 @@ from kitty_bot.drafts import (
 from kitty_bot.happened_at import DateProblemKind
 from kitty_bot.match_key import as_one_word, match_key
 from kitty_bot.utf16 import cut
-
-# Each one is the usage line and an example.
-_COMMANDS = {
-    "expense": (
-        "/expense <amount> <category> [at:] [by:] [from:] [split:] [in:] [on:] [note:]",
-        "/expense 36.90 eating-out at:Pizza Hut on:20.11 18:30",
-    ),
-    "transfer": (
-        "/transfer <amount> <from-account> <to-account> [on:] [note:]",
-        "/transfer 200 bank cash note:for the market",
-    ),
-    "income": (
-        "/income <amount> [account] [on:] [note:]",
-        "/income 2400 bank note:salary november",
-    ),
-    "timezone": ("/timezone [zone]", "/timezone lisbon"),
-}
-_ACCOUNT_ACTIONS = {
-    AccountAction.NEW: ("/account new <name> [opening balance]", "/account new bank 150"),
-    AccountAction.RENAME: (
-        "/account rename <name> <new name>",
-        "/account rename visa Credit card",
-    ),
-    AccountAction.OPENING: ("/account opening <name> <amount>", "/account opening cash 40"),
-    AccountAction.DEFAULT: ("/account default <name>", "/account default cash"),
-    AccountAction.CLOSE: ("/account close <name>", "/account close revolut"),
-    AccountAction.REOPEN: ("/account reopen <name>", "/account reopen revolut"),
-    AccountAction.DELETE: ("/account delete <name>", "/account delete credit-card"),
-}
 
 # A Telegram message can be 4096 UTF-16 code units, and a reply that repeats all of one wouldn't
 # fit. The 20 Accounts that a User can have do fit, because that list comes only once.
@@ -62,27 +32,47 @@ _ADD_AN_ACCOUNT = "Add an Account with /account new."
 _RENAME_ONE = "Their names match, so one of them needs a new name."
 
 
-def usage_reply(draft: Draft, *found_later: DraftProblem) -> str:
-    """Say what is wrong with a draft, and how to type the command.
+@dataclass(frozen=True)
+class Usage:
+    """How to type a command, or one action of it. Both fields leave out the command and the action.
 
-    `found_later` has the problems that only a look at the names finds.
+    `/account new <name>` has the arguments `<name>`, and its example can be `bank`.
     """
-    if not isinstance(draft, AccountDraft):
-        usage, example = _COMMANDS[draft.command]
-    elif draft.action is not None:
-        usage, example = _ACCOUNT_ACTIONS[draft.action]
-    else:
-        usage = "\n".join(["\n/account", *(usage for usage, _ in _ACCOUNT_ACTIONS.values())])
-        _, example = _ACCOUNT_ACTIONS[AccountAction.NEW]
-    # Two names in one command can both mean Untracked money, and one explanation is enough.
-    problems = (*draft.problems, *found_later)[:_MOST_PROBLEMS]
-    lines = dict.fromkeys(_explain(problem) for problem in problems)
-    explanations = "\n".join(lines)
-    gap = "" if usage.startswith("\n") else " "
-    return f"{explanations}\n\nUsage:{gap}{usage}\nExample: {example}"
+
+    arguments: str = ""
+    example: str = ""
 
 
-def _explain(problem: DraftProblem) -> str:
+@dataclass(frozen=True)
+class CommandUsage:
+    """How to type a command, for the reply to someone who typed it wrong."""
+
+    # What the reply calls the command, such as `/account` or `/group@kitty_bot`.
+    command: str
+    # Only the actions that work in the chat. `None` is the command without an action.
+    usages: Mapping[str | None, Usage]
+
+    def reply(self, draft: CommandDraft, *found_later: DraftProblem) -> str:
+        """Say what is wrong with a draft, and how to type the command.
+
+        `found_later` has the problems that only a look at the names finds.
+        """
+        # Without an action, the reply lists every one, and its example is that of the first.
+        typed = [draft.action] if draft.action in self.usages and draft.action else [*self.usages]
+        lines = [self._line(action, self.usages[action].arguments) for action in typed]
+        shown = next((action for action in typed if action is not None), None)
+        example = self._line(shown, self.usages[shown].example)
+        # Two names in one command can both mean Untracked money, and one explanation is enough.
+        problems = (*draft.problems, *found_later)[:_MOST_PROBLEMS]
+        explanations = "\n".join(dict.fromkeys(_explain(problem, self) for problem in problems))
+        usage = f" {lines[0]}" if len(lines) == 1 else "\n" + "\n".join(lines)
+        return f"{explanations}\n\nUsage:{usage}\nExample: {example}"
+
+    def _line(self, action: str | None, arguments: str) -> str:
+        return " ".join(word for word in (self.command, action, arguments) if word)
+
+
+def _explain(problem: DraftProblem, usage: CommandUsage) -> str:
     typed = _quote(problem.input)
     match problem.kind:
         case AmountProblemKind.NOT_AN_AMOUNT:
@@ -126,8 +116,12 @@ def _explain(problem: DraftProblem) -> str:
         case CommandProblemKind.EMPTY_OPTION:
             return f"{typed} has nothing after it."
         case CommandProblemKind.UNKNOWN_ACTION:
-            actions = _list(problem.candidates)
-            return f"{typed} is not something /account does. Its actions are {actions}."
+            explanation = f"{typed} is not something {usage.command} does."
+            actions = [action for action in problem.candidates if action in usage.usages]
+            if not actions:
+                return explanation
+            verb = "action is" if len(actions) == 1 else "actions are"
+            return f"{explanation} Its {verb} {_list(actions)}."
         case CommandProblemKind.MORE_LINES:
             return "A command is one line. Send each command as its own message."
         case CommandProblemKind.NOTE_TOO_LONG:
