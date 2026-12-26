@@ -2,7 +2,7 @@
 
 from collections.abc import Iterable
 from enum import StrEnum
-from typing import Annotated, Any, Literal, Self
+from typing import Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -196,9 +196,3 @@ def required[T](argument: T | None) -> T:
     if argument is None:
         raise ValueError("the draft has no problem, but it lacks a required argument")
     return argument
-
-
-type Draft = Annotated[
-    ExpenseDraft | TransferDraft | IncomeDraft | AccountDraft | TimezoneDraft,
-    Field(discriminator="command"),
-]

@@ -1,14 +1,16 @@
 """What the parser makes of a command's text."""
 
+from typing import Annotated
+
 import pytest
-from pydantic import TypeAdapter
+from pydantic import Field, TypeAdapter
 
 from kitty_bot.amounts import AmountProblemKind
 from kitty_bot.drafts import (
     AccountAction,
     AccountDraft,
+    CommandDraft,
     CommandProblemKind,
-    Draft,
     DraftProblem,
     ExpenseDraft,
     IncomeDraft,
@@ -38,7 +40,7 @@ from tests.harness.commands import parse_command
         ),
     ],
 )
-def test_an_expense_becomes_a_draft(text: str, draft: Draft) -> None:
+def test_an_expense_becomes_a_draft(text: str, draft: CommandDraft) -> None:
     assert parse_command(text) == draft
 
 
@@ -158,7 +160,7 @@ def test_a_wrong_expense_has_one_problem(text: str, problem: DraftProblem) -> No
         ("/account delete bank", AccountDraft(action=AccountAction.DELETE, account="bank")),
     ],
 )
-def test_every_command_becomes_a_draft_without_problems(text: str, draft: Draft) -> None:
+def test_every_command_becomes_a_draft_without_problems(text: str, draft: CommandDraft) -> None:
     assert parse_command(text) == draft
     assert draft.problems == ()
 
@@ -374,6 +376,13 @@ def test_other_texts_give_no_draft(text: str) -> None:
     assert parse_command(text) is None
 
 
+# The field `command` says which draft to load.
+type AnyDraft = Annotated[
+    ExpenseDraft | TransferDraft | IncomeDraft | AccountDraft | TimezoneDraft,
+    Field(discriminator="command"),
+]
+
+
 @pytest.mark.parametrize(
     "text",
     [
@@ -390,7 +399,7 @@ def test_other_texts_give_no_draft(text: str) -> None:
 )
 def test_a_draft_loads_back_unchanged(text: str) -> None:
     draft = parse_command(text)
-    drafts: TypeAdapter[Draft] = TypeAdapter(Draft)
+    drafts: TypeAdapter[AnyDraft] = TypeAdapter(AnyDraft)
 
     assert draft is not None
     assert drafts.validate_json(draft.model_dump_json()) == draft

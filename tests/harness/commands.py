@@ -1,7 +1,7 @@
-"""Commands that exist only in the tests, for what the bot does with every command."""
+"""Commands that exist only in the tests, and what the bot makes of the text of a real one."""
 
 from collections.abc import Sequence
-from typing import Any, cast
+from typing import Any
 
 from aiogram import Bot, Router
 from aiogram.types import Message, Update, User
@@ -9,10 +9,9 @@ from aiogram.types import Message, Update, User
 from kitty_bot.actors import actor_of
 from kitty_bot.backend import BackendClient, BackendError
 from kitty_bot.command_call import CommandCall
-from kitty_bot.command_list import COMMANDS, Action, Chats, Command
-from kitty_bot.commands import match_command
+from kitty_bot.command_list import COMMANDS, Action, Chats, Command, read_command
 from kitty_bot.dispatcher import build_dispatcher
-from kitty_bot.drafts import CommandDraft, CommandProblemKind, Draft, DraftProblem
+from kitty_bot.drafts import CommandDraft, CommandProblemKind, DraftProblem
 from kitty_bot.parser import Arguments
 from kitty_bot.usage import Usage
 from tests.harness.updates import ANA, PRIVATE, message
@@ -63,19 +62,21 @@ PET = Command(
 )
 
 
-def parse_command(text: str) -> Draft | None:
+def _read(text: str) -> dict[str, Any]:
+    return read_command(Message.model_validate(message(ANA, PRIVATE, text)), COMMANDS)
+
+
+def parse_command(text: str) -> CommandDraft | None:
     """Read the text of one of the bot's commands, or give `None` for any other text."""
-    typed = match_command(text)
-    for command in COMMANDS:
-        if typed is not None and typed[1] == command.name:
-            return cast(Draft, command.read(text[typed.end() :]))
-    return None
+    draft: CommandDraft | None = _read(text).get("draft")
+    return draft
 
 
-def usage_reply(draft: Draft) -> str:
-    """Give the private chat's reply to a command that has problems."""
-    [command] = [command for command in COMMANDS if command.name == draft.command]
-    return command.usage_in(Chats.PRIVATE).reply(draft)
+def usage_reply(text: str, *found_later: DraftProblem) -> str:
+    """Give the private chat's reply to one of the bot's commands that has problems."""
+    read = _read(text)
+    command: Command = read["command"]
+    return command.usage_in(read["chat"]).reply(read["draft"], *found_later)
 
 
 async def answer_command(message: Message, event_from_user: User, backend: BackendClient) -> None:
