@@ -1,0 +1,243 @@
+"""The client adapter for the Kitty backend, as contracts/channel-api.yaml describes it."""
+
+import asyncio
+import re
+from collections.abc import Awaitable, Callable, Generator
+from dataclasses import dataclass, field
+from typing import NamedTuple, Protocol, Self
+
+import httpx
+from pydantic import ValidationError
+
+from kitty_bot.channel_api.models import (
+    AcceptNoticeRequest,
+    CreateUserRequest,
+    NoticeVersion,
+    PrivacyNotice,
+    Problem,
+)
+
+TIMEOUT_SECONDS = 10.0
+
+# A backend deploy takes a few seconds (ADR 0006), so a failed call is worth trying again.
+RETRY_SECONDS = 30.0
+_FIRST_PAUSE_SECONDS = 0.5
+_LONGEST_PAUSE_SECONDS = 2.0
+_RETRIED_ERRORS = (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError)
+
+
+class BackendError(Exception):
+    """The backend didn't answer, refused, or answered something the contract doesn't allow.
+
+    A refusal has the `code` of its Problem Details, and the codes of the fields that failed.
+    """
+
+    def __init__(self, message: str, problem: Problem | None = None) -> None:
+        super().__init__(message)
+        self.code = problem.code if problem else None
+        self.field_codes = {error.code for error in (problem and problem.errors) or []}
+
+
+class NoticeNotAccepted(Exception):
+    """The User must accept the current privacy notice before the backend answers this call.
+
+    It isn't a BackendError, so a handler that catches those lets this one through. The
+    dispatcher then shows the notice, for every handler (see privacy_notice.py).
+    """
+
+
+class ApiVersion(NamedTuple):
+    """The `info.version` of one copy of contracts/channel-api.yaml."""
+
+    major: int
+    minor: int
+    patch: int
+
+    @classmethod
+    def parse(cls, text: str) -> Self:
+        match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", text, re.ASCII)
+        if match is None:
+            raise ValueError("not a MAJOR.MINOR.PATCH version")
+        major, minor, patch = match.groups()
+        return cls(int(major), int(minor), int(patch))
+
+    def __str__(self) -> str:
+        return f"{self.major}.{self.minor}.{self.patch}"
+
+
+@dataclass(frozen=True)
+class Health:
+    """What `GET /health` says. `ok` is false when the backend can't reach its database."""
+
+    ok: bool
+    api_version: ApiVersion
+
+
+@dataclass(frozen=True)
+class Actor:
+    """The Channel identity that a request acts for. Personal data, so `repr` leaves it out."""
+
+    channel_user_id: str = field(repr=False)
+    username: str | None = field(repr=False)
+
+
+class BackendClient(Protocol):
+    """Every call the bot makes to the backend."""
+
+    async def get_health(self) -> Health: ...
+
+    async def get_privacy_notice(self) -> PrivacyNotice: ...
+
+    async def create_user(
+        self, actor: Actor, *, notice_version: int, first_name: str, idempotency_key: str
+    ) -> None: ...
+
+    async def accept_notice(
+        self, actor: Actor, *, notice_version: int, idempotency_key: str
+    ) -> None: ...
+
+
+class _ChannelApiKey(httpx.Auth):
+    def __init__(self, key: str) -> None:
+        self._key = key
+
+    def auth_flow(self, request: httpx.Request) -> Generator[httpx.Request, httpx.Response]:
+        request.headers["Authorization"] = f"Bearer {self._key}"
+        yield request
+
+
+def open_http(backend_url: str, channel_api_key: str) -> httpx.AsyncClient:
+    """Open the HTTP client. It sends the Channel API key unless a request sets `auth=None`."""
+    return httpx.AsyncClient(
+        base_url=backend_url, auth=_ChannelApiKey(channel_api_key), timeout=TIMEOUT_SECONDS
+    )
+
+
+class HttpBackendClient:
+    """Calls the backend over HTTP."""
+
+    def __init__(
+        self,
+        http: httpx.AsyncClient,
+        *,
+        clock: Callable[[], float],
+        wait: Callable[[float], Awaitable[None]],
+    ) -> None:
+        self._http = http
+        self._clock = clock
+        self._wait = wait
+
+    async def get_health(self) -> Health:
+        # This asks how the backend is right now, so it is never retried. A 503 is an answer here.
+        try:
+            # The contract sends no API key to /health.
+            response = await self._http.get("/health", auth=None)
+        except httpx.RequestError as error:
+            raise _no_readable_answer() from error
+        if response.status_code not in (200, 503):
+            raise BackendError(f"the contract has no status {response.status_code} here")
+        return Health(ok=response.status_code == 200, api_version=_api_version(response))
+
+    async def get_privacy_notice(self) -> PrivacyNotice:
+        response = await self._send("GET", "/v1/privacy-notice")
+        if response.status_code != 200:
+            raise failure(response)
+        try:
+            return PrivacyNotice.model_validate_json(response.content)
+        except ValidationError as error:
+            raise BackendError("the body isn't a privacy notice") from error
+
+    async def create_user(
+        self, actor: Actor, *, notice_version: int, first_name: str, idempotency_key: str
+    ) -> None:
+        body = CreateUserRequest(
+            notice_version=NoticeVersion(notice_version), first_name=first_name
+        )
+        response = await self._send(
+            "POST",
+            "/v1/users",
+            headers=_actor_headers(actor) | {"Idempotency-Key": idempotency_key},
+            json=body.model_dump(mode="json"),
+        )
+        if response.status_code != 201:
+            raise failure(response)
+
+    async def accept_notice(
+        self, actor: Actor, *, notice_version: int, idempotency_key: str
+    ) -> None:
+        body = AcceptNoticeRequest(version=NoticeVersion(notice_version))
+        response = await self._send(
+            "POST",
+            "/v1/me/notice-acceptances",
+            headers=_actor_headers(actor) | {"Idempotency-Key": idempotency_key},
+            json=body.model_dump(mode="json"),
+        )
+        if response.status_code != 204:
+            raise failure(response)
+
+    async def _send(
+        self,
+        method: str,
+        path: str,
+        *,
+        headers: dict[str, str] | None = None,
+        json: object = None,
+    ) -> httpx.Response:
+        """Send a request, and send the same one again while the call fails, for 30 seconds."""
+        deadline = self._clock() + RETRY_SECONDS
+        pause = _FIRST_PAUSE_SECONDS
+        while True:
+            try:
+                # httpx times each step of a request, so a slow answer needs a limit on the whole.
+                async with asyncio.timeout(deadline - self._clock()):
+                    response = await self._http.request(method, path, headers=headers, json=json)
+            except (httpx.RequestError, TimeoutError) as error:
+                if not isinstance(error, _RETRIED_ERRORS) or self._clock() + pause >= deadline:
+                    raise _no_readable_answer() from error
+            else:
+                if not _can_succeed_later(response) or self._clock() + pause >= deadline:
+                    return response
+            await self._wait(pause)
+            pause = min(pause * 2, _LONGEST_PAUSE_SECONDS)
+
+
+def _can_succeed_later(response: httpx.Response) -> bool:
+    """Say if the same request can still succeed later. Any other response is an answer."""
+    if response.status_code != 409:
+        return response.status_code >= 500
+    problem = _problem(response)
+    return problem is not None and problem.code == "request_in_progress"
+
+
+def _no_readable_answer() -> BackendError:
+    return BackendError("the backend gave no readable answer")
+
+
+def _actor_headers(actor: Actor) -> dict[str, str]:
+    """Name the acting Channel identity. Every request for a User sends these headers."""
+    headers = {"Kitty-Actor": actor.channel_user_id}
+    if actor.username:
+        headers["Kitty-Actor-Username"] = actor.username
+    return headers
+
+
+def failure(response: httpx.Response) -> BackendError | NoticeNotAccepted:
+    """Turn a response that isn't the one the call asked for into the exception it means."""
+    problem = _problem(response)
+    if problem is not None and problem.code == "notice_not_accepted":
+        return NoticeNotAccepted("the User hasn't accepted the current privacy notice")
+    return BackendError(f"the backend answered {response.status_code}", problem)
+
+
+def _problem(response: httpx.Response) -> Problem | None:
+    try:
+        return Problem.model_validate_json(response.content)
+    except ValidationError:
+        return None
+
+
+def _api_version(response: httpx.Response) -> ApiVersion:
+    try:
+        return ApiVersion.parse(response.headers["Kitty-API-Version"])
+    except (KeyError, ValueError) as error:
+        raise BackendError("the Kitty-API-Version header is missing or malformed") from error

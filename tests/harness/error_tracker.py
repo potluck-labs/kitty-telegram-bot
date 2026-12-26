@@ -1,0 +1,32 @@
+"""A Sentry transport that sends nothing and keeps what would leave the bot."""
+
+import asyncio
+from typing import Any
+
+import sentry_sdk
+from sentry_sdk.envelope import Envelope
+from sentry_sdk.transport import Transport
+
+EU_DSN = "https://public@o1.ingest.de.sentry.io/2"
+
+
+class FakeSentry(Transport):
+    def __init__(self) -> None:
+        super().__init__()
+        self._envelopes: list[Envelope] = []
+        self.received = asyncio.Event()
+
+    def capture_envelope(self, envelope: Envelope) -> None:
+        self._envelopes.append(envelope)
+        self.received.set()
+
+    def envelopes(self) -> list[Envelope]:
+        """What would go over the network. The SDK holds some data back until a flush."""
+        sentry_sdk.flush()
+        return self._envelopes
+
+    def events(self) -> list[Any]:
+        return [envelope.get_event() for envelope in self.envelopes()]
+
+    def sent(self) -> str:
+        return "\n".join(envelope.serialize().decode() for envelope in self.envelopes())

@@ -1,0 +1,104 @@
+# Deploys one released version to the Kitty server (ADR 0006). The release workflow calls it after
+# every merge to `main`. Run it by hand with an older version to roll back.
+# docs/deploy.md lists the secrets in the `production` environment.
+name: Deploy version
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: The version to deploy, such as 1.4.0.
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The version to deploy, such as 1.4.0. Its git tag v1.4.0 must exist.
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# An explicit bash also sets pipefail.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    environment: production
+    # One deploy at a time. The others wait in order, and none cancels another.
+    concurrency:
+      group: deploy-production
+      queue: max
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      - name: Check the version
+        run: |
+          if [[ ! $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::The version must look like 1.2.3, with no v: $VERSION"
+            exit 1
+          fi
+      # The deploy files of the version that this deploys.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/v${{ inputs.version }}
+          persist-credentials: false
+      - name: Set up SSH with the server's host key pinned
+        run: |
+          for name in DEPLOY_HOST DEPLOY_HOST_KEY DEPLOY_SSH_KEY; do
+            [[ -n ${!name} ]] || { echo "::error::The secret $name is not set."; exit 1; }
+          done
+          umask 077
+          mkdir -p ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/kitty_deploy
+          # The only key that ssh accepts for the server. A changed key stops the deploy.
+          printf 'kitty-server %s\n' "$DEPLOY_HOST_KEY" > ~/.ssh/kitty_known_hosts
+          cat > ~/.ssh/config <<END
+          Host kitty-server
+            HostName $DEPLOY_HOST
+            User deploy
+            IdentityFile ~/.ssh/kitty_deploy
+            IdentitiesOnly yes
+            BatchMode yes
+            HostKeyAlias kitty-server
+            StrictHostKeyChecking yes
+            UserKnownHostsFile ~/.ssh/kitty_known_hosts
+            GlobalKnownHostsFile /dev/null
+            ConnectTimeout 30
+            ServerAliveInterval 30
+          END
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_HOST_KEY: ${{ secrets.DEPLOY_HOST_KEY }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+      - name: Copy the deploy files and the secrets to the server
+        run: |
+          for name in TELEGRAM_BOT_TOKEN CHANNEL_API_KEY ALLOWED_USERS; do
+            [[ -n ${!name} ]] || { echo "::error::The secret $name is not set."; exit 1; }
+          done
+          umask 077
+          stage="$RUNNER_TEMP/kitty-telegram-bot"
+          mkdir -p "$stage/secrets"
+          cp deploy/compose.yaml deploy/deploy.sh "$stage/"
+          printf '%s' "$TELEGRAM_BOT_TOKEN" > "$stage/secrets/telegram_bot_token"
+          printf '%s' "$CHANNEL_API_KEY" > "$stage/secrets/channel_api_key"
+          printf '%s' "$ALLOWED_USERS" > "$stage/secrets/allowed_users"
+          # Empty when unset, and then the bot reports no crashes.
+          printf '%s' "$SENTRY_DSN" > "$stage/secrets/sentry_dsn"
+          # Through ssh's stdin, never on a command line. Only the deploy user can read the files.
+          tar -C "$stage" -cf - . |
+            ssh kitty-server 'umask 077 && mkdir -p kitty-telegram-bot && tar -xf - -C kitty-telegram-bot && chmod -R go= kitty-telegram-bot'
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          CHANNEL_API_KEY: ${{ secrets.CHANNEL_API_KEY }}
+          ALLOWED_USERS: ${{ secrets.ALLOWED_USERS }}
+          SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
+      - name: Pull and start the version
+        run: ssh kitty-server "bash kitty-telegram-bot/deploy.sh $VERSION"
+      - name: Remove the secrets from the runner
+        if: always()
+        run: rm -rf ~/.ssh/kitty_deploy "$RUNNER_TEMP/kitty-telegram-bot"

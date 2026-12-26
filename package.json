@@ -1,0 +1,9 @@
+{
+  "name": "kitty-telegram-bot-commitlint",
+  "description": "Pins commitlint for the commit message check in CI. The bot itself is Python.",
+  "private": true,
+  "devDependencies": {
+    "@commitlint/cli": "21.3.0",
+    "@commitlint/config-conventional": "21.3.0"
+  }
+}
