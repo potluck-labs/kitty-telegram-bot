@@ -1,10 +1,10 @@
 [project]
 name = "kitty-telegram-bot"
-version = "1.0.0"
+version = "1.1.0"
 description = "The Telegram Channel for Kitty"
 readme = "README.md"
-# 3.14 has Unicode 16.0, the version contracts/channel-api.yaml asks for in "Name matching".
-requires-python = "==3.14.*"
+# 3.15 has Unicode 17.0, the version contracts/channel-api.yaml asks for in "Name matching".
+requires-python = "==3.15.*"
 dependencies = [
     "aiogram>=3.34",
     "httpx>=0.29",
@@ -12,6 +12,9 @@ dependencies = [
     "pydantic>=2.12",
     "pydantic-settings>=2.16",
     "sentry-sdk>=3.1",
+    # IANA release 2026e, the one contracts/channel-api.yaml names in "Dates". The backend has the
+    # same release, so change both together.
+    "tzdata==2026.5",
 ]
 
 [project.scripts]
@@ -32,6 +35,7 @@ dev = [
     "ruff>=0.17.7",
     "types-jsonschema",
     "types-pyyaml",
+    "types-tzdata",
 ]
 
 [build-system]
@@ -45,7 +49,7 @@ packages = ["src/kitty_bot"]
 input = "contracts/channel-api.yaml"
 output = "src/kitty_bot/channel_api/models.py"
 output-model-type = "pydantic_v2.BaseModel"
-target-python-version = "3.14"
+target-python-version = "3.15"
 disable-timestamp = true
 formatters = ["ruff-format"]
 field-constraints = true

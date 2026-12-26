@@ -1,0 +1,194 @@
+"""Drafts: what a command asks for, as typed, before anything looks up its names."""
+
+from collections.abc import Iterable
+from enum import StrEnum
+from typing import Annotated, Any, Literal, Self
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from kitty_bot.amounts import AmountProblem, AmountProblemKind
+from kitty_bot.happened_at import DateProblem, DateProblemKind
+
+# The contract doesn't say how it counts a character. This is the limit in Unicode code points. A
+# count in UTF-16 units is never lower, so with either count the bot refuses no Note that fits.
+MOST_NOTE_CHARACTERS = 200
+
+
+class CommandProblemKind(StrEnum):
+    MISSING_ARGUMENT = "missing_argument"
+    UNEXPECTED_ARGUMENT = "unexpected_argument"
+    UNKNOWN_OPTION = "unknown_option"
+    REPEATED_OPTION = "repeated_option"
+    EMPTY_OPTION = "empty_option"
+    UNKNOWN_ACTION = "unknown_action"
+    MORE_LINES = "more_lines"
+    NOTE_TOO_LONG = "note_too_long"
+    # `by:` names another Member, who is the input.
+    ANOTHER_MEMBER_PAID = "another_member_paid"
+
+
+class SplitProblemKind(StrEnum):
+    """What is wrong with `split:`. The input of the first three is all of what was typed there."""
+
+    # Some Members have amounts, and others have percentages.
+    MIXED = "mixed_split"
+    # It has none of the three forms, as in `@ana=20,@ben`.
+    UNCLEAR = "unclear_split"
+    DOES_NOT_ADD_UP = "split_does_not_add_up"
+    # The input is the second name.
+    LISTED_TWICE = "member_listed_twice"
+    # The input is the percentage.
+    INVALID_PERCENT = "invalid_percent"
+
+
+class NameProblemKind(StrEnum):
+    """What the resolver finds, or the search for a time zone.
+
+    The candidates are names, as the directory or the time zone data spells them.
+    """
+
+    # These five carry the closest names.
+    UNKNOWN_CATEGORY = "unknown_category"
+    UNKNOWN_ACCOUNT = "unknown_account"
+    UNKNOWN_GROUP = "unknown_group"
+    UNKNOWN_MEMBER = "unknown_member"
+    UNKNOWN_TIME_ZONE = "unknown_time_zone"
+    SEVERAL_MATCHES = "several_matches"
+    # The candidates are the Accounts that the command could name instead.
+    UNTRACKED_MONEY = "untracked_money"
+    # The only candidate is the Closed Account.
+    CLOSED_ACCOUNT = "closed_account"
+    # The input is the Members that the command names, and the candidates are Groups.
+    NO_GROUP_HAS_ALL = "no_group_has_all"
+    SEVERAL_GROUPS_HAVE_ALL = "several_groups_have_all"
+    # Someone typed `+01:00` instead of a time zone.
+    UTC_OFFSET = "utc_offset"
+
+
+class DraftProblem(BaseModel):
+    """Why the bot can't use a draft. `repr` shows only the kind, so no log line shows the rest."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
+
+    kind: (
+        AmountProblemKind
+        | DateProblemKind
+        | CommandProblemKind
+        | SplitProblemKind
+        | NameProblemKind
+    )
+    # What was typed. It is empty when something is missing.
+    input: str = Field(repr=False)
+    # What the person could have meant, such as the keys that a command has,
+    # or the names that are close to the one typed.
+    candidates: tuple[str, ...] = Field(default=(), repr=False)
+
+    @classmethod
+    def of(cls, problem: AmountProblem | DateProblem) -> Self:
+        """Take over a problem that the reader of an amount or a date found."""
+        return cls(kind=problem.kind, input=problem.input)
+
+
+class SplitKind(StrEnum):
+    EQUAL = "equal"
+    EXACT = "exact"
+    PERCENT = "percent"
+
+
+class SplitDraft(BaseModel):
+    """What `split:` asks for. `repr` shows only the kind, so no log line shows the rest."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
+
+    kind: SplitKind
+    # The names as typed, in the order typed.
+    members: tuple[str, ...] = Field(repr=False)
+    # One number for each Member: cents if the Split is exact, whole percentages if it is percent.
+    # An equal Split has none.
+    numbers: tuple[int, ...] = Field(default=(), repr=False)
+
+
+class _Draft(BaseModel):
+    """A field is `None` when nobody typed it, or when `problems` says what is wrong with it.
+
+    With no problems, every fixed argument that a command requires is there.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
+
+    problems: tuple[DraftProblem, ...] = ()
+
+    def __repr_args__(self) -> Iterable[tuple[str | None, Any]]:
+        """Show only the problems, so no log line shows what was typed."""
+        yield "problems", self.problems
+
+
+class ExpenseDraft(_Draft):
+    command: Literal["expense"] = "expense"
+    amount: int | None = None
+    category: str | None = None
+    merchant: str | None = None
+    payer: str | None = None
+    from_account: str | None = None
+    split: SplitDraft | None = None
+    group: str | None = None
+    on: str | None = None
+    note: str | None = None
+
+
+class TransferDraft(_Draft):
+    command: Literal["transfer"] = "transfer"
+    amount: int | None = None
+    from_account: str | None = None
+    to_account: str | None = None
+    on: str | None = None
+    note: str | None = None
+
+
+class IncomeDraft(_Draft):
+    command: Literal["income"] = "income"
+    amount: int | None = None
+    account: str | None = None
+    on: str | None = None
+    note: str | None = None
+
+
+class AccountAction(StrEnum):
+    NEW = "new"
+    RENAME = "rename"
+    OPENING = "opening"
+    DEFAULT = "default"
+    CLOSE = "close"
+    REOPEN = "reopen"
+    DELETE = "delete"
+
+
+class AccountDraft(_Draft):
+    """Without an action and without problems, the command asks to see the Accounts."""
+
+    command: Literal["account"] = "account"
+    action: AccountAction | None = None
+    # An Account that exists. `new_name` is a name to give, so nothing looks it up.
+    account: str | None = None
+    new_name: str | None = None
+    opening_balance: int | None = None
+
+
+class TimezoneDraft(_Draft):
+    """Without a zone and without problems, the command asks to see the time zone."""
+
+    command: Literal["timezone"] = "timezone"
+    zone: str | None = None
+
+
+def required[T](argument: T | None) -> T:
+    """Give an argument that a draft without problems always has. A missing one is a bug."""
+    if argument is None:
+        raise ValueError("the draft has no problem, but it lacks a required argument")
+    return argument
+
+
+type Draft = Annotated[
+    ExpenseDraft | TransferDraft | IncomeDraft | AccountDraft | TimezoneDraft,
+    Field(discriminator="command"),
+]

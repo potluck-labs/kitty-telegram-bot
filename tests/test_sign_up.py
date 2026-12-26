@@ -13,6 +13,7 @@ from aiogram.types import Message
 from kitty_bot.backend import BackendClient, HttpBackendClient
 from kitty_bot.dispatcher import build_dispatcher
 from tests.harness.backend import BACKEND_URL, CREATED_USER, FakeBackend, problem
+from tests.harness.commands import send_command
 from tests.harness.contract import check_request, check_response
 from tests.harness.logs import LogOutput
 from tests.harness.telegram import FakeTelegram, buttons
@@ -32,11 +33,14 @@ def sign_up_route(respx_mock: respx.MockRouter) -> respx.Route:
     return respx_mock.post(f"{BACKEND_URL}/v1/users").mock(return_value=CREATED_USER)
 
 
-async def tap_agree(bot: Bot, backend: BackendClient, sender: dict[str, Any] = ANA) -> None:
-    """Tap the button of a notice with version 3."""
-    await build_dispatcher(frozenset({sender["id"]}), backend).feed_update(
-        bot, tap("sign_up:3", sender)
-    )
+async def tap_agree(
+    bot: Bot,
+    backend: BackendClient,
+    sender: dict[str, Any] = ANA,
+    data: str | None = "sign_up:3",
+) -> None:
+    """Tap the button of a notice with version 3. By default, it came from `/start`."""
+    await build_dispatcher(frozenset({sender["id"]}), backend).feed_update(bot, tap(data, sender))
 
 
 def replies(telegram: FakeTelegram) -> list[SendMessage]:
@@ -73,6 +77,67 @@ async def test_a_sender_with_no_username_signs_up_without_one(
     request = sign_up_route.calls.last.request
     check_request("createUser", request)
     assert "Kitty-Actor-Username" not in request.headers
+
+
+async def test_a_command_from_an_unknown_person_signs_them_up_and_asks_them_to_resend_it(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    backend.refuse_directory(problem(403, "actor_not_registered"))
+    backend.answer_privacy_notice(3, "Kitty keeps your name.")
+
+    await send_command(bot, backend)
+
+    [notice] = [call for call in telegram.calls if isinstance(call, SendMessage)]
+    assert notice.chat_id == 5550001
+    assert notice.text == "Kitty keeps your name."
+    [(label, data)] = buttons(notice)
+    assert (label, data) == ("I agree", "sign_up_command:3")
+
+    await tap_agree(bot, backend, data=data)
+
+    assert backend.calls == ["getDirectory", "getPrivacyNotice", "createUser"]
+    [_, welcome] = replies(telegram)
+    assert welcome.text == (
+        "You're signed up. Welcome to Kitty! Your command wasn't recorded, so please send it again."
+    )
+
+
+async def test_an_outdated_notice_from_a_command_still_asks_to_resend_the_command(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    backend.refuse_sign_up(
+        problem(422, "validation_failed", {"notice_version": "notice_version_outdated"})
+    )
+    backend.answer_privacy_notice(4, "Kitty keeps your name.")
+
+    await tap_agree(bot, backend, data="sign_up_command:3")
+
+    [notice] = replies(telegram)
+    assert buttons(notice) == [("I agree", "sign_up_command:4")]
+
+
+async def test_a_failed_sign_up_from_a_command_asks_for_the_command_again(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    backend.stop_answering()
+
+    await tap_agree(bot, backend, data="sign_up_command:3")
+
+    [error] = replies(telegram)
+    assert error.text == "Something went wrong on our side. Please send your command again shortly."
+
+
+async def test_a_notice_for_a_command_that_cannot_be_shown_gets_a_short_error(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    backend.stop_answering()
+    backend.refuse_directory(problem(403, "actor_not_registered"))
+
+    await send_command(bot, backend)
+
+    [error] = [call for call in telegram.calls if isinstance(call, SendMessage)]
+    assert error.text == "Something went wrong on our side. Please send your command again shortly."
+    assert buttons(error) == []
 
 
 async def test_a_sender_who_already_signed_up_is_told_so(

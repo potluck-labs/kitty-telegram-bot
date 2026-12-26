@@ -1,0 +1,121 @@
+"""Turns a complete draft into the request that records it. It has one builder for each kind."""
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from typing import assert_never
+
+from kitty_bot.channel_api.models import (
+    Category,
+    Cents,
+    ChannelId,
+    DirectoryAccount,
+    DirectoryGroup,
+    DirectoryMember,
+    EqualSplit,
+    ExactSplit,
+    ExpenseRequest,
+    IncomeRequest,
+    OriginChatId,
+    PercentSplit,
+    Share,
+    Share1,
+    Split,
+    TransactionRequest,
+    TransferRequest,
+)
+from kitty_bot.drafts import (
+    ExpenseDraft,
+    IncomeDraft,
+    SplitDraft,
+    SplitKind,
+    TransferDraft,
+    required,
+)
+
+
+@dataclass(frozen=True, repr=False)
+class ExpenseParts:
+    """What the names in the draft of an Expense mean.
+
+    It holds personal data, so `repr` shows none of it.
+    """
+
+    group: DirectoryGroup
+    category: Category
+    payer: DirectoryMember
+    # The Members of the Split in the order typed. If the draft has no Split, these share equally.
+    split_members: Sequence[DirectoryMember]
+    # Without one, the backend uses the Default Account, or Untracked money if there is none.
+    account: DirectoryAccount | None
+    happened_at: datetime
+
+
+def build_expense(draft: ExpenseDraft, parts: ExpenseParts, chat_id: int) -> TransactionRequest:
+    """Build the request of an Expense."""
+    return TransactionRequest(
+        ExpenseRequest(
+            kind="expense",
+            amount=required(draft.amount),
+            group_id=parts.group.id,
+            category_id=parts.category.id,
+            payer_member_id=parts.payer.id,
+            split=_build_split(draft.split, parts.split_members),
+            account_id=parts.account.id if parts.account else None,
+            merchant=draft.merchant,
+            note=draft.note,
+            happened_at=parts.happened_at,
+            origin_chat_id=OriginChatId(ChannelId(str(chat_id))),
+        )
+    )
+
+
+def build_income(
+    draft: IncomeDraft, account: DirectoryAccount | None, happened_at: datetime
+) -> TransactionRequest:
+    """Build the request of an Income. Without `account`, the backend uses the Default Account."""
+    return TransactionRequest(
+        IncomeRequest(
+            kind="income",
+            amount=required(draft.amount),
+            account_id=account.id if account else None,
+            note=draft.note,
+            happened_at=happened_at,
+        )
+    )
+
+
+def build_transfer(
+    draft: TransferDraft,
+    from_account: DirectoryAccount,
+    to_account: DirectoryAccount,
+    happened_at: datetime,
+) -> TransactionRequest:
+    """Build the request of a Transfer from one of the sender's Accounts to another."""
+    return TransactionRequest(
+        TransferRequest(
+            kind="transfer",
+            amount=required(draft.amount),
+            from_account_id=from_account.id,
+            to_account_id=to_account.id,
+            note=draft.note,
+            happened_at=happened_at,
+        )
+    )
+
+
+def _build_split(draft: SplitDraft | None, members: Sequence[DirectoryMember]) -> Split:
+    """Build the Split. Without a draft, the Members divide the Expense equally."""
+    ids = [member.id for member in members]
+    if draft is None or draft.kind is SplitKind.EQUAL:
+        return Split(EqualSplit(kind="equal", member_ids=ids))
+    numbers = zip(ids, draft.numbers, strict=True)
+    match draft.kind:
+        case SplitKind.EXACT:
+            amounts = [Share(member_id=id_, amount=Cents(cents)) for id_, cents in numbers]
+            return Split(ExactSplit(kind="exact", shares=amounts))
+        case SplitKind.PERCENT:
+            percentages = [Share1(member_id=id_, percent=percent) for id_, percent in numbers]
+            return Split(PercentSplit(kind="percent", shares=percentages))
+        case _:
+            assert_never(draft.kind)

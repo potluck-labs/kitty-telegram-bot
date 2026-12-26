@@ -160,7 +160,9 @@ async def test_an_update_the_bot_does_not_act_on_leaves_no_trace(
     assert_no_trace(telegram, backend, logs)
 
 
-@pytest.mark.parametrize("data", ["sign_up:x", "sign_up:3:4", "sign_up", "accept_notice:x"])
+@pytest.mark.parametrize(
+    "data", ["sign_up:x", "sign_up:3:4", "sign_up", "sign_up_command:x", "accept_notice:x"]
+)
 async def test_a_tap_with_button_data_the_bot_never_made_leaves_no_trace(
     data: str, bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
 ) -> None:

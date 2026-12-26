@@ -2,19 +2,28 @@
 
 import asyncio
 import re
-from collections.abc import Awaitable, Callable, Generator
+from collections.abc import Awaitable, Callable, Generator, Mapping
 from dataclasses import dataclass, field
 from typing import NamedTuple, Protocol, Self
 
 import httpx
-from pydantic import ValidationError
+from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from kitty_bot.channel_api.models import (
     AcceptNoticeRequest,
+    Account,
+    CreateAccountRequest,
     CreateUserRequest,
+    Directory,
+    Id,
     NoticeVersion,
     PrivacyNotice,
     Problem,
+    SetDefaultAccountRequest,
+    SetTimeZoneRequest,
+    Transaction,
+    TransactionRequest,
+    UpdateAccountRequest,
 )
 
 TIMEOUT_SECONDS = 10.0
@@ -25,17 +34,31 @@ _FIRST_PAUSE_SECONDS = 0.5
 _LONGEST_PAUSE_SECONDS = 2.0
 _RETRIED_ERRORS = (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError)
 
+# The codes of a write that the backend may still make, or may have made for the same key.
+_UNCONFIRMED_CODES = ("request_in_progress", "idempotency_key_reused")
+
 
 class BackendError(Exception):
     """The backend didn't answer, refused, or answered something the contract doesn't allow.
 
     A refusal has the `code` of its Problem Details, and the codes of the fields that failed.
+    `is_unconfirmed` says that a write may have worked, or may still work.
     """
 
-    def __init__(self, message: str, problem: Problem | None = None) -> None:
+    def __init__(
+        self, message: str, problem: Problem | None = None, *, is_server_error: bool = False
+    ) -> None:
         super().__init__(message)
         self.code = problem.code if problem else None
         self.field_codes = {error.code for error in (problem and problem.errors) or []}
+        self.is_unconfirmed = (
+            is_server_error or self.code is None or self.code in _UNCONFIRMED_CODES
+        )
+
+    def pick_reply(self, replies_by_code: Mapping[str, str]) -> str | None:
+        """Give the first reply whose code is that of the answer or of a field, or `None`."""
+        codes = {self.code} | self.field_codes
+        return next((reply for code, reply in replies_by_code.items() if code in codes), None)
 
 
 class NoticeNotAccepted(Exception):
@@ -43,6 +66,14 @@ class NoticeNotAccepted(Exception):
 
     It isn't a BackendError, so a handler that catches those lets this one through. The
     dispatcher then shows the notice, for every handler (see privacy_notice.py).
+    """
+
+
+class ActorNotRegistered(Exception):
+    """The sender must sign up before the backend answers this call.
+
+    Like NoticeNotAccepted, it isn't a BackendError. The dispatcher then shows the notice with
+    the button that signs the sender up (see sign_up.py).
     """
 
 
@@ -96,6 +127,48 @@ class BackendClient(Protocol):
         self, actor: Actor, *, notice_version: int, idempotency_key: str
     ) -> None: ...
 
+    async def get_directory(self, actor: Actor) -> Directory: ...
+
+    async def set_time_zone(
+        self, actor: Actor, *, time_zone: str, idempotency_key: str
+    ) -> None: ...
+
+    async def list_accounts(self, actor: Actor) -> list[Account]: ...
+
+    async def create_account(
+        self, actor: Actor, *, name: str, opening_balance: int, idempotency_key: str
+    ) -> Account: ...
+
+    async def update_account(
+        self,
+        actor: Actor,
+        account_id: Id,
+        *,
+        name: str | None = None,
+        opening_balance: int | None = None,
+        idempotency_key: str,
+    ) -> Account: ...
+
+    async def close_account(
+        self, actor: Actor, account_id: Id, *, idempotency_key: str
+    ) -> Account: ...
+
+    async def reopen_account(
+        self, actor: Actor, account_id: Id, *, idempotency_key: str
+    ) -> Account: ...
+
+    async def delete_account(
+        self, actor: Actor, account_id: Id, *, idempotency_key: str
+    ) -> None: ...
+
+    async def set_default_account(
+        self, actor: Actor, account_id: Id, *, idempotency_key: str
+    ) -> Account: ...
+
+    async def create_transaction(
+        self, actor: Actor, request: TransactionRequest, *, idempotency_key: str
+    ) -> Transaction: ...
+
 
 class _ChannelApiKey(httpx.Auth):
     def __init__(self, key: str) -> None:
@@ -139,13 +212,7 @@ class HttpBackendClient:
         return Health(ok=response.status_code == 200, api_version=_api_version(response))
 
     async def get_privacy_notice(self) -> PrivacyNotice:
-        response = await self._send("GET", "/v1/privacy-notice")
-        if response.status_code != 200:
-            raise failure(response)
-        try:
-            return PrivacyNotice.model_validate_json(response.content)
-        except ValidationError as error:
-            raise BackendError("the body isn't a privacy notice") from error
+        return await self._read(PrivacyNotice, "/v1/privacy-notice")
 
     async def create_user(
         self, actor: Actor, *, notice_version: int, first_name: str, idempotency_key: str
@@ -153,27 +220,162 @@ class HttpBackendClient:
         body = CreateUserRequest(
             notice_version=NoticeVersion(notice_version), first_name=first_name
         )
-        response = await self._send(
-            "POST",
-            "/v1/users",
-            headers=_actor_headers(actor) | {"Idempotency-Key": idempotency_key},
-            json=body.model_dump(mode="json"),
-        )
-        if response.status_code != 201:
-            raise failure(response)
+        await self._write("POST", "/v1/users", body, actor, idempotency_key, expected_status=201)
 
     async def accept_notice(
         self, actor: Actor, *, notice_version: int, idempotency_key: str
     ) -> None:
         body = AcceptNoticeRequest(version=NoticeVersion(notice_version))
-        response = await self._send(
-            "POST",
-            "/v1/me/notice-acceptances",
-            headers=_actor_headers(actor) | {"Idempotency-Key": idempotency_key},
-            json=body.model_dump(mode="json"),
+        await self._write(
+            "POST", "/v1/me/notice-acceptances", body, actor, idempotency_key, expected_status=204
         )
-        if response.status_code != 204:
+
+    async def get_directory(self, actor: Actor) -> Directory:
+        """Read everything that the User can name in a command."""
+        return await self._read(Directory, "/v1/me/directory", headers=_actor_headers(actor))
+
+    async def set_time_zone(self, actor: Actor, *, time_zone: str, idempotency_key: str) -> None:
+        await self._write(
+            "PUT",
+            "/v1/me/time-zone",
+            SetTimeZoneRequest(time_zone=time_zone),
+            actor,
+            idempotency_key,
+            expected_status=204,
+        )
+
+    async def list_accounts(self, actor: Actor) -> list[Account]:
+        """Read every Account of the User with its balance, Closed Accounts too."""
+        return await self._read(
+            list[Account],
+            "/v1/me/accounts",
+            headers=_actor_headers(actor),
+            params={"include_closed": "true"},
+        )
+
+    async def create_account(
+        self, actor: Actor, *, name: str, opening_balance: int, idempotency_key: str
+    ) -> Account:
+        body = CreateAccountRequest(name=name, opening_balance=opening_balance)
+        response = await self._write(
+            "POST", "/v1/me/accounts", body, actor, idempotency_key, expected_status=201
+        )
+        return _parse(Account, response)
+
+    async def update_account(
+        self,
+        actor: Actor,
+        account_id: Id,
+        *,
+        name: str | None = None,
+        opening_balance: int | None = None,
+        idempotency_key: str,
+    ) -> Account:
+        """Change the name of an Account, its opening balance, or both. `None` changes nothing."""
+        body = UpdateAccountRequest(name=name, opening_balance=opening_balance)
+        response = await self._write(
+            "PATCH",
+            f"/v1/me/accounts/{account_id.root}",
+            body,
+            actor,
+            idempotency_key,
+            expected_status=200,
+        )
+        return _parse(Account, response)
+
+    async def close_account(self, actor: Actor, account_id: Id, *, idempotency_key: str) -> Account:
+        """Close an Account. It changes nothing if the Account is already closed."""
+        response = await self._write(
+            "POST",
+            f"/v1/me/accounts/{account_id.root}/close",
+            None,
+            actor,
+            idempotency_key,
+            expected_status=200,
+        )
+        return _parse(Account, response)
+
+    async def reopen_account(
+        self, actor: Actor, account_id: Id, *, idempotency_key: str
+    ) -> Account:
+        """Reopen a Closed Account. It changes nothing if the Account is already open."""
+        response = await self._write(
+            "POST",
+            f"/v1/me/accounts/{account_id.root}/reopen",
+            None,
+            actor,
+            idempotency_key,
+            expected_status=200,
+        )
+        return _parse(Account, response)
+
+    async def delete_account(self, actor: Actor, account_id: Id, *, idempotency_key: str) -> None:
+        """Delete an Account that has no Transactions. Nothing brings it back."""
+        await self._write(
+            "DELETE",
+            f"/v1/me/accounts/{account_id.root}",
+            None,
+            actor,
+            idempotency_key,
+            expected_status=204,
+        )
+
+    async def set_default_account(
+        self, actor: Actor, account_id: Id, *, idempotency_key: str
+    ) -> Account:
+        """Choose the Default Account. The one before it stays open."""
+        response = await self._write(
+            "PUT",
+            "/v1/me/default-account",
+            SetDefaultAccountRequest(account_id=account_id),
+            actor,
+            idempotency_key,
+            expected_status=200,
+        )
+        return _parse(Account, response)
+
+    async def create_transaction(
+        self, actor: Actor, request: TransactionRequest, *, idempotency_key: str
+    ) -> Transaction:
+        """Record a Transaction of any kind. The answer is its first revision."""
+        response = await self._write(
+            "POST", "/v1/transactions", request, actor, idempotency_key, expected_status=201
+        )
+        return _parse(Transaction, response)
+
+    async def _read[T](
+        self,
+        answer_type: type[T],
+        path: str,
+        *,
+        headers: dict[str, str] | None = None,
+        params: dict[str, str] | None = None,
+    ) -> T:
+        response = await self._send("GET", path, headers=headers, params=params)
+        if response.status_code != 200:
             raise failure(response)
+        return _parse(answer_type, response)
+
+    async def _write(
+        self,
+        method: str,
+        path: str,
+        body: BaseModel | None,
+        actor: Actor,
+        idempotency_key: str,
+        *,
+        expected_status: int,
+    ) -> httpx.Response:
+        """Send a change for a User. A body, or a field of it, that is `None` isn't sent."""
+        response = await self._send(
+            method,
+            path,
+            headers=_actor_headers(actor) | {"Idempotency-Key": idempotency_key},
+            json=None if body is None else body.model_dump(mode="json", exclude_none=True),
+        )
+        if response.status_code != expected_status:
+            raise failure(response)
+        return response
 
     async def _send(
         self,
@@ -181,6 +383,7 @@ class HttpBackendClient:
         path: str,
         *,
         headers: dict[str, str] | None = None,
+        params: dict[str, str] | None = None,
         json: object = None,
     ) -> httpx.Response:
         """Send a request, and send the same one again while the call fails, for 30 seconds."""
@@ -190,7 +393,9 @@ class HttpBackendClient:
             try:
                 # httpx times each step of a request, so a slow answer needs a limit on the whole.
                 async with asyncio.timeout(deadline - self._clock()):
-                    response = await self._http.request(method, path, headers=headers, json=json)
+                    response = await self._http.request(
+                        method, path, headers=headers, params=params, json=json
+                    )
             except (httpx.RequestError, TimeoutError) as error:
                 if not isinstance(error, _RETRIED_ERRORS) or self._clock() + pause >= deadline:
                     raise _no_readable_answer() from error
@@ -199,6 +404,13 @@ class HttpBackendClient:
                     return response
             await self._wait(pause)
             pause = min(pause * 2, _LONGEST_PAUSE_SECONDS)
+
+
+def _parse[T](answer_type: type[T], response: httpx.Response) -> T:
+    try:
+        return TypeAdapter(answer_type).validate_json(response.content)
+    except ValidationError as error:
+        raise BackendError(f"the body doesn't fit {answer_type}") from error
 
 
 def _can_succeed_later(response: httpx.Response) -> bool:
@@ -221,12 +433,18 @@ def _actor_headers(actor: Actor) -> dict[str, str]:
     return headers
 
 
-def failure(response: httpx.Response) -> BackendError | NoticeNotAccepted:
+def failure(response: httpx.Response) -> BackendError | NoticeNotAccepted | ActorNotRegistered:
     """Turn a response that isn't the one the call asked for into the exception it means."""
     problem = _problem(response)
     if problem is not None and problem.code == "notice_not_accepted":
         return NoticeNotAccepted("the User hasn't accepted the current privacy notice")
-    return BackendError(f"the backend answered {response.status_code}", problem)
+    if problem is not None and problem.code == "actor_not_registered":
+        return ActorNotRegistered("the sender hasn't signed up")
+    return BackendError(
+        f"the backend answered {response.status_code}",
+        problem,
+        is_server_error=response.is_server_error,
+    )
 
 
 def _problem(response: httpx.Response) -> Problem | None:

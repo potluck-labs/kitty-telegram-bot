@@ -333,7 +333,14 @@ class CreateAccountRequest(BaseModel):
         extra="forbid",
     )
     name: str
-    opening_balance: Annotated[int | None, Field(description="May be below zero.")] = 0
+    opening_balance: Annotated[
+        int | None,
+        Field(
+            description="May be below zero. From -99,999,999,999 to 99,999,999,999.",
+            ge=-99999999999,
+            le=99999999999,
+        ),
+    ] = 0
 
 
 class UpdateAccountRequest(BaseModel):
@@ -343,7 +350,11 @@ class UpdateAccountRequest(BaseModel):
     name: str | None = None
     opening_balance: Annotated[
         int | None,
-        Field(description="May be below zero. Changes the amount only, never its timestamp."),
+        Field(
+            description="May be below zero. From -99,999,999,999 to 99,999,999,999. Changes the amount only, never its timestamp.",
+            ge=-99999999999,
+            le=99999999999,
+        ),
     ] = None
 
 
@@ -356,7 +367,11 @@ class SetDefaultAccountRequest(BaseModel):
 
 class RequestAmount(RootModel[int]):
     root: Annotated[
-        int, Field(description="The amount in cents. Zero or below gets `amount_not_positive`.")
+        int,
+        Field(
+            description="The amount in cents, at most 99,999,999,999 (€999,999,999.99). Zero or below gets `amount_not_positive`. A larger value doesn't match this schema.",
+            le=99999999999,
+        ),
     ]
 
 
@@ -512,7 +527,14 @@ class Revision(RootModel[int]):
 
 
 class TransactionAmount(RootModel[int]):
-    root: Annotated[int, Field(description="The amount in cents, above zero.", ge=1)]
+    root: Annotated[
+        int,
+        Field(
+            description="The amount in cents, above zero and at most 99,999,999,999.",
+            ge=1,
+            le=99999999999,
+        ),
+    ]
 
 
 class HappenedOn(RootModel[Date]):

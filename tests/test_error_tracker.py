@@ -19,11 +19,7 @@ from tests.harness.error_tracker import EU_DSN, FakeSentry
 from tests.harness.logs import LogOutput
 from tests.harness.settings import set_settings
 from tests.harness.telegram import FakeTelegram
-from tests.harness.updates import message
-
-ZELDA_ID = 7345550199
-ZELDA = {"id": ZELDA_ID, "is_bot": False, "first_name": "Zeldamina", "username": "zelda_porto"}
-ZELDAS_CHAT = {"id": ZELDA_ID, "type": "private", "first_name": "Zeldamina"}
+from tests.harness.updates import ZELDA, ZELDA_ID, ZELDAS_CHAT, message
 
 
 async def crash_in_a_backend_call(message: Message, backend: HttpBackendClient) -> None:
@@ -50,7 +46,7 @@ async def test_a_handler_crash_is_reported_without_personal_data(
     sentry: FakeSentry,
     logs: LogOutput,
 ) -> None:
-    respx_mock.get("/health").respond(200, headers={"Kitty-API-Version": "1.0.0"})
+    respx_mock.get("/health").respond(200, headers={"Kitty-API-Version": "1.2.0"})
     respx_mock.post("/v1/users").mock(side_effect=ValueError("@zelda_porto is 7345550199"))
     router = Router()
     router.message.register(crash_in_a_backend_call)
