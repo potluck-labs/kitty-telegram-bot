@@ -22,7 +22,7 @@ from kitty_bot.resolver import (
     own_member,
     untracked_money_problem,
 )
-from kitty_bot.usage import HOW_A_SPLIT_ADDS_UP, HOW_TO_TYPE_A_PERCENTAGE, usage_reply
+from kitty_bot.usage import HOW_A_SPLIT_ADDS_UP, HOW_TO_TYPE_A_PERCENTAGE
 
 # The bot checks these three itself, so the backend refuses one only if the two disagree.
 _SPLIT_REPLIES = {
@@ -38,7 +38,7 @@ async def record_expense(call: CommandCall[ExpenseDraft]) -> str:
     directory = await call.backend.get_directory(call.actor)
     parts = _look_up(call, directory)
     if isinstance(parts, list):
-        return usage_reply(draft, *parts)
+        return call.usage_reply(*parts)
 
     category, group = parts.category.name, parts.group.name
     replies_by_code = _SPLIT_REPLIES | {
@@ -51,9 +51,9 @@ async def record_expense(call: CommandCall[ExpenseDraft]) -> str:
     # Without `from:`, the backend uses the Default Account, and a new User has none.
     if used := parts.account or default_account(directory):
         typed = draft.from_account or used.name
-        replies_by_code["account_closed"] = usage_reply(draft, closed_account_problem(used, typed))
-        replies_by_code["account_is_untracked"] = usage_reply(
-            draft, untracked_money_problem(directory, typed)
+        replies_by_code["account_closed"] = call.usage_reply(closed_account_problem(used, typed))
+        replies_by_code["account_is_untracked"] = call.usage_reply(
+            untracked_money_problem(directory, typed)
         )
     request = build_expense(draft, parts, call.message.chat.id)
     return await record(call, request, replies_by_code)

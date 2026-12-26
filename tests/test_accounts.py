@@ -21,6 +21,7 @@ from kitty_bot.backend import Actor
 from kitty_bot.command_call import CommandCall
 from kitty_bot.dispatcher import utc_now
 from kitty_bot.drafts import AccountAction, AccountDraft
+from kitty_bot.usage import CommandUsage
 from tests.harness.backend import FakeBackend, Write, account, problem, untracked_money
 from tests.harness.logs import LogOutput
 from tests.harness.telegram import FakeTelegram
@@ -887,7 +888,9 @@ async def test_a_draft_that_lacks_a_required_argument_is_an_error_and_not_a_writ
 ) -> None:
     """The parser never gives such a draft without a problem, so this takes a bug."""
     sent_message = Message.model_validate(message(ANA))
-    call = CommandCall(draft, sent_message, Actor("5550001", "ana_berlin"), utc_now, backend)
+    actor = Actor("5550001", "ana_berlin")
+    usage = CommandUsage("/account", {})
+    call = CommandCall(draft, sent_message, actor, utc_now, backend, usage)
 
     with pytest.raises(ValueError, match="required argument"):
         await handler(call)
