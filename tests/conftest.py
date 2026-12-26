@@ -5,6 +5,8 @@ from pathlib import Path
 import pytest
 import sentry_sdk
 from aiogram import Bot
+from aiogram.methods import SendMessage
+from aiogram.types import Message
 
 from kitty_bot import health
 from kitty_bot.backend import HttpBackendClient, open_http
@@ -12,8 +14,9 @@ from kitty_bot.logs import configure_logging
 from tests.harness.backend import BACKEND_URL, FakeBackend
 from tests.harness.error_tracker import FakeSentry
 from tests.harness.logs import LogOutput
-from tests.harness.telegram import FakeTelegram
+from tests.harness.telegram import FakeTelegram, start_up
 from tests.harness.time import FakeTime
+from tests.harness.updates import message
 
 
 @pytest.fixture(autouse=True)
@@ -30,6 +33,13 @@ async def telegram() -> FakeTelegram:
 @pytest.fixture
 def bot(telegram: FakeTelegram) -> Bot:
     return Bot("4200000042:TEST", session=telegram)
+
+
+@pytest.fixture
+async def started_bot(bot: Bot, telegram: FakeTelegram) -> None:
+    """Let the bot learn its username, as in production, and let Telegram accept its messages."""
+    telegram.answer(SendMessage, Message.model_validate(message(None)))
+    await start_up(bot, telegram)
 
 
 @pytest.fixture

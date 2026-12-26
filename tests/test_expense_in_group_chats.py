@@ -2,19 +2,13 @@
 
 import pytest
 from aiogram import Bot
-from aiogram.methods import SendMessage
-from aiogram.types import Message
 
 from tests.harness.backend import FakeBackend
 from tests.harness.logs import LogOutput
-from tests.harness.telegram import FakeTelegram, start_up
-from tests.harness.updates import BEN, TELEGRAM_GROUP, assert_no_trace, message, send
+from tests.harness.telegram import FakeTelegram
+from tests.harness.updates import BEN, TELEGRAM_GROUP, assert_no_trace, send, sent_to_group
 
-
-@pytest.fixture(autouse=True)
-async def started_bot(bot: Bot, telegram: FakeTelegram) -> None:
-    telegram.answer(SendMessage, Message.model_validate(message(None)))
-    await start_up(bot, telegram)
+pytestmark = pytest.mark.usefixtures("started_bot")
 
 
 @pytest.mark.parametrize("kind", ["group", "supergroup"])
@@ -32,11 +26,7 @@ async def test_an_expense_in_a_group_chat_gets_a_reply_and_no_backend_request(
 ) -> None:
     await send(text, bot, backend, TELEGRAM_GROUP | {"type": kind})
 
-    [reply] = telegram.calls
-    assert isinstance(reply, SendMessage)
-    assert reply.chat_id == TELEGRAM_GROUP["id"]
-    assert reply.reply_parameters is not None
-    assert reply.reply_parameters.message_id == 7
+    reply = sent_to_group(telegram)
     assert reply.text == "Kitty can't record shared Expenses yet."
     assert reply.reply_markup is None
     assert backend.calls == []

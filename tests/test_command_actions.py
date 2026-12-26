@@ -4,39 +4,26 @@ from dataclasses import replace
 
 import pytest
 from aiogram import Bot
-from aiogram.methods import SendMessage
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
+from aiogram.types import Update
 
 from kitty_bot.command_list import Chats
 from kitty_bot.dispatcher import build_dispatcher
 from tests.harness.backend import FakeBackend
 from tests.harness.commands import PET
 from tests.harness.logs import LogOutput
-from tests.harness.telegram import FakeTelegram, start_up
+from tests.harness.telegram import FakeTelegram
 from tests.harness.updates import (
     ANA,
     TELEGRAM_GROUP,
     assert_no_trace,
+    assert_points_to_private_chat,
     message,
     send,
     sent,
+    sent_to_group,
 )
 
-
-@pytest.fixture(autouse=True)
-async def started_bot(bot: Bot, telegram: FakeTelegram) -> None:
-    telegram.answer(SendMessage, Message.model_validate(message(None)))
-    await start_up(bot, telegram)
-
-
-def sent_to_group(telegram: FakeTelegram) -> SendMessage:
-    """The one thing the bot did: a reply to the command in the group chat."""
-    [reply] = telegram.calls
-    assert isinstance(reply, SendMessage)
-    assert reply.chat_id == TELEGRAM_GROUP["id"]
-    assert reply.reply_parameters is not None
-    assert reply.reply_parameters.message_id == 7
-    return reply
+pytestmark = pytest.mark.usefixtures("started_bot")
 
 
 @pytest.mark.parametrize(
@@ -47,7 +34,7 @@ def sent_to_group(telegram: FakeTelegram) -> SendMessage:
         ("/pet FEED Tom", "Tom is full."),
     ],
 )
-async def test_each_action_has_its_own_handler(
+async def test_each_action_gets_its_own_answer(
     text: str, answer: str, bot: Bot, telegram: FakeTelegram, backend: FakeBackend
 ) -> None:
     await send(text, bot, backend, commands=(PET,))
@@ -92,13 +79,7 @@ async def test_an_action_for_the_private_chat_gets_a_button_to_it_in_a_group_cha
 ) -> None:
     await send(text, bot, backend, TELEGRAM_GROUP, commands=(PET,))
 
-    reply = sent_to_group(telegram)
-    assert reply.text == "This command works only in our private chat. Nothing was recorded."
-    assert reply.reply_markup == InlineKeyboardMarkup(
-        inline_keyboard=[
-            [InlineKeyboardButton(text="Open private chat", url="https://t.me/kitty_test_bot")]
-        ]
-    )
+    assert_points_to_private_chat(sent_to_group(telegram))
 
 
 async def test_an_action_for_group_chats_says_so_in_the_private_chat(

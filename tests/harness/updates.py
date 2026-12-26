@@ -6,7 +6,7 @@ from typing import Any
 
 from aiogram import Bot
 from aiogram.methods import AnswerCallbackQuery, SendMessage
-from aiogram.types import Update
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Update
 
 from kitty_bot.backend import BackendClient
 from kitty_bot.command_list import COMMANDS, Command
@@ -75,6 +75,25 @@ def sent(telegram: FakeTelegram) -> list[SendMessage]:
     assert messages == calls
     assert {call.chat_id for call in messages} <= {5550001}
     return messages
+
+
+def sent_to_group(telegram: FakeTelegram, chat: dict[str, Any] = TELEGRAM_GROUP) -> SendMessage:
+    """The one thing the bot did: a reply to the message in this group chat."""
+    [reply] = telegram.calls
+    assert isinstance(reply, SendMessage)
+    assert reply.chat_id == chat["id"]
+    assert reply.reply_parameters is not None
+    assert reply.reply_parameters.message_id == 7
+    return reply
+
+
+def assert_points_to_private_chat(reply: SendMessage) -> None:
+    assert reply.text == "This command works only in our private chat. Nothing was recorded."
+    assert reply.reply_markup == InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="Open private chat", url="https://t.me/kitty_test_bot")]
+        ]
+    )
 
 
 def assert_no_trace(telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput) -> None:
