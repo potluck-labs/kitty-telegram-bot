@@ -6,7 +6,6 @@ from kitty_bot.backend import BackendError
 from kitty_bot.command_call import CommandCall
 from kitty_bot.drafts import DraftProblem, TimezoneDraft
 from kitty_bot.time_zones import find_time_zone
-from kitty_bot.usage import usage_reply
 
 
 async def show_or_set_time_zone(call: CommandCall[TimezoneDraft]) -> str:
@@ -15,7 +14,7 @@ async def show_or_set_time_zone(call: CommandCall[TimezoneDraft]) -> str:
         return await _show(call)
     found = find_time_zone(call.draft.zone)
     if isinstance(found, DraftProblem):
-        return usage_reply(call.draft, found)
+        return call.usage_reply(found)
     return await _set(call, found)
 
 

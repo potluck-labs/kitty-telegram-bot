@@ -10,16 +10,15 @@ from aiogram.dispatcher.middlewares.user_context import EVENT_FROM_USER_KEY
 from aiogram.types import TelegramObject, Update
 
 from kitty_bot.backend import BackendClient
+from kitty_bot.command_list import (
+    COMMANDS,
+    Command,
+    commands_router,
+    read_command,
+)
 from kitty_bot.commands import names_another_bot
 from kitty_bot.edited_commands import edited_commands_router, is_edit_to_answer
 from kitty_bot.privacy_notice import AgreeToNewNotice, privacy_notice_router
-from kitty_bot.private_commands import (
-    PRIVATE_CHAT_COMMANDS,
-    PrivateCommand,
-    private_commands_router,
-    read_private_command,
-)
-from kitty_bot.private_only import is_private_only_in_group, private_only_router
 from kitty_bot.sign_up import (
     AgreeToSignUp,
     AgreeToSignUpForCommand,
@@ -31,23 +30,19 @@ from kitty_bot.taps import is_tap_with
 BUTTON_DATA = (AgreeToSignUp, AgreeToSignUpForCommand, AgreeToNewNotice)
 
 
-def bot_acts_on(update: Update, commands: Iterable[PrivateCommand]) -> bool:
+def bot_acts_on(update: Update, commands: Iterable[Command]) -> bool:
     """Say if the bot does something with this update. It drops every other one (ADR 0008).
 
-    A ticket that adds a handler adds its updates here. A command in the private chat needs
-    nothing here (see private_commands.py).
+    A ticket that adds a handler adds its updates here. A command needs nothing here
+    (see command_list.py).
     """
     if update.callback_query is not None:
         return any(is_tap_with(data_type, update.callback_query) for data_type in BUTTON_DATA)
     if update.edited_message is not None:
-        return is_edit_to_answer(update.edited_message)
+        return is_edit_to_answer(update.edited_message, commands)
     if update.message is None:
         return False
-    return (
-        is_private_start(update.message)
-        or bool(read_private_command(update.message, commands))
-        or is_private_only_in_group(update.message)
-    )
+    return is_private_start(update.message) or bool(read_command(update.message, commands))
 
 
 class FirstHandler(BaseMiddleware):
@@ -83,7 +78,7 @@ def build_dispatcher(
     backend: BackendClient,
     *,
     clock: Callable[[], datetime] = utc_now,
-    commands: Sequence[PrivateCommand] = PRIVATE_CHAT_COMMANDS,
+    commands: Sequence[Command] = COMMANDS,
     acts_on: Callable[[Update], bool] | None = None,
 ) -> Dispatcher:
     """Build the dispatcher.
@@ -100,7 +95,6 @@ def build_dispatcher(
         sign_up_router(),
         privacy_notice_router(),
         edited_commands_router(),
-        private_commands_router(),
-        private_only_router(),
+        commands_router(),
     )
     return dispatcher

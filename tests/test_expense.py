@@ -12,10 +12,10 @@ from tests.harness.backend import (
     ANAS_FLAT_MEMBER_ID,
     ANAS_MEMBER_ID,
     BANK,
-    BENS_FLAT_MEMBER_ID,
     CASH,
     FLAT_GROUP,
     FLAT_GROUP_ID,
+    FLAT_GROUP_MEMBERS,
     PERSONAL_GROUP_ID,
     REVOLUT,
     SENT_AT,
@@ -265,58 +265,59 @@ async def test_the_sender_can_name_themselves_in_the_split_and_as_the_payer(
     assert backend.writes == [Write(request_body("Groceries", 1200, **fields), "tg:5550001:7")]
 
 
-FLAT = {
+IN_FLAT = {
     "group_id": FLAT_GROUP_ID,
     "payer_member_id": ANAS_FLAT_MEMBER_ID,
-    "split": {"kind": "equal", "member_ids": [ANAS_FLAT_MEMBER_ID, BENS_FLAT_MEMBER_ID]},
+    "split": {"kind": "equal", "member_ids": [ANAS_FLAT_MEMBER_ID]},
+}
+FLAT_OF_ANA_ALONE = FLAT_GROUP | {
+    "members": [member for member in FLAT_GROUP_MEMBERS if member["is_me"]]
 }
 
 
 @pytest.mark.parametrize(
-    ("options", "fields"),
+    ("group", "options"),
     [
-        pytest.param("in:flat", {}, id="no split"),
-        pytest.param(
-            "split:@ben",
-            {"split": {"kind": "equal", "member_ids": [BENS_FLAT_MEMBER_ID]}},
-            id="only ben, and the payer is not added",
-        ),
-        pytest.param(
-            "split:@ben=16.90,me=20",
-            {
-                "split": {
-                    "kind": "exact",
-                    "shares": [
-                        {"member_id": BENS_FLAT_MEMBER_ID, "amount": 1690},
-                        {"member_id": ANAS_FLAT_MEMBER_ID, "amount": 2000},
-                    ],
-                }
-            },
-            id="exact",
-        ),
-        pytest.param(
-            "split:@ana=60%,@ben=40%",
-            {
-                "split": {
-                    "kind": "percent",
-                    "shares": [
-                        {"member_id": ANAS_FLAT_MEMBER_ID, "percent": 60},
-                        {"member_id": BENS_FLAT_MEMBER_ID, "percent": 40},
-                    ],
-                }
-            },
-            id="percent",
-        ),
+        pytest.param(FLAT_GROUP, "in:flat3b split:me", id="only the sender shares"),
+        pytest.param(FLAT_GROUP, "in:flat3b split:@ana by:me", id="the sender by name"),
+        pytest.param(FLAT_OF_ANA_ALONE, "in:flat3b", id="only member of the group"),
     ],
 )
-async def test_the_members_that_a_command_names_choose_the_group(
-    options: str, fields: dict[str, object], bot: Bot, backend: FakeBackend
+async def test_an_expense_of_the_sender_alone_is_recorded_in_a_group(
+    group: dict[str, object], options: str, bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    backend.answer_directory(CASH, BANK, UNTRACKED, more_groups=[group])
+
+    await send(f"/expense 8 groceries {options}", bot, backend)
+
+    assert backend.writes == [Write(request_body("Groceries", 800, **IN_FLAT), "tg:5550001:7")]
+    [reply] = sent(telegram)
+    assert reply.text.startswith("Expense ")
+
+
+SHARED = "Kitty can't record shared Expenses yet."
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        pytest.param("in:flat3b", id="no split, so every member shares"),
+        pytest.param("split:me,@ben", id="the split chooses the group"),
+        pytest.param("split:@ben", id="only another member"),
+        pytest.param("split:@ben=16,me=4", id="exact"),
+        pytest.param("split:@ana=60%,@ben=40%", id="percent"),
+    ],
+)
+async def test_an_expense_that_another_member_shares_is_not_recorded(
+    options: str, bot: Bot, telegram: FakeTelegram, backend: FakeBackend
 ) -> None:
     backend.answer_directory(CASH, BANK, UNTRACKED, more_groups=[FLAT_GROUP])
 
-    await send(f"/expense 36.90 rent {options}", bot, backend)
+    await send(f"/expense 20 groceries {options}", bot, backend)
 
-    assert backend.writes == [Write(request_body("Rent", 3690, **(FLAT | fields)), "tg:5550001:7")]
+    assert backend.calls == ["getDirectory"]
+    [reply] = sent(telegram)
+    assert reply.text == SHARED
 
 
 UNKNOWN_BEN = 'No Member is named "@ben". Type the whole name or username. The closest is Ana.'
@@ -345,7 +346,7 @@ async def test_an_expense_that_names_a_wrong_member_is_not_recorded(
     "options",
     [
         pytest.param("by:@ben", id="the payer chooses the group"),
-        pytest.param("by:@ben in:flat", id="the command names the group"),
+        pytest.param("by:@ben in:flat3b split:me", id="the command names the group"),
         pytest.param("by:@ben split:@ben,me", id="the payer has a share"),
         pytest.param("by:@ben from:bank", id="an account of the sender"),
     ],
@@ -355,14 +356,49 @@ async def test_an_expense_that_another_member_paid_is_not_recorded(
 ) -> None:
     backend.answer_directory(CASH, BANK, UNTRACKED, more_groups=[FLAT_GROUP])
 
-    await send(f"/expense 12 rent {options}", bot, backend)
+    await send(f"/expense 20 groceries {options}", bot, backend)
 
     assert backend.calls == ["getDirectory"]
     [reply] = sent(telegram)
-    assert reply.text == (
-        '"@ben" can\'t be the Payer, because you can only record an Expense that you paid.'
-        f" Leave out by:.{USAGE}"
-    )
+    assert reply.text == SHARED
+
+
+@pytest.mark.parametrize(
+    ("command", "explanation"),
+    [
+        pytest.param(
+            "/expense 20 lunch in:flat3b",
+            'No Category is named "lunch". The closest are Rent and Groceries.',
+            id="unknown category",
+        ),
+        pytest.param(
+            "/expense 20 lunch by:@ben",
+            'No Category is named "lunch". The closest are Rent and Groceries.',
+            id="unknown category and another payer",
+        ),
+        pytest.param(
+            "/expense 20 groceries in:flat3b from:revolut",
+            "Revolut is closed. Open it again with /account reopen revolut.",
+            id="closed account",
+        ),
+        pytest.param(
+            "/expense 20 groceries split:me,@cleo in:flat3b",
+            'No Member is named "@cleo". Type the whole name or username.'
+            " The closest are Ben and Ana.",
+            id="unknown member",
+        ),
+    ],
+)
+async def test_another_problem_of_a_shared_expense_comes_first(
+    command: str, explanation: str, bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    backend.answer_directory(CASH, REVOLUT, UNTRACKED, more_groups=[FLAT_GROUP])
+
+    await send(command, bot, backend)
+
+    assert backend.calls == ["getDirectory"]
+    [reply] = sent(telegram)
+    assert reply.text == f"{explanation}{USAGE}"
 
 
 @pytest.mark.parametrize(

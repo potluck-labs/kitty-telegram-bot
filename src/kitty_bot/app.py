@@ -4,7 +4,7 @@ import asyncio
 import logging
 import sys
 import time
-from collections.abc import Iterable
+from collections.abc import Sequence
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.session.middlewares.base import NextRequestMiddlewareType
@@ -16,12 +16,12 @@ from sentry_sdk.transport import Transport
 
 from kitty_bot.backend import ApiVersion, BackendClient, BackendError, HttpBackendClient, open_http
 from kitty_bot.channel_api import CONTRACT_VERSION
+from kitty_bot.command_list import Chats, Command, commands_in
 from kitty_bot.config import Settings
 from kitty_bot.dispatcher import build_dispatcher
 from kitty_bot.error_tracker import start_error_tracker
 from kitty_bot.health import record_poll
 from kitty_bot.logs import configure_logging
-from kitty_bot.private_commands import PrivateCommand
 from kitty_bot.telegram import TelegramSession
 
 logger = logging.getLogger(__name__)
@@ -108,21 +108,21 @@ async def _check_backend(backend: BackendClient) -> None:
         )
 
 
-async def _set_menus(bot: Bot, private_chat_commands: Iterable[PrivateCommand]) -> None:
-    """Set the commands that Telegram suggests in private chats, and none in groups.
+async def _set_menus(bot: Bot, commands: Sequence[Command]) -> None:
+    """Set the commands that Telegram suggests in private chats and in group chats.
 
     Every command works without a menu, so a failure never stops the bot. The next start tries
     again.
     """
-    menu = [
-        BotCommand(command=command.name, description=command.description)
-        for command in private_chat_commands
-    ]
     try:
-        for commands, scope in (
-            (menu, BotCommandScopeAllPrivateChats()),
-            ([], BotCommandScopeAllGroupChats()),
+        for chat, scope in (
+            (Chats.PRIVATE, BotCommandScopeAllPrivateChats()),
+            (Chats.GROUP, BotCommandScopeAllGroupChats()),
         ):
-            await bot.set_my_commands(commands, scope, request_timeout=_MENU_TIMEOUT_SECONDS)
+            menu = [
+                BotCommand(command=command.name, description=command.description)
+                for command in commands_in(chat, commands)
+            ]
+            await bot.set_my_commands(menu, scope, request_timeout=_MENU_TIMEOUT_SECONDS)
     except AiogramError:
         logger.warning("The bot couldn't set the command menus", exc_info=True)

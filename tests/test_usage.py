@@ -6,17 +6,16 @@ from datetime import datetime
 import pytest
 from aiogram.utils.formatting import sizeof
 
-from kitty_bot.drafts import DraftProblem, ExpenseDraft, NameProblemKind
+from kitty_bot.drafts import DraftProblem, NameProblemKind
 from kitty_bot.happened_at import DateProblem, read_happened_at
-from kitty_bot.parser import parse_command
-from kitty_bot.usage import usage_reply
+from tests.harness.commands import parse_command, usage_reply
 
 
 def reply_to(text: str) -> str:
     draft = parse_command(text)
     assert draft is not None
     assert draft.problems
-    return usage_reply(draft)
+    return usage_reply(text)
 
 
 @pytest.mark.parametrize(
@@ -67,11 +66,12 @@ def test_the_reply_ends_with_the_usage_line_and_an_example_that_works(
 
 @pytest.mark.parametrize("command", ["/expense", "/transfer", "/income", "/timezone"])
 def test_the_usage_line_names_every_option_of_the_command(command: str) -> None:
-    draft = parse_command(f"{command} x:1")
+    text = f"{command} x:1"
+    draft = parse_command(text)
     assert draft is not None
     [options] = [problem.candidates for problem in draft.problems if problem.input == "x:"]
 
-    [usage] = re.findall(r"^Usage: (.*)$", usage_reply(draft), re.MULTILINE)
+    [usage] = re.findall(r"^Usage: (.*)$", usage_reply(text), re.MULTILINE)
 
     assert tuple(re.findall(r"\[(\w+:)\]", usage)) == options
 
@@ -175,7 +175,7 @@ def test_the_reply_starts_with_what_is_wrong(text: str, explanation: str) -> Non
 
 
 def reply_about(*problems: DraftProblem) -> str:
-    return usage_reply(ExpenseDraft(problems=problems))
+    return usage_reply("/expense 12 rent", *problems)
 
 
 @pytest.mark.parametrize(

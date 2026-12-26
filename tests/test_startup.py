@@ -1,6 +1,8 @@
 """The checks the bot runs before it starts polling, and what it does when they fail."""
 
 import asyncio
+from collections.abc import Sequence
+from dataclasses import replace
 
 import pytest
 from aiogram import Bot
@@ -9,16 +11,23 @@ from aiogram.methods import GetMe, GetUpdates, SendMessage, SetMyCommands
 from aiogram.types import Message
 
 from kitty_bot.app import run
+from kitty_bot.command_list import COMMANDS, Action, Chats, Command
 from kitty_bot.dispatcher import build_dispatcher
 from tests.harness.backend import FakeBackend
+from tests.harness.commands import PET, parse_pet, show_pets
 from tests.harness.logs import LogOutput
 from tests.harness.telegram import FakeTelegram, bot_user
 from tests.harness.updates import message, send, sent
 
 
-async def start_and_stop(bot: Bot, telegram: FakeTelegram, backend: FakeBackend) -> int:
+async def start_and_stop(
+    bot: Bot,
+    telegram: FakeTelegram,
+    backend: FakeBackend,
+    commands: Sequence[Command] = COMMANDS,
+) -> int:
     """Run the bot until it has polled Telegram once, or until it stops on its own."""
-    dispatcher = build_dispatcher(frozenset(), backend)
+    dispatcher = build_dispatcher(frozenset(), backend, commands=commands)
     running = asyncio.create_task(run(bot, dispatcher, backend))
     polled = asyncio.create_task(telegram.polled.wait())
     async with asyncio.timeout(5):
@@ -83,6 +92,22 @@ async def test_the_menu_lists_the_commands_in_private_chats_and_none_in_groups(
             ("timezone", "See or change your time zone"),
         ],
         "all_group_chats": [],
+    }
+
+
+async def test_each_menu_lists_the_commands_that_do_something_in_its_chats(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    private_only = Command("nap", "Take a nap", parse_pet, {None: Action(show_pets)})
+    group_only = replace(private_only, name="party", description="Start one", works_in=Chats.GROUP)
+
+    await start_and_stop(bot, telegram, backend, commands=(private_only, PET, group_only))
+
+    # `/pet` is in both, because some of its actions work in each.
+    pet = ("pet", "See your pets, adopt one, or feed one")
+    assert menus(telegram) == {
+        "all_private_chats": [("nap", "Take a nap"), pet],
+        "all_group_chats": [pet, ("party", "Start one")],
     }
 
 

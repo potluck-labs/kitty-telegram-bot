@@ -41,6 +41,7 @@ from tests.harness.backend import (
     transfer,
     untracked_money,
 )
+from tests.harness.commands import parse_command
 from tests.harness.contract import check_request, check_response
 from tests.harness.error_tracker import EU_DSN, FakeSentry
 from tests.harness.logs import LogOutput
@@ -146,21 +147,12 @@ COMMANDS = {
     ),
     "/timezone": Command("/timezone reykjavik", "setTimeZone", CHANGED_TIME_ZONE),
     "/expense": Command(
-        "/expense 83914.27 knoblauch in:windmuehle at:Quarkhaus from:sparstrumpf note:geheimer dip",
+        "/expense 83914.27 knoblauch in:windmuehle split:me at:Quarkhaus from:sparstrumpf"
+        " note:geheimer dip",
         "createTransaction",
         created_transaction(
             expense("Knoblauch", SOCK, amount=8391427, merchant="Quarkhaus", note="geheimer dip")
         ),
-    ),
-    "/expense with exact amounts": Command(
-        "/expense 83914.27 knoblauch split:@zelda_porto=50000.11,@bram_utrecht=33914.16",
-        "createTransaction",
-        created_transaction(expense("Knoblauch", SOCK, amount=8391427)),
-    ),
-    "/expense with percentages": Command(
-        "/expense 83914.27 knoblauch by:me split:zeldamina=61%,bramantius=39%",
-        "createTransaction",
-        created_transaction(expense("Knoblauch", SOCK, amount=8391427)),
     ),
     "/income": Command(
         "/income 61358.92 sparstrumpf note:flohmarkt",
@@ -173,6 +165,21 @@ COMMANDS = {
         created_transaction(transfer(SOCK, TIN, amount=9482735, note="notgroschen")),
     ),
 }
+
+# The bot sends no request for these until milestone 4. Then they belong in `COMMANDS` again.
+SHARED_EXPENSES = {
+    "/expense with exact amounts": Command(
+        "/expense 83914.27 knoblauch split:@zelda_porto=50000.11,@bram_utrecht=33914.16",
+        "createTransaction",
+        created_transaction(expense("Knoblauch", SOCK, amount=8391427)),
+    ),
+    "/expense with percentages": Command(
+        "/expense 83914.27 knoblauch by:me split:zeldamina=61%,bramantius=39%",
+        "createTransaction",
+        created_transaction(expense("Knoblauch", SOCK, amount=8391427)),
+    ),
+}
+ALL_COMMANDS = COMMANDS | SHARED_EXPENSES
 
 # What no log line may hold. An amount in cents has 7 digits, so the 6 digits of the microseconds
 # in the time of a line can't look like one.
@@ -206,7 +213,7 @@ PRIVATE_VALUES = {
     "Income in cents": "6135892",
     "Transfer as typed": "94827.35",
     "Transfer in cents": "9482735",
-} | {f"text of {name}": command.text for name, command in COMMANDS.items()}
+} | {f"text of {name}": command.text for name, command in ALL_COMMANDS.items()}
 
 
 def private_values_in(text: str) -> set[str]:
@@ -283,6 +290,13 @@ async def test_no_log_line_about_recording_holds_a_private_value(
         request = change.calls.last.request
         check_request(command.operation, request)
         handled += [json.dumps(update), request.content.decode()]
+    for command in SHARED_EXPENSES.values():
+        update = update_of(command)
+        await dispatcher.feed_update(bot, Update.model_validate(update))
+        # There is no request, so the draft shows the amounts in cents.
+        draft = parse_command(command.text)
+        assert draft is not None
+        handled += [json.dumps(update), draft.model_dump_json()]
 
     # The bot had every value in its hands, and it reached the code that logs.
     assert private_values_in("\n".join(handled)) == set(PRIVATE_VALUES)
@@ -290,8 +304,8 @@ async def test_no_log_line_about_recording_holds_a_private_value(
     assert_holds_no_private_value(logs.getvalue())
 
 
-@pytest.mark.parametrize("command", COMMANDS.values(), ids=COMMANDS)
-async def test_a_crash_after_recording_leaves_private_values_out_of_the_logs_and_the_report(
+@pytest.mark.parametrize("command", ALL_COMMANDS.values(), ids=ALL_COMMANDS)
+async def test_a_crash_after_a_command_leaves_private_values_out_of_the_logs_and_the_report(
     command: Command,
     backend_api: respx.MockRouter,
     bot: Bot,

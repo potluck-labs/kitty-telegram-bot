@@ -2,7 +2,7 @@
 
 from collections.abc import Iterable
 from enum import StrEnum
-from typing import Annotated, Any, Literal, Self
+from typing import Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -23,8 +23,6 @@ class CommandProblemKind(StrEnum):
     UNKNOWN_ACTION = "unknown_action"
     MORE_LINES = "more_lines"
     NOTE_TOO_LONG = "note_too_long"
-    # `by:` names another Member, who is the input.
-    ANOTHER_MEMBER_PAID = "another_member_paid"
 
 
 class SplitProblemKind(StrEnum):
@@ -108,22 +106,31 @@ class SplitDraft(BaseModel):
     numbers: tuple[int, ...] = Field(default=(), repr=False)
 
 
-class _Draft(BaseModel):
-    """A field is `None` when nobody typed it, or when `problems` says what is wrong with it.
+class CommandDraft(BaseModel):
+    """The draft of any command. The parser of each command fills a subclass.
+
+    A field is `None` when nobody typed it, or when `problems` says what is wrong with it.
 
     With no problems, every fixed argument that a command requires is there.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
 
+    # `None` is the command without an action, or with one that it doesn't have.
+    action: str | None = None
     problems: tuple[DraftProblem, ...] = ()
+
+    @property
+    def has_unknown_action(self) -> bool:
+        """Say if someone typed an action that the command doesn't have."""
+        return any(problem.kind is CommandProblemKind.UNKNOWN_ACTION for problem in self.problems)
 
     def __repr_args__(self) -> Iterable[tuple[str | None, Any]]:
         """Show only the problems, so no log line shows what was typed."""
         yield "problems", self.problems
 
 
-class ExpenseDraft(_Draft):
+class ExpenseDraft(CommandDraft):
     command: Literal["expense"] = "expense"
     amount: int | None = None
     category: str | None = None
@@ -136,7 +143,7 @@ class ExpenseDraft(_Draft):
     note: str | None = None
 
 
-class TransferDraft(_Draft):
+class TransferDraft(CommandDraft):
     command: Literal["transfer"] = "transfer"
     amount: int | None = None
     from_account: str | None = None
@@ -145,7 +152,7 @@ class TransferDraft(_Draft):
     note: str | None = None
 
 
-class IncomeDraft(_Draft):
+class IncomeDraft(CommandDraft):
     command: Literal["income"] = "income"
     amount: int | None = None
     account: str | None = None
@@ -163,8 +170,11 @@ class AccountAction(StrEnum):
     DELETE = "delete"
 
 
-class AccountDraft(_Draft):
-    """Without an action and without problems, the command asks to see the Accounts."""
+class AccountDraft(CommandDraft):
+    """Without an action and without problems, the command asks to see the Accounts.
+
+    `command_list.py` says which of the actions work.
+    """
 
     command: Literal["account"] = "account"
     action: AccountAction | None = None
@@ -174,7 +184,7 @@ class AccountDraft(_Draft):
     opening_balance: int | None = None
 
 
-class TimezoneDraft(_Draft):
+class TimezoneDraft(CommandDraft):
     """Without a zone and without problems, the command asks to see the time zone."""
 
     command: Literal["timezone"] = "timezone"
@@ -186,9 +196,3 @@ def required[T](argument: T | None) -> T:
     if argument is None:
         raise ValueError("the draft has no problem, but it lacks a required argument")
     return argument
-
-
-type Draft = Annotated[
-    ExpenseDraft | TransferDraft | IncomeDraft | AccountDraft | TimezoneDraft,
-    Field(discriminator="command"),
-]

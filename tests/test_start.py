@@ -9,8 +9,11 @@ from aiogram import Bot
 from aiogram.methods import SendMessage
 from aiogram.types import Message
 
+from kitty_bot.accounts import show_accounts
 from kitty_bot.backend import HttpBackendClient
-from kitty_bot.private_commands import PrivateCommand
+from kitty_bot.command_list import Action, Command
+from kitty_bot.expense import record_expense
+from kitty_bot.parser import parse_account, parse_expense
 from tests.harness.backend import BACKEND_URL, DIRECTORY, FakeBackend, problem
 from tests.harness.contract import check_request, check_response
 from tests.harness.logs import LogOutput
@@ -50,8 +53,8 @@ async def test_start_from_a_user_lists_the_commands_that_work(
     bot: Bot, telegram: FakeTelegram
 ) -> None:
     commands = (
-        PrivateCommand("expense", "Record an expense", {}),
-        PrivateCommand("account", "See your Accounts", {}),
+        Command("expense", "Record an expense", parse_expense, {None: Action(record_expense)}),
+        Command("account", "See your Accounts", parse_account, {None: Action(show_accounts)}),
     )
     backend = FakeBackend()
 
