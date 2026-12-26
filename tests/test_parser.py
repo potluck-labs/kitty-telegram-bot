@@ -163,9 +163,6 @@ def test_every_command_becomes_a_draft_without_problems(text: str, draft: Draft)
     assert draft.problems == ()
 
 
-ACTIONS = ("new", "rename", "opening", "default", "close", "reopen", "delete")
-
-
 @pytest.mark.parametrize(
     ("text", "problem"),
     [
@@ -183,7 +180,7 @@ ACTIONS = ("new", "rename", "opening", "default", "close", "reopen", "delete")
         ),
         (
             "/account bank 150",
-            DraftProblem(kind=CommandProblemKind.UNKNOWN_ACTION, input="bank", candidates=ACTIONS),
+            DraftProblem(kind=CommandProblemKind.UNKNOWN_ACTION, input="bank"),
         ),
         ("/account new", DraftProblem(kind=CommandProblemKind.MISSING_ARGUMENT, input="")),
         # The last word is the opening balance, so the name is what is missing.

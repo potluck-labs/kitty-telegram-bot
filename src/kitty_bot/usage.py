@@ -58,10 +58,11 @@ class CommandUsage:
         `found_later` has the problems that only a look at the names finds.
         """
         # Without an action, the reply lists every one, and its example is that of the first.
-        typed = [draft.action] if draft.action in self.usages and draft.action else [*self.usages]
-        lines = [self._line(action, self.usages[action].arguments) for action in typed]
-        shown = next((action for action in typed if action is not None), None)
-        example = self._line(shown, self.usages[shown].example)
+        has_action = draft.action is not None and draft.action in self.usages
+        shown_actions = [draft.action] if has_action else [*self.usages]
+        lines = [self._line(action, self.usages[action].arguments) for action in shown_actions]
+        first = next((action for action in shown_actions if action is not None), None)
+        example = self._line(first, self.usages[first].example)
         # Two names in one command can both mean Untracked money, and one explanation is enough.
         problems = (*draft.problems, *found_later)[:_MOST_PROBLEMS]
         explanations = "\n".join(dict.fromkeys(_explain(problem, self) for problem in problems))
@@ -117,7 +118,7 @@ def _explain(problem: DraftProblem, usage: CommandUsage) -> str:
             return f"{typed} has nothing after it."
         case CommandProblemKind.UNKNOWN_ACTION:
             explanation = f"{typed} is not something {usage.command} does."
-            actions = [action for action in problem.candidates if action in usage.usages]
+            actions = [action for action in usage.usages if action is not None]
             if not actions:
                 return explanation
             verb = "action is" if len(actions) == 1 else "actions are"

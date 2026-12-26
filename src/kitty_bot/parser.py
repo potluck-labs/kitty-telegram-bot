@@ -161,11 +161,7 @@ class Arguments:
             return word.lower()
         # Nobody can say what the words after an unknown action mean.
         self._words = []
-        self._problems.append(
-            DraftProblem(
-                kind=CommandProblemKind.UNKNOWN_ACTION, input=word, candidates=tuple(actions)
-            )
-        )
+        self._problems.append(DraftProblem(kind=CommandProblemKind.UNKNOWN_ACTION, input=word))
         return None
 
     def option(self, key: str) -> str | None:
