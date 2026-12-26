@@ -47,9 +47,9 @@ class Usage:
 class CommandUsage:
     """How to type a command, for the reply to someone who typed it wrong."""
 
-    # What the reply calls the command, such as `/account`.
+    # What the reply calls the command, such as `/account` or `/group@kitty_bot`.
     command: str
-    # `None` is the command without an action.
+    # Only the actions that work in the chat. `None` is the command without an action.
     usages: Mapping[str | None, Usage]
 
     def reply(self, draft: CommandDraft, *found_later: DraftProblem) -> str:
@@ -64,9 +64,7 @@ class CommandUsage:
         example = self._line(shown, self.usages[shown].example)
         # Two names in one command can both mean Untracked money, and one explanation is enough.
         problems = (*draft.problems, *found_later)[:_MOST_PROBLEMS]
-        explanations = "\n".join(
-            dict.fromkeys(_explain(problem, self.command) for problem in problems)
-        )
+        explanations = "\n".join(dict.fromkeys(_explain(problem, self) for problem in problems))
         usage = f" {lines[0]}" if len(lines) == 1 else "\n" + "\n".join(lines)
         return f"{explanations}\n\nUsage:{usage}\nExample: {example}"
 
@@ -74,7 +72,7 @@ class CommandUsage:
         return " ".join(word for word in (self.command, action, arguments) if word)
 
 
-def _explain(problem: DraftProblem, command: str) -> str:
+def _explain(problem: DraftProblem, usage: CommandUsage) -> str:
     typed = _quote(problem.input)
     match problem.kind:
         case AmountProblemKind.NOT_AN_AMOUNT:
@@ -118,8 +116,12 @@ def _explain(problem: DraftProblem, command: str) -> str:
         case CommandProblemKind.EMPTY_OPTION:
             return f"{typed} has nothing after it."
         case CommandProblemKind.UNKNOWN_ACTION:
-            actions = _list(problem.candidates)
-            return f"{typed} is not something {command} does. Its actions are {actions}."
+            explanation = f"{typed} is not something {usage.command} does."
+            actions = [action for action in problem.candidates if action in usage.usages]
+            if not actions:
+                return explanation
+            verb = "action is" if len(actions) == 1 else "actions are"
+            return f"{explanation} Its {verb} {_list(actions)}."
         case CommandProblemKind.MORE_LINES:
             return "A command is one line. Send each command as its own message."
         case CommandProblemKind.NOTE_TOO_LONG:

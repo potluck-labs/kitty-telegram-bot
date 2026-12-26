@@ -9,10 +9,10 @@ from aiogram.types import Message, Update, User
 from kitty_bot.actors import actor_of
 from kitty_bot.backend import BackendClient, BackendError
 from kitty_bot.command_call import CommandCall
-from kitty_bot.command_list import COMMANDS, Action, Command
+from kitty_bot.command_list import COMMANDS, Action, Chats, Command
 from kitty_bot.commands import match_command
 from kitty_bot.dispatcher import build_dispatcher
-from kitty_bot.drafts import CommandDraft, Draft
+from kitty_bot.drafts import CommandDraft, CommandProblemKind, Draft, DraftProblem
 from kitty_bot.parser import Arguments
 from kitty_bot.usage import Usage
 from tests.harness.updates import ANA, PRIVATE, message
@@ -25,7 +25,7 @@ class PetDraft(CommandDraft):
 def parse_pet(text: str, actions: Sequence[str]) -> PetDraft:
     arguments = Arguments(text)
     action = arguments.action(actions)
-    name = None if action is None else arguments.rest()
+    name = arguments.rest() if action in {"adopt", "feed"} else None
     return PetDraft(action=action, name=name, problems=arguments.problems())
 
 
@@ -38,9 +38,18 @@ async def adopt_pet(call: CommandCall[PetDraft]) -> str:
 
 
 async def feed_pet(call: CommandCall[PetDraft]) -> str:
+    if call.draft.name == "nobody":
+        return call.usage_reply(
+            DraftProblem(kind=CommandProblemKind.UNEXPECTED_ARGUMENT, input="nobody")
+        )
     return f"{call.draft.name} is full."
 
 
+async def find_vet(_: CommandCall[PetDraft]) -> str:
+    return "The vet is open."
+
+
+# An action with no `works_in` of its own works where the command does, in the private chat.
 PET = Command(
     "pet",
     "See your pets, adopt one, or feed one",
@@ -48,7 +57,8 @@ PET = Command(
     {
         None: Action(show_pets),
         "adopt": Action(adopt_pet, Usage("<name>", "tom")),
-        "feed": Action(feed_pet, Usage("<name>", "tom")),
+        "feed": Action(feed_pet, Usage("<name>", "tom"), works_in=Chats.BOTH),
+        "vet": Action(find_vet, works_in=Chats.GROUP),
     },
 )
 
@@ -65,7 +75,7 @@ def parse_command(text: str) -> Draft | None:
 def usage_reply(draft: Draft) -> str:
     """Give the private chat's reply to a command that has problems."""
     [command] = [command for command in COMMANDS if command.name == draft.command]
-    return command.usage().reply(draft)
+    return command.usage_in(Chats.PRIVATE).reply(draft)
 
 
 async def answer_command(message: Message, event_from_user: User, backend: BackendClient) -> None:

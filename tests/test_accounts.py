@@ -884,13 +884,14 @@ async def test_a_change_that_fails_for_another_reason_gets_the_short_error(
 async def test_a_draft_that_lacks_a_required_argument_is_an_error_and_not_a_write(
     handler: Callable[[CommandCall[AccountDraft]], Awaitable[str]],
     draft: AccountDraft,
+    bot: Bot,
     backend: FakeBackend,
 ) -> None:
     """The parser never gives such a draft without a problem, so this takes a bug."""
     sent_message = Message.model_validate(message(ANA))
     actor = Actor("5550001", "ana_berlin")
     usage = CommandUsage("/account", {})
-    call = CommandCall(draft, sent_message, actor, utc_now, backend, usage)
+    call = CommandCall(draft, sent_message, actor, utc_now, backend, bot, usage)
 
     with pytest.raises(ValueError, match="required argument"):
         await handler(call)

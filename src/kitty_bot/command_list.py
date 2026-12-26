@@ -1,7 +1,7 @@
 """The commands of the bot, and the path from a message to their handlers.
 
-A handler gets a CommandCall and returns the text of the reply. This module answers a command
-that has problems, and a command whose handler lets a BackendError through. A handler catches
+A handler gets a CommandCall and returns the reply. This module answers a command that has
+problems, and a command whose handler lets a BackendError through. A handler catches
 only the refusals that have their own reply, and raises the others again.
 """
 
@@ -9,9 +9,10 @@ import logging
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
+from enum import Flag, auto
 from typing import Any
 
-from aiogram import Router
+from aiogram import Bot, Router
 from aiogram.enums import ChatType
 from aiogram.types import Message, User
 
@@ -27,7 +28,7 @@ from kitty_bot.accounts import (
 )
 from kitty_bot.actors import actor_of
 from kitty_bot.backend import BackendClient, BackendError
-from kitty_bot.command_call import CommandCall
+from kitty_bot.command_call import CommandCall, Reply
 from kitty_bot.commands import match_command
 from kitty_bot.drafts import AccountAction, CommandDraft
 from kitty_bot.expense import record_expense
@@ -40,6 +41,7 @@ from kitty_bot.parser import (
     parse_transfer,
 )
 from kitty_bot.privacy_notice import BACKEND_FAILED
+from kitty_bot.private_only import point_to_private_chat
 from kitty_bot.timezone_command import show_or_set_time_zone
 from kitty_bot.transfer import record_transfer
 from kitty_bot.usage import CommandUsage, Usage
@@ -47,7 +49,17 @@ from kitty_bot.usage import CommandUsage, Usage
 logger = logging.getLogger(__name__)
 
 # Each handler takes the draft of its own command, so the type of the draft is open here.
-type Handler = Callable[[CommandCall[Any]], Awaitable[str]]
+type Handler = Callable[[CommandCall[Any]], Awaitable[str | Reply]]
+
+GROUP_ONLY = "This command works only in a group chat."
+
+
+class Chats(Flag):
+    """Where a command or an action works."""
+
+    PRIVATE = auto()
+    GROUP = auto()
+    BOTH = PRIVATE | GROUP
 
 
 @dataclass(frozen=True)
@@ -56,11 +68,13 @@ class Action:
 
     handler: Handler
     usage: Usage = field(default_factory=Usage)
+    # `None` means where the command works.
+    works_in: Chats | None = None
 
 
 @dataclass(frozen=True)
 class Command:
-    """A command that works. The menu and the reply to `/start` show the description."""
+    """A command that works. The menus and the reply to `/start` show the description."""
 
     name: str
     description: str
@@ -68,20 +82,41 @@ class Command:
     parse: Callable[[str, Sequence[str]], CommandDraft]
     # Every command has `None`, which is the command without an action.
     actions: Mapping[str | None, Action]
+    # Where each action works that doesn't say it itself.
+    works_in: Chats = Chats.PRIVATE
+    # Answers in a group chat when what was typed doesn't work there. With `None`, the bot drops it.
+    group_fallback: Handler | None = point_to_private_chat
 
     def read(self, text: str) -> CommandDraft:
         """Read the text after the command word."""
         return self.parse(text, [action for action in self.actions if action is not None])
 
-    def usage(self) -> CommandUsage:
-        """Say how to type the command."""
-        usages = {name: action.usage for name, action in self.actions.items()}
-        return CommandUsage(f"/{self.name}", usages)
+    def actions_in(self, chat: Chats) -> dict[str | None, Action]:
+        """Give the actions that work in this kind of chat."""
+        return {
+            name: action
+            for name, action in self.actions.items()
+            if chat in (self.works_in if action.works_in is None else action.works_in)
+        }
+
+    def works(self, draft: CommandDraft, chat: Chats) -> bool:
+        """Say if the action works in this kind of chat.
+
+        One that the command doesn't have gets the usage reply wherever any action works.
+        """
+        actions = self.actions_in(chat)
+        return bool(actions) if draft.has_unknown_action else draft.action in actions
+
+    def usage_in(self, chat: Chats, bot_username: str | None = None) -> CommandUsage:
+        """Say how to type the command in this kind of chat. In a group chat, it names the bot."""
+        typed = f"/{self.name}@{bot_username}" if bot_username else f"/{self.name}"
+        usages = {name: action.usage for name, action in self.actions_in(chat).items()}
+        return CommandUsage(typed, usages)
 
 
-# A ticket that makes a command or an action work adds it here, and nowhere else. The menu of the
-# private chat and the reply to `/start` show this list, in this order, so it must never name a
-# command that doesn't work yet.
+# A ticket that makes a command or an action work adds it here, and nowhere else. The menus and the
+# reply to `/start` show this list, in this order, so it must never name a command that doesn't
+# work yet. The first handler drops every command in a group chat that isn't here (ADR 0008).
 COMMANDS: tuple[Command, ...] = (
     Command(
         "expense",
@@ -96,6 +131,7 @@ COMMANDS: tuple[Command, ...] = (
                 ),
             )
         },
+        group_fallback=None,
     ),
     Command(
         "transfer",
@@ -150,10 +186,23 @@ COMMANDS: tuple[Command, ...] = (
 )
 
 
+def commands_in(chat: Chats, commands: Iterable[Command]) -> list[Command]:
+    """List the commands that have something to do in this kind of chat."""
+    return [command for command in commands if command.actions_in(chat)]
+
+
 def list_commands(commands: Iterable[Command]) -> str:
-    """Name each of these commands, with its description."""
-    lines = [f"/{command.name} - {command.description}" for command in commands]
+    """Name each command that works in the private chat, with its description."""
+    in_private_chat = commands_in(Chats.PRIVATE, commands)
+    lines = [f"/{command.name} - {command.description}" for command in in_private_chat]
     return "\n".join(["These commands work:", "", *lines])
+
+
+_CHATS: dict[str, Chats] = {
+    ChatType.PRIVATE: Chats.PRIVATE,
+    ChatType.GROUP: Chats.GROUP,
+    ChatType.SUPERGROUP: Chats.GROUP,
+}
 
 
 def read_command(message: Message, commands: Iterable[Command]) -> dict[str, Any]:
@@ -163,12 +212,14 @@ def read_command(message: Message, commands: Iterable[Command]) -> dict[str, Any
     """
     text = message.text or ""
     typed = match_command(text)
-    if message.chat.type != ChatType.PRIVATE or typed is None:
+    chat = _CHATS.get(message.chat.type)
+    command = next((each for each in commands if typed and typed[1] == each.name), None)
+    if typed is None or chat is None or command is None:
         return {}
-    for command in commands:
-        if typed[1] == command.name:
-            return {"draft": command.read(text[typed.end() :]), "command": command}
-    return {}
+    draft = command.read(text[typed.end() :])
+    if chat is Chats.GROUP and command.group_fallback is None and not command.works(draft, chat):
+        return {}
+    return {"draft": draft, "command": command, "chat": chat}
 
 
 def commands_router() -> Router:
@@ -182,19 +233,36 @@ async def answer_command(
     message: Message,
     draft: CommandDraft,
     command: Command,
+    chat: Chats,
+    bot: Bot,
     event_from_user: User,
     backend: BackendClient,
     clock: Callable[[], datetime],
 ) -> None:
-    """Run the handler of the command, and reply with what it returns."""
-    actor = actor_of(event_from_user)
-    call = CommandCall(draft, message, actor, clock, backend, command.usage())
-    if draft.problems:
-        await message.answer(call.usage_reply())
-        return
+    """Reply with what the handler of the action returns, or say why it doesn't run."""
+    in_group = chat is Chats.GROUP
+    # The bot learned its username at startup, so this calls Telegram only in a test.
+    usage = command.usage_in(chat, (await bot.me()).username if in_group else None)
+    call = CommandCall(draft, message, actor_of(event_from_user), clock, backend, bot, usage)
+    reply = await _reply_to(call, command, chat)
+    if isinstance(reply, str):
+        reply = Reply(reply)
+    # Several people can write in a group chat, so there the answer points at the command.
+    send = message.reply if in_group else message.answer
+    await send(reply.text, reply_markup=reply.markup)
+
+
+async def _reply_to(call: CommandCall[Any], command: Command, chat: Chats) -> str | Reply:
+    if command.works(call.draft, chat):
+        if call.draft.problems:
+            return call.usage_reply()
+        handler = command.actions[call.draft.action].handler
+    elif chat is Chats.GROUP and command.group_fallback is not None:
+        handler = command.group_fallback
+    else:
+        return GROUP_ONLY
     try:
-        reply = await command.actions[draft.action].handler(call)
+        return await handler(call)
     except BackendError as error:
         logger.warning("A command failed", exc_info=True, extra={"backend_code": error.code})
-        reply = BACKEND_FAILED
-    await message.answer(reply)
+        return BACKEND_FAILED

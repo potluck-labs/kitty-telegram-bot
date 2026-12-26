@@ -122,6 +122,11 @@ class CommandDraft(BaseModel):
     action: str | None = None
     problems: tuple[DraftProblem, ...] = ()
 
+    @property
+    def has_unknown_action(self) -> bool:
+        """Say if someone typed an action that the command doesn't have."""
+        return any(problem.kind is CommandProblemKind.UNKNOWN_ACTION for problem in self.problems)
+
     def __repr_args__(self) -> Iterable[tuple[str | None, Any]]:
         """Show only the problems, so no log line shows what was typed."""
         yield "problems", self.problems

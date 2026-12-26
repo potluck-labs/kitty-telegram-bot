@@ -19,7 +19,6 @@ from kitty_bot.command_list import (
 from kitty_bot.commands import names_another_bot
 from kitty_bot.edited_commands import edited_commands_router, is_edit_to_answer
 from kitty_bot.privacy_notice import AgreeToNewNotice, privacy_notice_router
-from kitty_bot.private_only import is_private_only_in_group, private_only_router
 from kitty_bot.sign_up import (
     AgreeToSignUp,
     AgreeToSignUpForCommand,
@@ -34,20 +33,16 @@ BUTTON_DATA = (AgreeToSignUp, AgreeToSignUpForCommand, AgreeToNewNotice)
 def bot_acts_on(update: Update, commands: Iterable[Command]) -> bool:
     """Say if the bot does something with this update. It drops every other one (ADR 0008).
 
-    A ticket that adds a handler adds its updates here. A command in the private chat needs
-    nothing here (see command_list.py).
+    A ticket that adds a handler adds its updates here. A command needs nothing here
+    (see command_list.py).
     """
     if update.callback_query is not None:
         return any(is_tap_with(data_type, update.callback_query) for data_type in BUTTON_DATA)
     if update.edited_message is not None:
-        return is_edit_to_answer(update.edited_message)
+        return is_edit_to_answer(update.edited_message, commands)
     if update.message is None:
         return False
-    return (
-        is_private_start(update.message)
-        or bool(read_command(update.message, commands))
-        or is_private_only_in_group(update.message)
-    )
+    return is_private_start(update.message) or bool(read_command(update.message, commands))
 
 
 class FirstHandler(BaseMiddleware):
@@ -101,6 +96,5 @@ def build_dispatcher(
         privacy_notice_router(),
         edited_commands_router(),
         commands_router(),
-        private_only_router(),
     )
     return dispatcher
