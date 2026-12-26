@@ -3,6 +3,7 @@
 import re
 
 from aiogram import Bot
+from aiogram.enums import ChatType
 from aiogram.types import Message
 
 _COMMAND = re.compile(r"/(\w+)(?:@(\w+))?(?!\S)", re.ASCII)
@@ -17,6 +18,11 @@ def command_name(message: Message) -> str | None:
     """Return `expense` for `/expense 12` and `/expense@some_bot 12`, or None for other text."""
     command = match_command(message.text or "")
     return command[1] if command else None
+
+
+def is_in_group_chat(message: Message) -> bool:
+    """Say if this message is in a group chat of either kind that Telegram has."""
+    return message.chat.type in {ChatType.GROUP, ChatType.SUPERGROUP}
 
 
 async def names_another_bot(message: Message, bot: Bot) -> bool:

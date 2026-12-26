@@ -1,10 +1,9 @@
 """The commands that work only in the private chat, and the answer to them in a group chat."""
 
 from aiogram import Bot, Router
-from aiogram.enums import ChatType
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
-from kitty_bot.commands import command_name
+from kitty_bot.commands import command_name, is_in_group_chat
 
 PRIVATE_ONLY = frozenset({"transfer", "income", "account", "timezone"})
 REPLY = "This command works only in our private chat. Nothing was recorded."
@@ -12,8 +11,7 @@ REPLY = "This command works only in our private chat. Nothing was recorded."
 
 def is_private_only_in_group(message: Message) -> bool:
     """Say if this is a command in a group chat that works only in the private chat."""
-    in_group = message.chat.type in {ChatType.GROUP, ChatType.SUPERGROUP}
-    return in_group and command_name(message) in PRIVATE_ONLY
+    return is_in_group_chat(message) and command_name(message) in PRIVATE_ONLY
 
 
 def private_only_router() -> Router:
