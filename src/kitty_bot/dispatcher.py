@@ -18,6 +18,7 @@ from kitty_bot.command_list import (
 )
 from kitty_bot.commands import names_another_bot
 from kitty_bot.edited_commands import edited_commands_router, is_edit_to_answer
+from kitty_bot.group_expense import group_expense_router, is_expense_in_group
 from kitty_bot.privacy_notice import AgreeToNewNotice, privacy_notice_router
 from kitty_bot.sign_up import (
     AgreeToSignUp,
@@ -42,7 +43,11 @@ def bot_acts_on(update: Update, commands: Iterable[Command]) -> bool:
         return is_edit_to_answer(update.edited_message, commands)
     if update.message is None:
         return False
-    return is_private_start(update.message) or bool(read_command(update.message, commands))
+    return (
+        is_private_start(update.message)
+        or bool(read_command(update.message, commands))
+        or is_expense_in_group(update.message)
+    )
 
 
 class FirstHandler(BaseMiddleware):
@@ -96,5 +101,6 @@ def build_dispatcher(
         privacy_notice_router(),
         edited_commands_router(),
         commands_router(),
+        group_expense_router(),
     )
     return dispatcher

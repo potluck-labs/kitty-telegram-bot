@@ -63,29 +63,31 @@ def category(name: str) -> dict[str, object]:
     return {"id": str(uuid5(NAMESPACE_OID, name)), "name": name}
 
 
+FLAT_GROUP_MEMBERS: list[dict[str, object]] = [
+    {
+        "id": ANAS_FLAT_MEMBER_ID,
+        "name": "Ana",
+        "username": "ana_berlin",
+        "is_me": True,
+        "is_placeholder": False,
+    },
+    {
+        "id": BENS_FLAT_MEMBER_ID,
+        "name": "Ben",
+        "username": "ben_lisbon",
+        "is_me": False,
+        "is_placeholder": False,
+    },
+]
+
 # A Group of Ana and Ben. `DIRECTORY` has only the Personal Group.
 FLAT_GROUP: dict[str, object] = {
     "id": FLAT_GROUP_ID,
     "name": "Flat 3B",
     "is_personal": False,
     "has_chat": False,
-    "members": [
-        {
-            "id": ANAS_FLAT_MEMBER_ID,
-            "name": "Ana",
-            "username": "ana_berlin",
-            "is_me": True,
-            "is_placeholder": False,
-        },
-        {
-            "id": BENS_FLAT_MEMBER_ID,
-            "name": "Ben",
-            "username": "ben_lisbon",
-            "is_me": False,
-            "is_placeholder": False,
-        },
-    ],
-    "categories": [category("Rent")],
+    "members": FLAT_GROUP_MEMBERS,
+    "categories": [category("Rent"), category("Groceries")],
 }
 
 

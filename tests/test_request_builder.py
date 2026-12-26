@@ -12,7 +12,7 @@ from kitty_bot.channel_api.models import (
     DirectoryMember,
     Id,
 )
-from kitty_bot.drafts import ExpenseDraft, IncomeDraft, TransferDraft
+from kitty_bot.drafts import ExpenseDraft, IncomeDraft, SplitDraft, SplitKind, TransferDraft
 from kitty_bot.request_builder import ExpenseParts, build_expense, build_income, build_transfer
 
 HAPPENED_AT = datetime(2026, 11, 20, 17, 30, tzinfo=UTC)
@@ -109,6 +109,52 @@ def test_an_expense_draft_becomes_a_request(
         "happened_at": "2026-11-20T17:30:00Z",
         "origin_chat_id": "5550001",
     }
+
+
+BENS_ID = "01890a5d-ac96-774b-bcce-b302099a805d"
+BEN = DirectoryMember(
+    id=Id(UUID(BENS_ID)), name="Ben", username="ben_lisbon", is_me=False, is_placeholder=False
+)
+
+
+# `/expense` refuses a Split with another Member until milestone 4, so no whole update gets here.
+@pytest.mark.parametrize(
+    ("split", "body"),
+    [
+        pytest.param(None, {"kind": "equal", "member_ids": [BENS_ID, MEMBER_ID]}, id="no split"),
+        pytest.param(
+            SplitDraft(kind=SplitKind.EXACT, members=("@ben", "me"), numbers=(1690, 2000)),
+            {
+                "kind": "exact",
+                "shares": [
+                    {"member_id": BENS_ID, "amount": 1690},
+                    {"member_id": MEMBER_ID, "amount": 2000},
+                ],
+            },
+            id="exact",
+        ),
+        pytest.param(
+            SplitDraft(kind=SplitKind.PERCENT, members=("@ben", "me"), numbers=(40, 60)),
+            {
+                "kind": "percent",
+                "shares": [
+                    {"member_id": BENS_ID, "percent": 40},
+                    {"member_id": MEMBER_ID, "percent": 60},
+                ],
+            },
+            id="percent",
+        ),
+    ],
+)
+def test_each_member_of_a_split_keeps_their_number(
+    split: SplitDraft | None, body: dict[str, object]
+) -> None:
+    draft = ExpenseDraft(amount=3690, category="gro", split=split)
+    parts = ExpenseParts(PERSONAL, GROCERIES, ANA, [BEN, ANA], None, HAPPENED_AT)
+
+    request = build_expense(draft, parts, 5550001)
+
+    assert request.model_dump(mode="json", exclude_none=True)["split"] == body
 
 
 @pytest.mark.parametrize(
