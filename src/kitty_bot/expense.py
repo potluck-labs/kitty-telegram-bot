@@ -63,6 +63,11 @@ async def record_expense(call: CommandCall[ExpenseDraft]) -> str:
     return await record(call, request, replies_by_code)
 
 
+async def say_that_shared_expenses_wait(_: CommandCall[ExpenseDraft]) -> str:
+    """Answer in a group chat, where every Expense would be a shared one."""
+    return SHARED_NOT_YET
+
+
 def _look_up(
     call: CommandCall[ExpenseDraft], directory: Directory
 ) -> ExpenseParts | list[DraftProblem]:

@@ -31,7 +31,7 @@ from kitty_bot.backend import BackendClient, BackendError
 from kitty_bot.command_call import CommandCall, Reply
 from kitty_bot.commands import match_command
 from kitty_bot.drafts import AccountAction, CommandDraft
-from kitty_bot.expense import record_expense
+from kitty_bot.expense import record_expense, say_that_shared_expenses_wait
 from kitty_bot.income import record_income
 from kitty_bot.parser import (
     parse_account,
@@ -84,8 +84,9 @@ class Command:
     actions: Mapping[str | None, Action]
     # Where each action works that doesn't say it itself.
     works_in: Chats = Chats.PRIVATE
-    # Answers in a group chat when what was typed doesn't work there. With `None`, the bot drops it.
-    group_fallback: Handler | None = point_to_private_chat
+    # Answers in a group chat when what was typed doesn't work there, whatever its problems are.
+    # The menu of group chats leaves out a command that has only this answer there.
+    group_fallback: Handler = point_to_private_chat
 
     def read(self, text: str) -> CommandDraft:
         """Read the text after the command word."""
@@ -131,7 +132,7 @@ COMMANDS: tuple[Command, ...] = (
                 ),
             )
         },
-        group_fallback=None,
+        group_fallback=say_that_shared_expenses_wait,
     ),
     Command(
         "transfer",
@@ -216,10 +217,7 @@ def read_command(message: Message, commands: Iterable[Command]) -> dict[str, Any
     command = next((each for each in commands if typed and typed[1] == each.name), None)
     if typed is None or chat is None or command is None:
         return {}
-    draft = command.read(text[typed.end() :])
-    if chat is Chats.GROUP and command.group_fallback is None and not command.works(draft, chat):
-        return {}
-    return {"draft": draft, "command": command, "chat": chat}
+    return {"draft": command.read(text[typed.end() :]), "command": command, "chat": chat}
 
 
 def commands_router() -> Router:
@@ -257,7 +255,7 @@ async def _reply_to(call: CommandCall[Any], command: Command, chat: Chats) -> st
         if call.draft.problems:
             return call.usage_reply()
         handler = command.actions[call.draft.action].handler
-    elif chat is Chats.GROUP and command.group_fallback is not None:
+    elif chat is Chats.GROUP:
         handler = command.group_fallback
     else:
         return GROUP_ONLY
