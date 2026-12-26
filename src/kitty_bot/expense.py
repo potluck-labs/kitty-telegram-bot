@@ -3,7 +3,6 @@
 from kitty_bot.channel_api.models import Directory, DirectoryGroup, DirectoryMember
 from kitty_bot.command_call import CommandCall
 from kitty_bot.drafts import (
-    CommandProblemKind,
     DraftProblem,
     ExpenseDraft,
     SplitDraft,
@@ -24,6 +23,9 @@ from kitty_bot.resolver import (
 )
 from kitty_bot.usage import HOW_A_SPLIT_ADDS_UP, HOW_TO_TYPE_A_PERCENTAGE, usage_reply
 
+# The backend can't record an Expense of several Members until milestone 4.
+SHARED_NOT_YET = "Kitty can't record shared Expenses yet."
+
 # The bot checks these three itself, so the backend refuses one only if the two disagree.
 _SPLIT_REPLIES = {
     "split_does_not_add_up": f"The Split doesn't add up. {HOW_A_SPLIT_ADDS_UP}",
@@ -39,6 +41,8 @@ async def record_expense(call: CommandCall[ExpenseDraft]) -> str:
     parts = _look_up(call, directory)
     if isinstance(parts, list):
         return usage_reply(draft, *parts)
+    if not all(member.is_me for member in (parts.payer, *parts.split_members)):
+        return SHARED_NOT_YET
 
     category, group = parts.category.name, parts.group.name
     replies_by_code = _SPLIT_REPLIES | {
@@ -72,7 +76,7 @@ def _look_up(
         # Without a Group there are no Categories and no Members to search.
         return problems_in(group, account, happened_at)
     category = find_category(group, required(draft.category))
-    payer = own_member(group) if draft.payer is None else _find_payer(group, draft.payer)
+    payer = own_member(group) if draft.payer is None else find_member(group, draft.payer)
     split_members = (
         group.members if draft.split is None else _find_split_members(group, draft.split)
     )
@@ -92,14 +96,6 @@ def _typed_names(draft: ExpenseDraft) -> list[str]:
     payer = [] if draft.payer is None else [draft.payer]
     in_split = [] if draft.split is None else draft.split.members
     return [*payer, *in_split]
-
-
-def _find_payer(group: DirectoryGroup, name: str) -> DirectoryMember | DraftProblem:
-    """Find the Member that `by:` names. Until milestone 4, only the sender can be the Payer."""
-    payer = find_member(group, name)
-    if isinstance(payer, DraftProblem) or payer.is_me:
-        return payer
-    return DraftProblem(kind=CommandProblemKind.ANOTHER_MEMBER_PAID, input=name)
 
 
 def _find_split_members(

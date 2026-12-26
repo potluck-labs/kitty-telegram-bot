@@ -12,6 +12,7 @@ from aiogram.types import TelegramObject, Update
 from kitty_bot.backend import BackendClient
 from kitty_bot.commands import names_another_bot
 from kitty_bot.edited_commands import edited_commands_router, is_edit_to_answer
+from kitty_bot.group_expense import group_expense_router, is_expense_in_group
 from kitty_bot.privacy_notice import AgreeToNewNotice, privacy_notice_router
 from kitty_bot.private_commands import (
     PRIVATE_CHAT_COMMANDS,
@@ -46,6 +47,7 @@ def bot_acts_on(update: Update, commands: Iterable[PrivateCommand]) -> bool:
     return (
         is_private_start(update.message)
         or bool(read_private_command(update.message, commands))
+        or is_expense_in_group(update.message)
         or is_private_only_in_group(update.message)
     )
 
@@ -101,6 +103,7 @@ def build_dispatcher(
         privacy_notice_router(),
         edited_commands_router(),
         private_commands_router(),
+        group_expense_router(),
         private_only_router(),
     )
     return dispatcher

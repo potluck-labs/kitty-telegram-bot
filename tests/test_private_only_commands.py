@@ -58,8 +58,6 @@ async def test_a_private_only_command_in_a_group_chat_gets_a_button_to_the_priva
     "text",
     [
         "/account@other_bot",
-        "/expense 12 groceries",
-        "/expense@kitty_test_bot 12 groceries",
         "/accounts",
         "our /account",
     ],
