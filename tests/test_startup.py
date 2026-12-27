@@ -58,6 +58,7 @@ async def test_privacy_mode_off_stops_the_bot(
 
     assert exit_code != 0
     assert [type(call) for call in telegram.calls] == [GetMe]
+    assert backend.calls == []
     [reason] = logs.messages("ERROR")
     assert "privacy mode" in reason
 
@@ -74,7 +75,7 @@ async def test_the_bot_polls_when_its_contract_equals_the_backends(
         SetMyCommands,
         GetUpdates,
     ]
-    assert backend.calls == ["getHealth"]
+    assert backend.calls == ["getHealth", "leaseNotifications"]
     assert {line["level"] for line in logs.lines()} == {"INFO"}
 
 
@@ -166,7 +167,9 @@ async def test_a_backend_that_does_not_answer_logs_a_warning_and_the_bot_starts(
     assert await start_and_stop(bot, telegram, backend) == 0
 
     assert GetUpdates in [type(call) for call in telegram.calls]
-    assert len(logs.messages("WARNING")) == 1
+    # The first pull of Notifications fails too.
+    [warning, _] = logs.messages("WARNING")
+    assert warning == "The backend gave no usable answer to GET /health"
 
 
 async def test_a_backend_without_its_database_logs_a_warning_and_the_bot_starts(

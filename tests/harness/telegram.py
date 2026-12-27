@@ -22,7 +22,11 @@ class FakeTelegram(BaseSession):
         self._answers: dict[type[TelegramMethod[Any]], object] = {}
         self._refusals: dict[type[TelegramMethod[Any]], str] = {}
         self._failures: dict[type[TelegramMethod[Any]], Exception] = {}
+        self._send_errors: dict[str, list[Exception]] = {}
+        self._takes_messages = asyncio.Event()
+        self._takes_messages.set()
         self._updates: list[Update] = []
+        self._has_updates = asyncio.Event()
         self.answer(GetMe, bot_user(can_read_all_group_messages=False))
         self.answer(SetMyCommands, True)
 
@@ -38,9 +42,21 @@ class FakeTelegram(BaseSession):
         """Make one Bot API method raise what aiogram raises when it gets no usable answer."""
         self._failures[method] = error
 
+    def fail_sends(self, chat_id: str, *errors: Exception) -> None:
+        """Fail one message to this chat with each of these, and then take the next ones."""
+        self._send_errors.setdefault(chat_id, []).extend(errors)
+
+    def hold_messages(self) -> None:
+        """Leave each message without an answer until `take_messages`."""
+        self._takes_messages.clear()
+
+    def take_messages(self) -> None:
+        self._takes_messages.set()
+
     def deliver(self, update: Update) -> None:
-        """Give the bot this update the next time it polls."""
+        """Give the bot this update with its current poll, or with the next one."""
         self._updates.append(update)
+        self._has_updates.set()
 
     async def make_request[T](
         self, bot: Bot, method: TelegramMethod[T], timeout: int | None = None
@@ -54,17 +70,21 @@ class FakeTelegram(BaseSession):
             raise self._failures[type(method)]
         if isinstance(method, GetUpdates):
             return cast(T, await self._long_poll())
+        if isinstance(method, SendMessage):
+            await self._takes_messages.wait()
+            if errors := self._send_errors.get(str(method.chat_id)):
+                raise errors.pop(0)
         if type(method) not in self._answers:
             raise AssertionError(f"The test sets no answer for {type(method).__name__}")
         return cast(T, self._answers[type(method)])
 
     async def _long_poll(self) -> list[Update]:
-        if self._updates:
-            updates, self._updates = self._updates, []
-            return updates
-        self.idle.set()
-        await asyncio.Event().wait()
-        raise AssertionError("unreachable")
+        if not self._updates:
+            self.idle.set()
+            await self._has_updates.wait()
+        updates, self._updates = self._updates, []
+        self._has_updates.clear()
+        return updates
 
     async def close(self) -> None:
         pass
