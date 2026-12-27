@@ -1,4 +1,4 @@
-"""Whole updates with `/group` in a group chat, which shows the Group of that chat.
+"""Whole updates with `/group` in a group chat, which is about the Group of that chat.
 
 `test_group_chat_rules.py` has the test of `/group` from an anonymous admin.
 """
@@ -146,7 +146,8 @@ async def test_in_with_another_name_points_to_the_private_chat(
     assert sent_to_group(telegram).text == (
         f'"{typed}" is not the Group of this chat. Here you can manage only Flat 3B.'
         " For another Group, send the command in our private chat.\n\n"
-        "Usage: /group@kitty_test_bot [in:]\nExample: /group@kitty_test_bot in:flat-3b"
+        "Usage:\n/group@kitty_test_bot [in:]\n/group@kitty_test_bot invite [in:]\n"
+        "Example: /group@kitty_test_bot invite in:flat-3b"
     )
     assert logs.getvalue() == ""
 
@@ -188,6 +189,56 @@ async def test_group_from_a_sender_who_must_agree_first_points_to_the_private_ch
     assert links(reply) == [(label, "https://t.me/kitty_test_bot")]
 
 
+# Everyone in the chat reads the reply, so only a button holds the Join link there.
+async def test_group_invite_posts_the_join_button_of_the_linked_group(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
+) -> None:
+    backend.answer_chat(chat_link("Flat 3B"))
+    backend.answer_directory(more_groups=[FLAT_GROUP, LISBON_GROUP])
+    backend.answer_invite_code("Zx9_q-Flat")
+
+    await send("/group@kitty_test_bot invite", bot, backend, TELEGRAM_GROUP)
+
+    assert backend.calls == ["getChat", "getDirectory", "getInviteCode"]
+    reply = sent_to_group(telegram)
+    assert reply.text == "To join Flat 3B, tap the button."
+    assert links(reply) == [("Join", "https://t.me/kitty_test_bot?start=Zx9_q-Flat")]
+    assert logs.getvalue() == ""
+
+
+async def test_group_invite_gives_no_code_to_a_user_who_is_not_a_member(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
+) -> None:
+    backend.answer_chat(chat_link("Flat 3B"))
+    backend.answer_directory(more_groups=[LISBON_GROUP])
+
+    await send("/group@kitty_test_bot invite", bot, backend, TELEGRAM_GROUP)
+
+    assert backend.calls == ["getChat", "getDirectory"]
+    reply = sent_to_group(telegram)
+    assert reply.text == "You aren't a Member of this Group. Ask a Member for the Join button."
+    assert reply.reply_markup is None
+    assert logs.getvalue() == ""
+
+
+async def test_group_invite_new_in_a_group_chat_gets_the_usage_reply_without_an_invite_code(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    backend.answer_chat(chat_link("Flat 3B"))
+    backend.answer_directory(more_groups=[FLAT_GROUP])
+
+    await send("/group@kitty_test_bot invite new", bot, backend, TELEGRAM_GROUP)
+
+    assert backend.calls == []
+    reply = sent_to_group(telegram)
+    assert reply.text.startswith('The command has no place for "new".')
+    assert reply.text.endswith(
+        "\n\nUsage: /group@kitty_test_bot invite [in:]"
+        "\nExample: /group@kitty_test_bot invite in:flat-3b"
+    )
+    assert reply.reply_markup is None
+
+
 async def test_group_new_in_a_group_chat_points_to_the_private_chat(
     bot: Bot, telegram: FakeTelegram, backend: FakeBackend
 ) -> None:
@@ -204,6 +255,7 @@ async def test_an_action_that_does_not_work_yet_gets_the_usage_reply(
 
     assert backend.calls == []
     assert sent_to_group(telegram).text == (
-        '"leave" is not something /group@kitty_test_bot does.\n\n'
-        "Usage: /group@kitty_test_bot [in:]\nExample: /group@kitty_test_bot in:flat-3b"
+        '"leave" is not something /group@kitty_test_bot does. Its action is invite.\n\n'
+        "Usage:\n/group@kitty_test_bot [in:]\n/group@kitty_test_bot invite [in:]\n"
+        "Example: /group@kitty_test_bot invite in:flat-3b"
     )

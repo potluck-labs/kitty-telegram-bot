@@ -166,6 +166,11 @@ def test_a_wrong_expense_has_one_problem(text: str, problem: DraftProblem) -> No
             "/group new Lisbon  trip",
             GroupDraft(action=GroupAction.NEW, new_name="Lisbon trip"),
         ),
+        ("/group invite", GroupDraft(action=GroupAction.INVITE)),
+        (
+            "/group invite in:Lisbon trip",
+            GroupDraft(action=GroupAction.INVITE, group="Lisbon trip"),
+        ),
         (
             "/group new Trip in:flat",
             GroupDraft(action=GroupAction.NEW, new_name="Trip in:flat"),
