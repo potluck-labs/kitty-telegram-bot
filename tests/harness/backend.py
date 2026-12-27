@@ -382,6 +382,21 @@ def member_joined(
     )
 
 
+def chat_linked(
+    member_name: str, group_name: str, *, chat_title: str = "Flat 3B", chat: str
+) -> dict[str, object]:
+    """Build a `chat_linked` Notification, which goes to the chat that was linked."""
+    return notification(
+        "chat_linked",
+        {
+            "group": {"id": FLAT_GROUP_ID, "name": group_name},
+            "chat_title": chat_title,
+            "linked_by": {"id": ANAS_FLAT_MEMBER_ID, "name": member_name},
+        },
+        chat=chat,
+    )
+
+
 def notification(
     type_name: str, data: dict[str, object], *, user: str | None = None, chat: str | None = None
 ) -> dict[str, object]:
