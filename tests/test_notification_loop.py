@@ -869,7 +869,8 @@ async def test_a_renewal_that_keeps_failing_holds_up_no_acks_pulls_or_later_leas
         member_joined(user=BEN),
         member_joined(user=CARA),
     )
-    for chat_id in (CHAT_ID, ANA, CARA):
+    telegram.fail_sends(CHAT_ID, too_fast(296))
+    for chat_id in (ANA, CARA):
         telegram.fail_sends(chat_id, too_fast(1000))
     backend.queue_notifications(to_chat)
     backend.fail_renewals(*no_answers(1000))
@@ -883,9 +884,14 @@ async def test_a_renewal_that_keeps_failing_holds_up_no_acks_pulls_or_later_leas
         await let_pass(hand_time, 4)
         assert backend.acks == [(to_ben["id"], "delivered")]
 
+        # The chat gets its one just before the lease ends, and the same call goes on for Ana's.
+        await let_pass(hand_time, 146)
+        assert backend.acks[-1] == (to_chat["id"], "delivered")
+        assert set(renewal_keys(backend)) == {1}
+
         # Now the lease to Cara ends soon too. Another body needs another key.
-        await let_pass(hand_time, 152)
-        assert backend.writes[-1].body == {"ids": [to_chat["id"], to_ana["id"], to_cara["id"]]}
+        await let_pass(hand_time, 6)
+        assert backend.writes[-1].body == {"ids": [to_ana["id"], to_cara["id"]]}
         assert set(renewal_keys(backend)) == {1, 2}
 
 
@@ -952,7 +958,7 @@ async def test_a_notification_that_moves_to_another_chat_during_a_wait_is_sent_o
     assert backend.acks == [(to_chat["id"], "delivered")]
 
 
-async def test_a_lease_that_is_renewed_at_the_last_moment_still_leads_to_a_delivery(
+async def test_a_renewal_whose_answer_comes_after_the_lease_still_leads_to_one_delivery(
     bot: Bot, telegram: FakeTelegram, backend: FakeBackend, hand_time: TimeByHand
 ) -> None:
     to_chat = member_joined(chat=CHAT_ID)
@@ -964,14 +970,98 @@ async def test_a_lease_that_is_renewed_at_the_last_moment_still_leads_to_a_deliv
         await let_pass(hand_time, 296)
         backend.hold_next_renewal()
         await hand_time.move(2)
-        # The backend renews the lease in time, and Telegram's wait ends before its answer comes.
+        # The backend renews the lease in time, at 298 seconds. The bot can't know that, because the
+        # answer comes only when the old lease has run out. So it waits for a pull.
         await hand_time.move(3)
-        assert len(sent(telegram)) == 1
         backend.answer_held_renewal()
+        await let_the_bot_act()
+        await let_pass(hand_time, 296)
+        assert len(sent(telegram)) == 1
         await let_pass(hand_time, 4)
 
     assert sent(telegram) == [(CHAT_ID, "Ben joined Flat 3B")] * 2
     assert backend.acks == [(to_chat["id"], "delivered")]
+
+
+async def test_a_notification_whose_renewal_came_too_late_goes_out_before_a_newer_one(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, hand_time: TimeByHand
+) -> None:
+    first, later = member_joined("Ben", chat=CHAT_ID), member_joined("Cara", chat=CHAT_ID)
+    backend.queue_notifications(first)
+    telegram.fail_sends(CHAT_ID, too_fast(200))
+
+    async with running_loop(bot, backend, hand_time):
+        # The first pull took 5 seconds to get to the backend, so each lease ends later there.
+        backend.clock = lambda: hand_time.clock() - 5
+        await let_pass(hand_time, 100)
+        backend.queue_notifications(later)
+        backend.fail_renewals(*no_answers(74))
+        telegram.fail_sends(CHAT_ID, too_fast(110))
+        await let_pass(hand_time, 196)
+        backend.delay_next_renewal()
+        await hand_time.move(2)
+        # The backend renews the lease from now on, which is too late for the bot.
+        await hand_time.move(5)
+        backend.answer_held_renewal()
+        await let_the_bot_act()
+        await let_pass(hand_time, 298)
+        assert [text for _, text in sent(telegram)] == ["Ben joined Flat 3B"] * 2
+        await let_pass(hand_time, 4)
+
+    assert [text for _, text in sent(telegram)[2:]] == ["Ben joined Flat 3B", "Cara joined Flat 3B"]
+    assert backend.acks == [(first["id"], "delivered"), (later["id"], "delivered")]
+
+
+async def test_a_retried_renewal_does_not_bring_back_what_a_second_puller_has_by_now(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, hand_time: TimeByHand
+) -> None:
+    to_chat, to_ana = member_joined(chat=CHAT_ID), member_joined(user=ANA)
+    backend.queue_notifications(to_chat)
+    telegram.fail_sends(CHAT_ID, too_fast(310))
+    telegram.fail_sends(ANA, too_fast(1000))
+
+    async with running_loop(bot, backend, hand_time):
+        await let_pass(hand_time, 100)
+        backend.queue_notifications(to_ana)
+        backend.fail_renewals(*no_answers(76))
+        await let_pass(hand_time, 198)
+        assert backend.writes[-1].body == {"ids": [to_chat["id"], to_ana["id"]]}
+        # The first lease runs out, and the other process pulls before the bot does.
+        backend.fail_pulls(*no_answers(1))
+        await hand_time.move(2)
+        backend.lease_to_second_puller(to_chat)
+        await let_pass(hand_time, 100)
+        # Only the other process sends and acks it now.
+        assert [chat for chat, _ in sent(telegram)] == [CHAT_ID, ANA]
+        assert backend.acks == []
+        # The lease to Ana goes on. Without the lost one, it is another call.
+        assert backend.writes[-1].body == {"ids": [to_ana["id"]]}
+        assert renewal_keys(backend) == [1] * 75 + [2] * 2
+
+
+async def test_a_late_renewal_does_not_bring_back_what_a_second_puller_has_by_now(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, hand_time: TimeByHand
+) -> None:
+    to_chat = member_joined(chat=CHAT_ID)
+    backend.queue_notifications(to_chat)
+    telegram.fail_sends(CHAT_ID, too_fast(310))
+
+    async with running_loop(bot, backend, hand_time):
+        backend.fail_renewals(*no_answers(74))
+        await let_pass(hand_time, 296)
+        backend.delay_next_renewal()
+        await hand_time.move(2)
+        # The bot asks in time, but the other process pulls before the backend gets that call. So
+        # the backend renews the lease of the other process, and tells the bot that it did.
+        await hand_time.move(3)
+        backend.lease_to_second_puller(to_chat)
+        backend.answer_held_renewal()
+        await let_the_bot_act()
+        await let_pass(hand_time, 200)
+
+    assert len(sent(telegram)) == 1
+    assert backend.acks == []
+    assert renewal_keys(backend) == [1] * 75
 
 
 async def test_a_recipient_that_keeps_failing_does_not_hold_up_the_others(

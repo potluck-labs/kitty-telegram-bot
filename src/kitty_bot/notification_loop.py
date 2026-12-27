@@ -3,11 +3,12 @@
 One loop renews leases, acks, pulls, and waits. Each recipient has a sender of their own, so one
 whom Telegram keeps failing for, or asks the bot to wait for, holds up nobody else.
 
-The loop holds every Notification that isn't delivered yet, in the order the backend gave them, and
-renews their leases. A sender only ever sends the oldest one of its recipient. If the bot loses the
-lease of that one, the sender waits until a later pull brings it back, so a newer one never
-overtakes it. A lease is lost when the backend says so or when it runs out. The loop also
-holds every ack until the backend takes it, so a Notification that was sent and comes back is
+The loop holds every Notification that isn't delivered yet, in the order the backend gave them. It
+renews their leases, except those of a chat after a failure that a wait doesn't cure. A sender only
+ever sends the oldest one of its recipient. If the bot loses the lease of that one, the sender waits
+until a later pull brings it back, so a newer one never overtakes it. A lease is lost when the
+backend says so or when it runs out by the bot's own clock, and only a pull brings it back. The loop
+also holds every ack until the backend takes it, so a Notification that was sent and comes back is
 acked again, and not sent again.
 
 Delivery is still at least once, because a crash between a message and its ack repeats the
@@ -52,7 +53,9 @@ _LEASE_SECONDS = 300.0
 _RENEWED_BEFORE_SECONDS = 150.0
 
 # These two keep the memory of the bot small. At the first one, the bot pulls nothing new. So one
-# renewal, with about 40 KB of ids, covers everything that the bot holds a lease for.
+# renewal, with about 40 KB of ids, covers everything that the bot holds a lease for. It counts all
+# chats together, and the contract sets no such limit. So when 1000 wait for one chat that Telegram
+# slows down, the others get nothing new until that chat has got some of its own.
 _MOST_LEASED = 1000
 # Past this one, it forgets an ack, and may send that Notification again. It takes days of refused
 # acks to get there.
@@ -156,8 +159,10 @@ class NotificationLoop:
     async def _renew_leases(self) -> None:
         """Renew every lease in one call when the first of them ends soon.
 
-        The next turn of the loop tries a failed call again. If a lease ends soon that isn't in
-        that call, a new call for all of them replaces it.
+        The next turn of the loop tries a failed call again. A new call for all of them replaces it
+        if a lease ends soon that isn't in that call, or if one that is in it has run out. Someone
+        else can have that one by now, and the backend would renew it for them. For the same
+        reason, an answer never brings back a lease that ran out while the bot waited for it.
 
         The bot lets those of a chat run out after a failure that a wait doesn't cure. They then
         come back with what the backend knows by then, such as a new chat, and get another try.
@@ -179,7 +184,12 @@ class NotificationLoop:
         if not end_soon:
             self._renewal = None
             return
-        if self._renewal is None or not end_soon.issubset(self._renewal.ids):
+        run_out = {id_ for id_, held in self._held.items() if held.leased_until <= now}
+        if (
+            self._renewal is None
+            or not end_soon.issubset(self._renewal.ids)
+            or not run_out.isdisjoint(self._renewal.ids)
+        ):
             self._renewal = _Renewal(str(self._new_uuid()), tuple(leased), now)
         renewal = self._renewal
         answer = await self._until_stopped(
@@ -190,14 +200,17 @@ class NotificationLoop:
         if answer is None:
             return
         self._renewal = None
+        now = self._clock()
         leased_until = renewal.started_at + _LEASE_SECONDS
         for id_ in answer.renewed:
             if held := self._held.get(id_.root):
-                held.leased_until = leased_until
+                # One that has run out stays lost, because the renewed lease can be someone else's.
+                # It ends within one lease from now, so `_forget_lost` counts from now too.
+                held.leased_until = leased_until if now < held.leased_until else now
         for id_ in answer.lost:
             # A pull after the first try can have brought it back, and that lease is good.
             if (held := self._held.get(id_.root)) and held.leased_until <= leased_until:
-                held.leased_until = min(held.leased_until, self._clock())
+                held.leased_until = min(held.leased_until, now)
 
     async def _send_acks(self) -> None:
         """Ack until the backend knows everything, or until one call fails.

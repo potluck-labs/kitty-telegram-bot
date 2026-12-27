@@ -517,6 +517,7 @@ class FakeBackend:
         self._renewal_errors: list[Exception] = []
         self._drops_next_renewal_answer = False
         self._holds_next_renewal = False
+        self._delays_next_renewal = False
         self._answers_held_renewal = asyncio.Event()
         # The body and the answer for each `Idempotency-Key` of a renewal.
         self._renewals: dict[str, tuple[dict[str, object], LeaseRenewal]] = {}
@@ -757,6 +758,15 @@ class FakeBackend:
         self._taken.add(id_)
         self._lease_ends[id_] = self.clock() + LEASE_SECONDS
 
+    def lease_to_second_puller(self, item: dict[str, object]) -> None:
+        """Lease a Notification to another process that pulls, after the lease of the bot ran out.
+
+        The backend doesn't know who has a lease, so a renewal from the bot renews this one too.
+        """
+        id_ = UUID(str(item["id"]))
+        assert self._lease_ends[id_] <= self.clock()
+        self._lease_ends[id_] = self.clock() + LEASE_SECONDS
+
     def fail_renewals(self, *errors: Exception) -> None:
         """Fail one renewal with each of these, and then answer again."""
         self._renewal_errors += errors
@@ -768,6 +778,10 @@ class FakeBackend:
     def hold_next_renewal(self) -> None:
         """Renew the leases of the next renewal, but don't answer it until `answer_held_renewal`."""
         self._holds_next_renewal = True
+
+    def delay_next_renewal(self) -> None:
+        """Keep the next renewal on its way to the backend until `answer_held_renewal`."""
+        self._delays_next_renewal = True
 
     def answer_held_renewal(self) -> None:
         self._answers_held_renewal.set()
@@ -1051,6 +1065,9 @@ class FakeBackend:
         self.writes.append(Write(body, idempotency_key))
         if self._renewal_errors:
             raise self._renewal_errors.pop(0)
+        if self._delays_next_renewal:
+            self._delays_next_renewal = False
+            await self._answers_held_renewal.wait()
         if idempotency_key not in self._renewals:
             self._renewals[idempotency_key] = (body, self._renew([id_.root for id_ in ids]))
         first_body, renewal = self._renewals[idempotency_key]
