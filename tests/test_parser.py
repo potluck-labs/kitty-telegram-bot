@@ -162,6 +162,7 @@ def test_a_wrong_expense_has_one_problem(text: str, problem: DraftProblem) -> No
         ("/account delete bank", AccountDraft(action=AccountAction.DELETE, account="bank")),
         ("/group", GroupDraft()),
         ("/group in:Lisbon trip", GroupDraft(group="Lisbon trip")),
+        ("/group link in:lisbon", GroupDraft(action=GroupAction.LINK, group="lisbon")),
         (
             "/group new Lisbon  trip",
             GroupDraft(action=GroupAction.NEW, new_name="Lisbon trip"),

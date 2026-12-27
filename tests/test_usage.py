@@ -53,6 +53,7 @@ def reply_to(text: str) -> str:
         ("/account reopen", "/account reopen <name>", "/account reopen revolut"),
         ("/account delete", "/account delete <name>", "/account delete credit-card"),
         ("/group new", "/group new <name>", "/group new Lisbon trip"),
+        ("/group link x", "/group link [in:]", "/group link in:flat-3b"),
     ],
 )
 def test_the_reply_ends_with_the_usage_line_and_an_example_that_works(
@@ -74,7 +75,8 @@ def test_the_usage_line_names_every_option_of_the_command(command: str) -> None:
 
     _, _, usage = usage_reply(text).partition("\n\nUsage:")
 
-    assert tuple(re.findall(r"\[(\w+:)\]", usage)) == options
+    # Several actions of one command can have the same option.
+    assert tuple(dict.fromkeys(re.findall(r"\[(\w+:)\]", usage))) == options
 
 
 @pytest.mark.parametrize("text", ["/account bank", "/account when:now"])

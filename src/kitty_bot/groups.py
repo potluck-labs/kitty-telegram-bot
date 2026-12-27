@@ -6,6 +6,7 @@ from typing import Any
 from aiogram import Bot
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from aiogram.utils.formatting import sizeof
+from pydantic import SecretStr
 
 from kitty_bot.backend import (
     Actor,
@@ -23,7 +24,7 @@ from kitty_bot.channel_api.models import (
     GroupRef,
     Id,
 )
-from kitty_bot.command_call import CommandCall
+from kitty_bot.command_call import CommandCall, Reply
 from kitty_bot.drafts import DraftProblem, GroupDraft, required
 from kitty_bot.group_chats import is_in_group_chat, private_chat_link
 from kitty_bot.resolver import check_linked_group, choose_group_to_manage, own_group
@@ -37,7 +38,9 @@ LIMIT_REACHED = "You can be in at most 50 Groups, so this one wasn't made."
 NOT_CONFIRMED = (
     "I couldn't confirm that this Group was made. Check /group before you send it again."
 )
+PERSONAL_GROUP_HAS_NO_CHAT = "A Personal Group can't have a chat."
 NOT_A_MEMBER = "You aren't a Member of this Group. Ask a Member for the Join button."
+_BUTTON_WORKS_ONCE = "The button works once, for 1 hour."
 
 # With 50 Members, longer names than this can make a message too long.
 _MOST_NAME_UNITS = 40
@@ -132,6 +135,40 @@ def join_button(link: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Join", url=link)]])
 
 
+async def make_link_button(call: CommandCall[GroupDraft]) -> str | Reply:
+    """Give a button that links a Group to the group chat that the sender chooses."""
+    group = await find_group_to_manage(call, call.draft.group)
+    if isinstance(group, str):
+        return group
+    try:
+        code = await call.backend.create_chat_link_code(
+            call.actor, group.id, idempotency_key=call.idempotency_key
+        )
+    except BackendError as error:
+        replies_by_code = {
+            "personal_group_restricted": PERSONAL_GROUP_HAS_NO_CHAT,
+            "group_already_linked": (f"{group.name} already has a chat. Send /group unlink first."),
+        }
+        if reply := error.pick_reply(replies_by_code):
+            return reply
+        raise
+    return Reply(
+        f"To record for {group.name} in a group chat, tap the button and choose the chat."
+        f" {_BUTTON_WORKS_ONCE}",
+        await _link_button(call.bot, code),
+    )
+
+
+async def _link_button(bot: Bot, link_code: SecretStr) -> InlineKeyboardMarkup:
+    """Build the button that opens the list of group chats, and sends the Link code to one.
+
+    The code links any chat to the Group, so it must never reach a log.
+    """
+    link = f"{await private_chat_link(bot)}?startgroup={link_code.get_secret_value()}"
+    button = InlineKeyboardButton(text="Add to a group chat", url=link)
+    return InlineKeyboardMarkup(inline_keyboard=[[button]])
+
+
 async def find_linked_group(backend: BackendClient, actor: Actor, chat_id: int) -> GroupRef | None:
     """Find the Group that a group chat is linked to. The sender may not be a Member of it."""
     try:
@@ -142,8 +179,11 @@ async def find_linked_group(backend: BackendClient, actor: Actor, chat_id: int) 
         raise
 
 
-async def make_group(call: CommandCall[GroupDraft]) -> str:
-    """Make a Group with only the sender in it, and give the link that invites others."""
+async def make_group(call: CommandCall[GroupDraft]) -> str | Reply:
+    """Make a Group with only the sender in it.
+
+    The reply has the link that invites others, and the button that links the Group to a chat.
+    """
     request = CreateGroupRequest(CreateGroupByName(name=required(call.draft.new_name)))
     try:
         created = await call.backend.create_group(
@@ -164,8 +204,40 @@ async def make_group(call: CommandCall[GroupDraft]) -> str:
             return reply
         raise
     link = await read_new_join_link(call.backend, call.actor, call.bot, created.id)
-    if link is None:
-        return (
-            f"{created.name} is ready, but its Join link didn't load. Send /group invite to see it."
+    text = (
+        f"{created.name} is ready, but its Join link didn't load. Send /group invite to see it."
+        if link is None
+        else f"{created.name} is ready. Share this link to invite people: {link}"
+    )
+    button = await _make_link_button_of_new_group(call, created.id)
+    if button is None:
+        return f"{text}\n\nTo record in a group chat, send /group link."
+    return Reply(
+        f"{text}\n\nTo record in a group chat, tap the button and choose the chat."
+        f" {_BUTTON_WORKS_ONCE}",
+        button,
+    )
+
+
+async def _make_link_button_of_new_group(
+    call: CommandCall[GroupDraft], group_id: Id
+) -> InlineKeyboardMarkup | None:
+    """Make the button for a Group that was just made, or give `None` if that fails.
+
+    The Group is there either way, so this catches the same refusals as `read_new_join_link`.
+    """
+    try:
+        code = await call.backend.create_chat_link_code(
+            call.actor,
+            group_id,
+            # The backend refuses one key for two different requests.
+            idempotency_key=f"{call.idempotency_key}:link",
         )
-    return f"{created.name} is ready. Share this link to invite people: {link}"
+    except (BackendError, ActorNotRegistered, NoticeNotAccepted) as error:
+        logger.warning(
+            "The Link code of a new Group didn't load",
+            exc_info=True,
+            extra={"backend_code": error.code if isinstance(error, BackendError) else None},
+        )
+        return None
+    return await _link_button(call.bot, code)

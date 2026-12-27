@@ -199,6 +199,7 @@ class TimezoneDraft(CommandDraft):
 
 class GroupAction(StrEnum):
     NEW = "new"
+    LINK = "link"
 
 
 class GroupDraft(CommandDraft):
