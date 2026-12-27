@@ -31,6 +31,7 @@ from kitty_bot.channel_api.models import (
     Group,
     Id,
     InviteCode,
+    LeaseRenewal,
     Membership,
     PrivacyNotice,
     Transaction,
@@ -395,6 +396,11 @@ def leased(*items: dict[str, object]) -> httpx.Response:
     return answer(200, items)
 
 
+def lease_renewal(*, renewed: Sequence[str], lost: Sequence[str]) -> httpx.Response:
+    """Build the answer to `renewNotificationLeases`, with the ids of the Notifications."""
+    return answer(200, {"renewed": renewed, "lost": lost})
+
+
 def problem(
     status: int,
     code: str,
@@ -460,7 +466,14 @@ class FakeBackend:
         # What isn't acked, the oldest first, and when each lease ends.
         self._outbox: list[LeasedNotification] = []
         self._lease_ends: dict[UUID, float] = {}
+        # Whose lease another process has. A pull that hands one out takes it from here.
+        self._taken: set[UUID] = set()
         self._pull_errors: list[Exception] = []
+        self._renewal_errors: list[Exception] = []
+        self._drops_next_renewal_answer = False
+        self._holds_next_renewal = False
+        # The body and the answer for each `Idempotency-Key` of a renewal.
+        self._renewals: dict[str, tuple[dict[str, object], LeaseRenewal]] = {}
         self._ack_errors: list[Exception] = []
         self._refused_ack: object = None
         self._holds_next_ack = False
@@ -663,6 +676,24 @@ class FakeBackend:
         """Fail one pull with each of these, and then answer again."""
         self._pull_errors += errors
 
+    def take_lease(self, item: dict[str, object]) -> None:
+        """Lease a Notification to another process, so the bot has lost it."""
+        id_ = UUID(str(item["id"]))
+        self._taken.add(id_)
+        self._lease_ends[id_] = self.clock() + LEASE_SECONDS
+
+    def fail_renewals(self, *errors: Exception) -> None:
+        """Fail one renewal with each of these, and then answer again."""
+        self._renewal_errors += errors
+
+    def drop_next_renewal_answer(self) -> None:
+        """Renew the leases of the next renewal, but lose the answer on its way."""
+        self._drops_next_renewal_answer = True
+
+    def hold_next_renewal(self) -> None:
+        """Leave the next renewal without an answer, and then answer again."""
+        self._holds_next_renewal = True
+
     def fail_acks(self, *errors: Exception) -> None:
         """Fail one ack call with each of these, and then answer again."""
         self._ack_errors += errors
@@ -710,6 +741,7 @@ class FakeBackend:
         self._new_group = self._group_error = self._invite_codes = no_answer
         self._chat_links = [no_answer]
         self._pull_errors = [no_answer] * 1000
+        self._renewal_errors = [no_answer] * 1000
         self._ack_errors = [no_answer] * 1000
 
     async def get_health(self) -> Health:
@@ -891,7 +923,39 @@ class FakeBackend:
         now = self.clock()
         due = [item for item in self._outbox if self._lease_ends.get(item.id.root, now) <= now]
         self._lease_ends |= {item.id.root: now + LEASE_SECONDS for item in due[:limit]}
+        self._taken -= {item.id.root for item in due[:limit]}
         return due[:limit]
+
+    async def renew_leases(self, ids: Sequence[Id], *, idempotency_key: str) -> LeaseRenewal:
+        self.calls.append("renewNotificationLeases")
+        body: dict[str, object] = {"ids": [str(id_.root) for id_ in ids]}
+        self.writes.append(Write(body, idempotency_key))
+        if self._holds_next_renewal:
+            self._holds_next_renewal = False
+            await asyncio.Event().wait()
+        if self._renewal_errors:
+            raise self._renewal_errors.pop(0)
+        if idempotency_key not in self._renewals:
+            self._renewals[idempotency_key] = (body, self._renew([id_.root for id_ in ids]))
+        first_body, renewal = self._renewals[idempotency_key]
+        if body != first_body:
+            raise failure(problem(422, "idempotency_key_reused"))
+        if self._drops_next_renewal_answer:
+            self._drops_next_renewal_answer = False
+            raise BackendError("the backend gave no readable answer")
+        return renewal
+
+    def _renew(self, ids: Sequence[UUID]) -> LeaseRenewal:
+        now = self.clock()
+        waiting = {item.id.root for item in self._outbox} - self._taken
+        renewed = [id_ for id_ in ids if id_ in waiting and self._lease_ends.get(id_, now) > now]
+        self._lease_ends |= dict.fromkeys(renewed, now + LEASE_SECONDS)
+        response = lease_renewal(
+            renewed=[str(id_) for id_ in renewed],
+            lost=[str(id_) for id_ in ids if id_ not in renewed],
+        )
+        check_response("renewNotificationLeases", response)
+        return LeaseRenewal.model_validate_json(response.content)
 
     async def ack_notifications(self, acks: Sequence[Ack]) -> None:
         self.calls.append("ackNotifications")
