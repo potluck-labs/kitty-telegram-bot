@@ -1,6 +1,5 @@
 """The bot reports crashes to Sentry's EU region, and no personal data goes with them."""
 
-import asyncio
 import logging
 
 import pytest
@@ -10,12 +9,11 @@ from aiogram import Bot, Router
 from aiogram.types import Message, Update
 
 from kitty_bot import app
-from kitty_bot.app import run
 from kitty_bot.backend import Actor, HttpBackendClient
 from kitty_bot.dispatcher import build_dispatcher
 from kitty_bot.error_tracker import start_error_tracker
 from tests.harness.backend import BACKEND_URL
-from tests.harness.error_tracker import EU_DSN, FakeSentry
+from tests.harness.error_tracker import EU_DSN, FakeSentry, run_until_crash
 from tests.harness.logs import LogOutput
 from tests.harness.settings import set_settings
 from tests.harness.telegram import FakeTelegram
@@ -54,13 +52,8 @@ async def test_a_handler_crash_is_reported_without_personal_data(
     dispatcher.include_router(router)
     update = {"update_id": 1, "message": message(ZELDA, ZELDAS_CHAT, "4711 truffles")}
     telegram.deliver(Update.model_validate(update))
-    start_error_tracker(EU_DSN, sentry)
 
-    running = asyncio.create_task(run(bot, dispatcher, http_backend))
-    async with asyncio.timeout(5):
-        await sentry.received.wait()
-        await dispatcher.stop_polling()
-        await running
+    await run_until_crash(bot, dispatcher, http_backend, sentry)
 
     [event] = sentry.events()
     # respx adds its own cause to the ValueError.

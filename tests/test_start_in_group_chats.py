@@ -1,6 +1,5 @@
 """Whole updates with `/start` in a group chat, which makes a Group from the chat."""
 
-import asyncio
 import logging
 import traceback
 from collections.abc import Callable, Iterator
@@ -12,10 +11,8 @@ from aiogram import Bot
 from aiogram.methods import SendMessage
 from aiogram.types import Update
 
-from kitty_bot.app import run
 from kitty_bot.backend import HttpBackendClient
 from kitty_bot.dispatcher import build_dispatcher
-from kitty_bot.error_tracker import start_error_tracker
 from tests.harness.backend import (
     BACKEND_URL,
     FLAT_GROUP,
@@ -30,8 +27,14 @@ from tests.harness.backend import (
     problem,
 )
 from tests.harness.contract import check_request
-from tests.harness.error_tracker import EU_DSN, FakeSentry
+from tests.harness.error_tracker import FakeSentry, run_until_crash
 from tests.harness.logs import LogOutput
+from tests.harness.private_values import (
+    ZELDAS_VALUES,
+    assert_holds_no_private_value,
+    assert_refused_message_leaks_nothing,
+    fail_to_connect,
+)
 from tests.harness.telegram import FakeTelegram, links
 from tests.harness.updates import (
     TELEGRAM_GROUP,
@@ -213,24 +216,15 @@ async def test_a_message_that_is_not_start_for_this_bot_leaves_no_trace(
     assert_no_trace(telegram, backend, logs)
 
 
-# These values are in no file name, function name, or fixed text, so a leaked one stands out.
 ZELDAS_GROUP_CHAT = {"id": -1007346660288, "type": "supergroup", "title": "Windmuehle"}
 INVITE_CODE = "Qz4_geheim-Einladung"
-PRIVATE_VALUES = (
-    INVITE_CODE,
-    "Windmuehle",
-    "1007346660288",
-    "7345550199",
-    "zelda_porto",
-    "Zeldamina",
-)
+PRIVATE_VALUES = ZELDAS_VALUES | {
+    "Invite code": INVITE_CODE,
+    "Group": "Windmuehle",
+    "id of the chat": "1007346660288",
+}
 GROUPS_PATH = "/v1/groups"
 INVITE_CODE_PATH = f"/v1/groups/{FLAT_GROUP_ID}/invite-code"
-
-
-def assert_holds_no_private_value(output: str) -> None:
-    found = [value for value in PRIVATE_VALUES if value.casefold() in output.casefold()]
-    assert not found, f"The output holds {found}"
 
 
 @pytest.fixture
@@ -264,10 +258,6 @@ async def test_start_in_a_group_chat_sends_requests_that_the_contract_allows(
     [reply] = telegram.calls
     assert isinstance(reply, SendMessage)
     assert links(reply) == [("Join", f"https://t.me/kitty_test_bot?start={INVITE_CODE}")]
-
-
-def fail_to_connect(request: httpx.Request) -> httpx.Response:
-    raise httpx.ConnectError(f"no connection for {request.url} {request.content!r}")
 
 
 START_FAILED = ["A /start in a group chat failed"]
@@ -317,7 +307,7 @@ async def test_no_log_line_about_start_in_a_group_chat_holds_a_private_value(
     await dispatcher.feed_update(bot, zeldas_start())
 
     assert logs.messages("WARNING") == warnings
-    assert_holds_no_private_value(logs.getvalue())
+    assert_holds_no_private_value(logs.getvalue(), PRIVATE_VALUES)
 
 
 async def test_a_crash_leaves_the_invite_code_out_of_the_logs_the_report_and_the_exception(
@@ -332,22 +322,14 @@ async def test_a_crash_leaves_the_invite_code_out_of_the_logs_the_report_and_the
     # The exception holds the call that failed, and the button of that call holds the code.
     telegram.refuse(SendMessage, "Bad Request: not enough rights to send text messages")
     telegram.deliver(zeldas_start())
-    start_error_tracker(EU_DSN, sentry)
     dispatcher = build_dispatcher(frozenset({ZELDA_ID}), http_backend)
     logging.getLogger().addHandler(caplog.handler)
 
-    running = asyncio.create_task(run(bot, dispatcher, http_backend))
-    async with asyncio.timeout(5):
-        await sentry.received.wait()
-        await dispatcher.stop_polling()
-        await running
+    await run_until_crash(bot, dispatcher, http_backend, sentry)
 
     [refused] = [call for call in telegram.calls if isinstance(call, SendMessage)]
     assert INVITE_CODE in repr(refused)
-    [crash] = [line for line in logs.lines() if line["level"] == "ERROR"]
-    assert crash["exception"][0]["type"] == "TelegramBadRequest"
-    assert_holds_no_private_value(logs.getvalue())
-    assert_holds_no_private_value(sentry.sent())
+    assert_refused_message_leaks_nothing(logs, sentry, PRIVATE_VALUES)
     [record] = [record for record in caplog.records if record.levelname == "ERROR"]
     assert record.exc_info
     text = "".join(traceback.format_exception(record.exc_info[1]))

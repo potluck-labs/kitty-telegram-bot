@@ -1,6 +1,5 @@
 """Whole updates with `/start <code>`, which a Join link sends, go into the dispatcher."""
 
-import asyncio
 import traceback
 from collections.abc import Callable
 from typing import Any
@@ -12,10 +11,8 @@ from aiogram import Bot
 from aiogram.methods import AnswerCallbackQuery, SendMessage
 from aiogram.types import Update
 
-from kitty_bot.app import run
 from kitty_bot.backend import BackendClient, HttpBackendClient
 from kitty_bot.dispatcher import build_dispatcher
-from kitty_bot.error_tracker import start_error_tracker
 from tests.harness.backend import (
     BACKEND_URL,
     FLAT_GROUP,
@@ -26,8 +23,14 @@ from tests.harness.backend import (
     problem,
 )
 from tests.harness.contract import check_request
-from tests.harness.error_tracker import EU_DSN, FakeSentry
+from tests.harness.error_tracker import FakeSentry, run_until_crash
 from tests.harness.logs import LogOutput
+from tests.harness.private_values import (
+    ZELDAS_VALUES,
+    assert_holds_no_private_value,
+    assert_refused_message_leaks_nothing,
+    fail_to_connect,
+)
 from tests.harness.telegram import FakeTelegram, buttons
 from tests.harness.updates import BEN, ZELDA, ZELDA_ID, message, tap
 
@@ -279,21 +282,12 @@ async def test_a_person_who_has_not_signed_up_sees_the_notice(
     assert buttons(notice) == [("I agree", "sign_up:3")]
 
 
-# Zelda's values are in no file name, function name, or fixed text, so a leaked one stands out.
 ZELDA_QUILL = ZELDA | {"last_name": "Quillfeather"}
-PRIVATE_VALUES = (
-    "Zk3_9-qWx",
-    "7345550199",
-    "zelda_porto",
-    "Zeldamina",
-    "Quillfeather",
-    "Windmuehle",
-)
-
-
-def assert_holds_no_private_value(output: str) -> None:
-    found = [value for value in PRIVATE_VALUES if value.casefold() in output.casefold()]
-    assert not found, f"The output holds {found}"
+PRIVATE_VALUES = ZELDAS_VALUES | {
+    "Invite code": "Zk3_9-qWx",
+    "last name": "Quillfeather",
+    "Group": "Windmuehle",
+}
 
 
 @pytest.fixture
@@ -301,10 +295,6 @@ def join_route(respx_mock: respx.MockRouter) -> respx.Route:
     """The route of `joinGroup` in the HTTP API. The test sets its answer."""
     respx_mock.get(f"{BACKEND_URL}/v1/me/directory").mock(return_value=directory())
     return respx_mock.post(f"{BACKEND_URL}/v1/memberships")
-
-
-def fail_to_connect(request: httpx.Request) -> httpx.Response:
-    raise httpx.ConnectError("no connection for Zk3_9-qWx", request=request)
 
 
 @pytest.mark.respx(assert_all_called=False)
@@ -346,7 +336,7 @@ async def test_no_log_line_about_a_join_holds_the_invite_code_or_personal_data(
     check_request("joinGroup", request)
     assert b"Zk3_9-qWx" in request.content
     assert logs.messages("WARNING") == warnings
-    assert_holds_no_private_value(logs.getvalue())
+    assert_holds_no_private_value(logs.getvalue(), PRIVATE_VALUES)
 
 
 async def test_the_exception_of_a_refused_join_does_not_hold_the_invite_code(
@@ -365,8 +355,8 @@ async def test_the_exception_of_a_refused_join_does_not_hold_the_invite_code(
     assert record.exc_info
     text = "".join(traceback.format_exception(record.exc_info[1]))
     assert "the backend answered 422" in text
-    assert_holds_no_private_value(text)
-    assert_holds_no_private_value(caplog.text)
+    assert_holds_no_private_value(text, PRIVATE_VALUES)
+    assert_holds_no_private_value(caplog.text, PRIVATE_VALUES)
 
 
 async def test_a_crash_after_a_join_leaves_the_invite_code_out_of_the_logs_and_the_report(
@@ -382,18 +372,8 @@ async def test_a_crash_after_a_join_leaves_the_invite_code_out_of_the_logs_and_t
     join_route.mock(return_value=joined("Windmuehle", "Zeldamina Q."))
     telegram.refuse(SendMessage, "Bad Request: can't answer /start Zk3_9-qWx")
     telegram.deliver(link_tap(ZELDA_QUILL))
-    start_error_tracker(EU_DSN, sentry)
     dispatcher = build_dispatcher(frozenset({ZELDA_ID}), http_backend)
 
-    running = asyncio.create_task(run(bot, dispatcher, http_backend))
-    async with asyncio.timeout(5):
-        await sentry.received.wait()
-        await dispatcher.stop_polling()
-        await running
+    await run_until_crash(bot, dispatcher, http_backend, sentry)
 
-    [crash] = [line for line in logs.lines() if line["level"] == "ERROR"]
-    assert crash["exception"][0]["type"] == "TelegramBadRequest"
-    assert_holds_no_private_value(logs.getvalue())
-    [event] = sentry.events()
-    assert event["exception"]["values"][-1]["type"] == "TelegramBadRequest"
-    assert_holds_no_private_value(sentry.sent())
+    assert_refused_message_leaks_nothing(logs, sentry, PRIVATE_VALUES)

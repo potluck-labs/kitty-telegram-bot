@@ -4,8 +4,13 @@ import asyncio
 from typing import Any
 
 import sentry_sdk
+from aiogram import Bot, Dispatcher
 from sentry_sdk.envelope import Envelope
 from sentry_sdk.transport import Transport
+
+from kitty_bot.app import run
+from kitty_bot.backend import HttpBackendClient
+from kitty_bot.error_tracker import start_error_tracker
 
 EU_DSN = "https://public@o1.ingest.de.sentry.io/2"
 
@@ -30,3 +35,15 @@ class FakeSentry(Transport):
 
     def sent(self) -> str:
         return "\n".join(envelope.serialize().decode() for envelope in self.envelopes())
+
+
+async def run_until_crash(
+    bot: Bot, dispatcher: Dispatcher, backend: HttpBackendClient, sentry: FakeSentry
+) -> None:
+    """Run the bot as in production, with crash reports on, until it has reported one crash."""
+    start_error_tracker(EU_DSN, sentry)
+    running = asyncio.create_task(run(bot, dispatcher, backend))
+    async with asyncio.timeout(5):
+        await sentry.received.wait()
+        await dispatcher.stop_polling()
+        await running

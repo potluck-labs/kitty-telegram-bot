@@ -4,7 +4,6 @@ The first tests check single lines. The others send Zelda's commands as whole up
 real backend client, and look for her values in everything that the bot logs.
 """
 
-import asyncio
 import json
 import logging
 import re
@@ -19,10 +18,8 @@ from aiogram import Bot
 from aiogram.methods import SendMessage
 from aiogram.types import Message, Update
 
-from kitty_bot.app import run
 from kitty_bot.backend import HttpBackendClient
 from kitty_bot.dispatcher import build_dispatcher
-from kitty_bot.error_tracker import start_error_tracker
 from tests.harness.backend import (
     ANAS_FLAT_MEMBER_ID,
     BACKEND_URL,
@@ -47,8 +44,14 @@ from tests.harness.backend import (
 )
 from tests.harness.commands import parse_command
 from tests.harness.contract import check_request, check_response
-from tests.harness.error_tracker import EU_DSN, FakeSentry
+from tests.harness.error_tracker import FakeSentry, run_until_crash
 from tests.harness.logs import LogOutput
+from tests.harness.private_values import (
+    ZELDAS_VALUES,
+    assert_holds_no_private_value,
+    assert_refused_message_leaks_nothing,
+    private_values_in,
+)
 from tests.harness.telegram import FakeTelegram
 from tests.harness.updates import ZELDA, ZELDA_ID, ZELDAS_CHAT, message
 
@@ -195,9 +198,7 @@ ALL_COMMANDS = COMMANDS | SHARED_EXPENSES
 # What no log line may hold. An amount in cents has 7 digits, so the 6 digits of the microseconds
 # in the time of a line can't look like one.
 PRIVATE_VALUES = {
-    "Telegram id": "7345550199",
-    "Username": "zelda_porto",
-    "first name": "Zeldamina",
+    **ZELDAS_VALUES,
     "Username of the other Member": "bram_utrecht",
     "first name of the other Member": "Bramantius",
     "Group": "Windmuehle",
@@ -227,17 +228,6 @@ PRIVATE_VALUES = {
     "Transfer as typed": "94827.35",
     "Transfer in cents": "9482735",
 } | {f"text of {name}": command.text for name, command in ALL_COMMANDS.items()}
-
-
-def private_values_in(text: str) -> set[str]:
-    """Name the private values that a text holds, in capitals or not."""
-    return {name for name, value in PRIVATE_VALUES.items() if value.casefold() in text.casefold()}
-
-
-def assert_holds_no_private_value(output: str) -> None:
-    found = sorted(private_values_in(output))
-    # pytest shortens a long diff, so the message names every value itself.
-    assert not found, f"The output holds {found}"
 
 
 @pytest.fixture
@@ -314,9 +304,11 @@ async def test_no_log_line_about_recording_holds_a_private_value(
 
     # The bot had every value in its hands, and it reached the code that logs. The Invite code comes
     # only in an answer of the backend.
-    assert private_values_in("\n".join(handled)) == set(PRIVATE_VALUES) - {"Invite code"}
+    assert private_values_in("\n".join(handled), PRIVATE_VALUES) == (
+        set(PRIVATE_VALUES) - {"Invite code"}
+    )
     assert logs.messages("WARNING") == warnings_of_each * len(COMMANDS)
-    assert_holds_no_private_value(logs.getvalue())
+    assert_holds_no_private_value(logs.getvalue(), PRIVATE_VALUES)
 
 
 @pytest.mark.parametrize(
@@ -344,7 +336,7 @@ async def test_no_log_line_about_an_invite_code_that_does_not_load_holds_it(
 
     assert code.called
     assert logs.messages("WARNING") == ["The Invite code of a new Group didn't load"]
-    assert_holds_no_private_value(logs.getvalue())
+    assert_holds_no_private_value(logs.getvalue(), PRIVATE_VALUES)
 
 
 @pytest.mark.parametrize("command", ALL_COMMANDS.values(), ids=ALL_COMMANDS)
@@ -361,21 +353,11 @@ async def test_a_crash_after_a_command_leaves_private_values_out_of_the_logs_and
     # The exception holds the call that failed, and the text of that call is the receipt.
     telegram.refuse(SendMessage, f"Bad Request: can't answer {command.text}")
     telegram.deliver(Update.model_validate(update_of(command)))
-    start_error_tracker(EU_DSN, sentry)
     dispatcher = build_dispatcher(frozenset({ZELDA_ID}), http_backend)
 
-    running = asyncio.create_task(run(bot, dispatcher, http_backend))
-    async with asyncio.timeout(5):
-        await sentry.received.wait()
-        await dispatcher.stop_polling()
-        await running
+    await run_until_crash(bot, dispatcher, http_backend, sentry)
 
-    [crash] = [line for line in logs.lines() if line["level"] == "ERROR"]
-    assert crash["exception"][0]["type"] == "TelegramBadRequest"
-    assert_holds_no_private_value(logs.getvalue())
-    [event] = sentry.events()
-    assert event["exception"]["values"][-1]["type"] == "TelegramBadRequest"
-    assert_holds_no_private_value(sentry.sent())
+    assert_refused_message_leaks_nothing(logs, sentry, PRIVATE_VALUES)
 
 
 @pytest.mark.parametrize("name", PRIVATE_VALUES)
@@ -383,4 +365,4 @@ def test_the_check_fails_when_a_log_line_holds_a_private_value(name: str, logs: 
     logging.getLogger("kitty_bot.x").info("recorded %s", PRIVATE_VALUES[name])
 
     with pytest.raises(AssertionError, match=re.escape(repr(name))):
-        assert_holds_no_private_value(logs.getvalue())
+        assert_holds_no_private_value(logs.getvalue(), PRIVATE_VALUES)
