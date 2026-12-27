@@ -16,7 +16,7 @@ from tests.harness.backend import (
     problem,
 )
 from tests.harness.logs import LogOutput
-from tests.harness.telegram import FakeTelegram
+from tests.harness.telegram import FakeTelegram, buttons
 from tests.harness.updates import send, sent
 
 pytestmark = pytest.mark.usefixtures("started_bot")
@@ -110,6 +110,35 @@ async def test_a_new_group_without_its_invite_code_is_ready_all_the_same(
     )
     assert logs.messages("WARNING") == ["The Invite code of a new Group didn't load"]
     assert '"backend_code": "not_found"' in logs.getvalue()
+
+
+# After the notice, the bot would ask for the command again, and that would make a second Group.
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        pytest.param(problem(403, "notice_not_accepted", current_version=4), id="new notice"),
+        pytest.param(problem(403, "actor_not_registered"), id="not signed up"),
+    ],
+)
+async def test_a_new_group_is_ready_even_if_the_notice_blocks_its_invite_code(
+    refusal: httpx.Response,
+    bot: Bot,
+    telegram: FakeTelegram,
+    backend: FakeBackend,
+    logs: LogOutput,
+) -> None:
+    backend.answer_new_group(new_group("Lisbon trip"))
+    backend.refuse_invite_code(refusal)
+
+    await send("/group new Lisbon trip", bot, backend)
+
+    assert backend.calls == ["createGroup", "getInviteCode"]
+    [reply] = sent(telegram)
+    assert reply.text == (
+        "Lisbon trip is ready, but its join link didn't load. Send /group invite to see it."
+    )
+    assert buttons(reply) == []
+    assert logs.messages("WARNING") == ["The Invite code of a new Group didn't load"]
 
 
 # Two Groups can have the same name, so sending the command again could make a second one.

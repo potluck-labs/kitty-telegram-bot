@@ -76,10 +76,6 @@ def refuse_every_call(backend: FakeBackend, refusal: httpx.Response) -> None:
     backend.answer_chat(refusal)
 
 
-def refuse_invite_code_of_new_group(backend: FakeBackend, refusal: httpx.Response) -> None:
-    backend.refuse_invite_code(refusal)
-
-
 def refuse_directory_of_linked_chat(backend: FakeBackend, refusal: httpx.Response) -> None:
     backend.answer_chat(chat_link("Flat 3B"))
     backend.refuse_directory(refusal)
@@ -97,7 +93,6 @@ def refuse_invite_code_of_linked_chat(backend: FakeBackend, refusal: httpx.Respo
     [
         (refuse_every_call, ["getChat"]),
         (FakeBackend.refuse_new_group, ["getChat", "createGroup"]),
-        (refuse_invite_code_of_new_group, ["getChat", "createGroup", "getInviteCode"]),
         (refuse_directory_of_linked_chat, ["getChat", "getDirectory"]),
         (refuse_invite_code_of_linked_chat, ["getChat", "getDirectory", "getInviteCode"]),
     ],
@@ -117,6 +112,35 @@ async def test_no_path_of_start_in_a_group_chat_shows_the_notice(
     await send("/start@kitty_test_bot", bot, backend, TELEGRAM_GROUP)
 
     assert backend.calls == calls
+    assert_only_opens_the_private_chat(sent_to_group(telegram), text, label)
+
+
+@REFUSALS
+async def test_a_group_that_start_made_is_ready_and_the_next_start_points_to_the_private_chat(
+    refusal: httpx.Response,
+    text: str,
+    label: str,
+    bot: Bot,
+    telegram: FakeTelegram,
+    backend: FakeBackend,
+) -> None:
+    backend.answer_chat(problem(404, "chat_not_linked"), refusal)
+    backend.refuse_invite_code(refusal)
+
+    await send("/start@kitty_test_bot", bot, backend, TELEGRAM_GROUP)
+
+    assert backend.calls == ["getChat", "createGroup", "getInviteCode"]
+    ready = sent_to_group(telegram)
+    assert ready.text == (
+        "Flat 3B is ready, but its Join button didn't load."
+        " Send /start@kitty_test_bot again to see it."
+    )
+    assert ready.reply_markup is None
+
+    telegram.calls.clear()
+    await send("/start@kitty_test_bot", bot, backend, TELEGRAM_GROUP)
+
+    assert backend.calls[3:] == ["getChat"]
     assert_only_opens_the_private_chat(sent_to_group(telegram), text, label)
 
 

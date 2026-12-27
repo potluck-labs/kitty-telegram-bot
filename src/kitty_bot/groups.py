@@ -6,7 +6,13 @@ from aiogram import Bot
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from aiogram.utils.formatting import sizeof
 
-from kitty_bot.backend import Actor, BackendClient, BackendError
+from kitty_bot.backend import (
+    Actor,
+    ActorNotRegistered,
+    BackendClient,
+    BackendError,
+    NoticeNotAccepted,
+)
 from kitty_bot.channel_api.models import (
     CreateGroupByName,
     CreateGroupRequest,
@@ -80,15 +86,17 @@ async def read_new_join_link(
 ) -> str | None:
     """Read the join link of a Group that was just made, or give `None` if it doesn't load.
 
-    The Group is there either way, so the reply must say so.
+    The Group is there either way, so the reply must say so. That is why this also catches the
+    refusals that ask for the privacy notice. The next command of the sender gets the notice.
     """
     try:
         return await read_join_link(backend, actor, bot, group_id)
-    except BackendError as error:
+    except (BackendError, ActorNotRegistered, NoticeNotAccepted) as error:
+        code = error.code if isinstance(error, BackendError) else None
         logger.warning(
             "The Invite code of a new Group didn't load",
             exc_info=True,
-            extra={"backend_code": error.code},
+            extra={"backend_code": code},
         )
         return None
 
