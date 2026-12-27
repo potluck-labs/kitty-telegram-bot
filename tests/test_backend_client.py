@@ -58,6 +58,8 @@ from tests.harness.backend import (
     invite_code,
     joined,
     leased,
+    link_code,
+    linked_chat,
     member_joined,
     new_group,
     notification,
@@ -1068,6 +1070,90 @@ async def test_a_refused_read_of_a_group_says_why(
         await reads[operation](ANA, FLAT_ID)
 
     assert refusal.value.code == response.json()["code"]
+
+
+async def test_a_link_code_is_made_for_the_actor_and_its_repr_hides_it(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    response = link_code("Lk7_t-9Zp")
+    check_response("createChatLinkCode", response)
+    route = respx_mock.post(f"{FLAT_URL}/chat-link-codes").mock(return_value=response)
+
+    code = await http_backend.create_chat_link_code(ANA, FLAT_ID, idempotency_key="tg:5550001:7")
+
+    request = route.calls.last.request
+    check_request("createChatLinkCode", request)
+    assert_sent_for_ana(request, idempotency_key="tg:5550001:7")
+    assert request.content == b""
+    assert code.get_secret_value() == "Lk7_t-9Zp"
+    assert "Lk7" not in f"{code!r} {code}"
+
+
+@pytest.mark.parametrize("code", ["personal_group_restricted", "group_already_linked"])
+async def test_a_refused_link_code_says_why(
+    code: str, respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    response = problem(409, code)
+    check_response("createChatLinkCode", response)
+    respx_mock.post(f"{FLAT_URL}/chat-link-codes").mock(return_value=response)
+
+    with pytest.raises(BackendError) as refusal:
+        await http_backend.create_chat_link_code(ANA, FLAT_ID, idempotency_key="tg:5550001:7")
+
+    assert refusal.value.code == code
+
+
+async def link_the_flat_chat(http_backend: HttpBackendClient) -> None:
+    await http_backend.link_chat(
+        ANA,
+        link_code=SecretStr("Lk7_t-9Zp"),
+        chat_id=CHAT_ID,
+        title="Portugal 🇵🇹",
+        idempotency_key="tg:-1001234567890:7",
+    )
+
+
+async def test_linking_a_chat_sends_the_actor_the_key_the_code_and_the_chat(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    response = linked_chat("Lisbon trip")
+    check_response("linkChat", response)
+    route = respx_mock.post(f"{BACKEND_URL}/v1/chats").mock(return_value=response)
+
+    await link_the_flat_chat(http_backend)
+
+    request = route.calls.last.request
+    check_request("linkChat", request)
+    assert_sent_for_ana(request, idempotency_key="tg:-1001234567890:7")
+    assert json.loads(request.content) == {
+        "link_code": "Lk7_t-9Zp",
+        "chat_id": "-1001234567890",
+        "title": "Portugal 🇵🇹",
+    }
+
+
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [
+        (403, "not_permitted"),
+        (404, "link_code_unknown"),
+        (409, "link_code_used"),
+        (409, "link_code_expired"),
+        (409, "chat_already_linked"),
+        (409, "group_already_linked"),
+    ],
+)
+async def test_a_refused_link_says_why(
+    status: int, code: str, respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    response = problem(status, code)
+    check_response("linkChat", response)
+    respx_mock.post(f"{BACKEND_URL}/v1/chats").mock(return_value=response)
+
+    with pytest.raises(BackendError) as refusal:
+        await link_the_flat_chat(http_backend)
+
+    assert refusal.value.code == code
 
 
 def pull_route(respx_mock: respx.MockRouter) -> respx.Route:

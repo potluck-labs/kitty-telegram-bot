@@ -15,18 +15,21 @@ from kitty_bot.channel_api.models import (
     Account,
     Ack,
     AckRequest,
+    ChannelId,
     ChatLink,
     CreateAccountRequest,
     CreatedGroup,
     CreateGroupRequest,
     CreateUserRequest,
     Directory,
+    ExpiringCode,
     Group,
     GroupRecipient,
     Id,
     InviteCode,
     JoinGroupRequest,
     LimitName,
+    LinkChatRequest,
     Membership,
     NoticeVersion,
     Notification,
@@ -206,6 +209,16 @@ class BackendClient(Protocol):
 
     async def get_chat(self, actor: Actor, chat_id: str) -> ChatLink: ...
 
+    async def link_chat(
+        self,
+        actor: Actor,
+        *,
+        link_code: SecretStr,
+        chat_id: str,
+        title: str,
+        idempotency_key: str,
+    ) -> None: ...
+
     async def create_group(
         self, actor: Actor, request: CreateGroupRequest, *, idempotency_key: str
     ) -> CreatedGroup: ...
@@ -213,6 +226,10 @@ class BackendClient(Protocol):
     async def get_group(self, actor: Actor, group_id: Id) -> Group: ...
 
     async def get_invite_code(self, actor: Actor, group_id: Id) -> SecretStr: ...
+
+    async def create_chat_link_code(
+        self, actor: Actor, group_id: Id, *, idempotency_key: str
+    ) -> SecretStr: ...
 
     async def join_group(
         self,
@@ -406,6 +423,21 @@ class HttpBackendClient:
         """Read which Group a chat is linked to. The User may not be a Member of it."""
         return await self._read(ChatLink, f"/v1/chats/{chat_id}", headers=_actor_headers(actor))
 
+    async def link_chat(
+        self,
+        actor: Actor,
+        *,
+        link_code: SecretStr,
+        chat_id: str,
+        title: str,
+        idempotency_key: str,
+    ) -> None:
+        """Link a chat to the Group that the Link code belongs to."""
+        body = LinkChatRequest(
+            link_code=link_code.get_secret_value(), chat_id=ChannelId(chat_id), title=title
+        )
+        await self._write("POST", "/v1/chats", body, actor, idempotency_key, expected_status=201)
+
     async def create_group(
         self, actor: Actor, request: CreateGroupRequest, *, idempotency_key: str
     ) -> CreatedGroup:
@@ -425,6 +457,20 @@ class HttpBackendClient:
             InviteCode, f"/v1/groups/{group_id.root}/invite-code", headers=_actor_headers(actor)
         )
         return SecretStr(answer.code.root)
+
+    async def create_chat_link_code(
+        self, actor: Actor, group_id: Id, *, idempotency_key: str
+    ) -> SecretStr:
+        """Make a Link code for a Group, which cancels the one before. Its `repr` hides it."""
+        response = await self._write(
+            "POST",
+            f"/v1/groups/{group_id.root}/chat-link-codes",
+            None,
+            actor,
+            idempotency_key,
+            expected_status=201,
+        )
+        return SecretStr(_parse(ExpiringCode, response).code.root)
 
     async def join_group(
         self,

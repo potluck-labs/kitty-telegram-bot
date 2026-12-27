@@ -28,6 +28,7 @@ from kitty_bot.channel_api.models import (
     CreatedGroup,
     CreateGroupRequest,
     Directory,
+    ExpiringCode,
     Group,
     Id,
     InviteCode,
@@ -352,6 +353,16 @@ def invite_code(code: str) -> httpx.Response:
     return answer(200, {"code": code})
 
 
+def link_code(code: str) -> httpx.Response:
+    """Build the answer to `createChatLinkCode`."""
+    return answer(201, {"code": code, "expires_at": "2025-11-24T17:00:00Z"})
+
+
+def linked_chat(group_name: str) -> httpx.Response:
+    """Build the answer to `linkChat` for a chat that now records for this Group."""
+    return answer(201, chat_link(group_name).json())
+
+
 def member_joined(
     member_name: str = "Ben",
     group_name: str = "Flat 3B",
@@ -483,6 +494,8 @@ class FakeBackend:
         self.answer_chat(problem(404, "chat_not_linked"))
         self.answer_new_group(new_group("Flat 3B"))
         self.answer_invite_code("x7Kq_2-mPz")
+        self.answer_link_code("Lk7_t-9Zp")
+        self._link_error: Refusal | None = None
         self.answer_join("Flat 3B", "Ana")
         self.answer_health(document()["info"]["version"])
         self.answer_privacy_notice(1, "# Privacy")
@@ -629,6 +642,21 @@ class FakeBackend:
         check_response("getInviteCode", response)
         self._invite_codes = failure(response)
 
+    def answer_link_code(self, code: str, group_id: str = FLAT_GROUP_ID) -> None:
+        """Answer `createChatLinkCode` for the id of this Group alone."""
+        response = link_code(code)
+        check_response("createChatLinkCode", response)
+        parsed = ExpiringCode.model_validate_json(response.content)
+        self._link_codes: dict[str, SecretStr] | Refusal = {group_id: SecretStr(parsed.code.root)}
+
+    def refuse_link_code(self, response: httpx.Response) -> None:
+        check_response("createChatLinkCode", response)
+        self._link_codes = failure(response)
+
+    def refuse_link(self, response: httpx.Response) -> None:
+        check_response("linkChat", response)
+        self._link_error = failure(response)
+
     def answer_join(
         self, group_name: str, member_name: str, *, warnings: Sequence[str] = ()
     ) -> None:
@@ -708,6 +736,7 @@ class FakeBackend:
         self._sign_up_error = self._acceptance_error = self._time_zone_error = no_answer
         self._deletion_error = self._membership = no_answer
         self._new_group = self._group_error = self._invite_codes = no_answer
+        self._link_codes = self._link_error = no_answer
         self._chat_links = [no_answer]
         self._pull_errors = [no_answer] * 1000
         self._ack_errors = [no_answer] * 1000
@@ -838,6 +867,25 @@ class FakeBackend:
             raise link
         return link
 
+    async def link_chat(
+        self,
+        actor: Actor,
+        *,
+        link_code: SecretStr,
+        chat_id: str,
+        title: str,
+        idempotency_key: str,
+    ) -> None:
+        self.calls.append("linkChat")
+        body: dict[str, object] = {
+            "link_code": link_code.get_secret_value(),
+            "chat_id": chat_id,
+            "title": title,
+        }
+        self.writes.append(Write(body, idempotency_key))
+        if self._link_error is not None:
+            raise self._link_error
+
     async def create_group(
         self, actor: Actor, request: CreateGroupRequest, *, idempotency_key: str
     ) -> CreatedGroup:
@@ -862,6 +910,17 @@ class FakeBackend:
         if str(group_id.root) not in self._invite_codes:
             raise failure(problem(404, "not_found"))
         return self._invite_codes[str(group_id.root)]
+
+    async def create_chat_link_code(
+        self, actor: Actor, group_id: Id, *, idempotency_key: str
+    ) -> SecretStr:
+        self.calls.append("createChatLinkCode")
+        self.writes.append(Write(None, idempotency_key))
+        if isinstance(self._link_codes, Exception):
+            raise self._link_codes
+        if str(group_id.root) not in self._link_codes:
+            raise failure(problem(404, "not_found"))
+        return self._link_codes[str(group_id.root)]
 
     async def join_group(
         self,
