@@ -22,6 +22,7 @@ from kitty_bot.backend import (
 )
 from kitty_bot.channel_api.models import (
     Account,
+    Ack,
     ChannelId,
     Chat,
     CreateGroupByName,
@@ -30,11 +31,13 @@ from kitty_bot.channel_api.models import (
     Id,
     NoticeVersion,
     PrivacyNotice,
+    Result,
     Transaction,
     TransactionRequest,
 )
 from tests.harness.backend import (
     ACCEPTED_NOTICE,
+    ACKED,
     BACKEND_URL,
     CHANGED_TIME_ZONE,
     CHAT_ID,
@@ -54,13 +57,18 @@ from tests.harness.backend import (
     income,
     invite_code,
     joined,
+    leased,
+    member_joined,
     new_group,
+    notification,
     problem,
     transfer,
     untracked_money,
     updated_account,
 )
 from tests.harness.contract import check_request, check_response
+from tests.harness.logs import LogOutput
+from tests.harness.private_values import ZELDAS_VALUES, assert_holds_no_private_value
 from tests.harness.time import FakeTime
 
 VERSION = {"Kitty-API-Version": "1.2.0"}
@@ -1060,3 +1068,114 @@ async def test_a_refused_read_of_a_group_says_why(
         await reads[operation](ANA, FLAT_ID)
 
     assert refusal.value.code == response.json()["code"]
+
+
+def pull_route(respx_mock: respx.MockRouter) -> respx.Route:
+    return respx_mock.get(f"{BACKEND_URL}/v1/notifications")
+
+
+def assert_channel_call(request: httpx.Request) -> None:
+    """Check that the bot makes this request for itself, and not for a User."""
+    assert request.headers["Authorization"] == "Bearer channel-key"
+    for header in ("Kitty-Actor", "Kitty-Actor-Username", "Idempotency-Key"):
+        assert header not in request.headers
+
+
+async def test_a_pull_leases_up_to_the_limit_and_names_no_actor(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    response = leased(member_joined(user="5550001"), member_joined(chat=CHAT_ID))
+    check_response("leaseNotifications", response)
+    route = pull_route(respx_mock).mock(return_value=response)
+
+    pulled = await http_backend.lease_notifications(limit=50)
+
+    request = route.calls.last.request
+    check_request("leaseNotifications", request)
+    assert_channel_call(request)
+    assert dict(request.url.params) == {"limit": "50"}
+    assert [str(item.id.root) for item in pulled] == [item["id"] for item in response.json()]
+    assert [item.chat_id for item in pulled] == ["5550001", CHAT_ID]
+    contents = [item.content and item.content.model_dump(mode="json") for item in pulled]
+    assert contents == response.json()
+
+
+async def test_a_pull_reads_the_others_when_it_does_not_know_one_type(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    unknown = notification("moon_landed", {"moon": "Europa"}, user="5550001")
+    # A type that the bot knows, with something in `data` that a newer contract changed.
+    changed = member_joined(user="5550001") | {"data": {"joined": "Ben"}}
+    pull_route(respx_mock).mock(
+        return_value=leased(unknown, changed, member_joined(user="5550001"))
+    )
+
+    pulled = await http_backend.lease_notifications(limit=50)
+
+    assert [item.content is None for item in pulled] == [True, True, False]
+    assert [item.type for item in pulled] == ["moon_landed", "member_joined", "member_joined"]
+
+
+async def test_a_pull_leaves_out_an_item_that_goes_to_no_one_the_bot_knows(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient, logs: LogOutput
+) -> None:
+    to_no_one = member_joined("Zeldamina", user="7345550199") | {
+        "recipient": {"kind": "pigeon", "external_id": "7345550199"}
+    }
+    to_ana = member_joined(user="5550001")
+    pull_route(respx_mock).mock(return_value=leased(to_no_one, to_ana))
+
+    [pulled] = await http_backend.lease_notifications(limit=50)
+
+    assert str(pulled.id.root) == to_ana["id"]
+    assert len(logs.messages("WARNING")) == 1
+    assert_holds_no_private_value(logs.getvalue(), ZELDAS_VALUES)
+
+
+async def test_a_refused_pull_is_a_backend_error(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    check_response("leaseNotifications", INVALID_API_KEY)
+    pull_route(respx_mock).mock(return_value=INVALID_API_KEY)
+
+    with pytest.raises(BackendError):
+        await http_backend.lease_notifications(limit=50)
+
+
+NOTIFICATION_IDS = [
+    "01890a5d-ac96-774b-bcce-b302099a8071",
+    "01890a5d-ac96-774b-bcce-b302099a8072",
+]
+ACKS = [
+    Ack(id=Id(UUID(NOTIFICATION_IDS[0])), result=Result.delivered),
+    Ack(id=Id(UUID(NOTIFICATION_IDS[1])), result=Result.unreachable),
+]
+
+
+async def test_acks_go_out_with_no_actor_and_no_idempotency_key(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    check_response("ackNotifications", ACKED)
+    route = respx_mock.post(f"{BACKEND_URL}/v1/notifications/acks").mock(return_value=ACKED)
+
+    await http_backend.ack_notifications(ACKS)
+
+    request = route.calls.last.request
+    check_request("ackNotifications", request)
+    assert_channel_call(request)
+    assert json.loads(request.content) == {
+        "acks": [
+            {"id": NOTIFICATION_IDS[0], "result": "delivered"},
+            {"id": NOTIFICATION_IDS[1], "result": "unreachable"},
+        ]
+    }
+
+
+async def test_refused_acks_are_a_backend_error(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    check_response("ackNotifications", INVALID_API_KEY)
+    respx_mock.post(f"{BACKEND_URL}/v1/notifications/acks").mock(return_value=INVALID_API_KEY)
+
+    with pytest.raises(BackendError):
+        await http_backend.ack_notifications(ACKS)

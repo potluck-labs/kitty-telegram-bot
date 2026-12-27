@@ -1,9 +1,10 @@
 """An in-memory backend client. Its canned answers are checked against the YAML."""
 
+import asyncio
 from collections.abc import Sequence
 from datetime import datetime
 from typing import NamedTuple
-from uuid import NAMESPACE_OID, uuid5
+from uuid import NAMESPACE_OID, uuid4, uuid5
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -15,11 +16,14 @@ from kitty_bot.backend import (
     ApiVersion,
     BackendError,
     Health,
+    LeasedNotification,
     NoticeNotAccepted,
     failure,
+    read_notifications,
 )
 from kitty_bot.channel_api.models import (
     Account,
+    Ack,
     ChatLink,
     CreatedGroup,
     CreateGroupRequest,
@@ -142,6 +146,7 @@ DIRECTORY = httpx.Response(
 ACCEPTED_NOTICE = httpx.Response(204, headers={"Kitty-API-Version": "1.2.0"})
 CHANGED_TIME_ZONE = answer(204)
 DELETED_ACCOUNT = answer(204)
+ACKED = answer(204)
 
 
 def directory(
@@ -344,6 +349,49 @@ def invite_code(code: str) -> httpx.Response:
     return answer(200, {"code": code})
 
 
+def member_joined(
+    member_name: str = "Ben",
+    group_name: str = "Flat 3B",
+    *,
+    user: str | None = None,
+    chat: str | None = None,
+) -> dict[str, object]:
+    """Build a `member_joined` Notification. It goes to a User or to a chat, by its Telegram id."""
+    return notification(
+        "member_joined",
+        {
+            "group": {"id": FLAT_GROUP_ID, "name": group_name},
+            "member": {"id": BENS_FLAT_MEMBER_ID, "name": member_name},
+        },
+        user=user,
+        chat=chat,
+    )
+
+
+def notification(
+    type_name: str, data: dict[str, object], *, user: str | None = None, chat: str | None = None
+) -> dict[str, object]:
+    """Build a Notification of any type, also one that the contract doesn't have."""
+    assert (user is None) != (chat is None)
+    recipient = (
+        {"kind": "user", "user_id": str(uuid5(NAMESPACE_OID, user)), "external_id": user}
+        if user is not None
+        else {"kind": "group", "group_id": FLAT_GROUP_ID, "external_chat_id": chat}
+    )
+    return {
+        "id": str(uuid4()),
+        "type": type_name,
+        "recipient": recipient,
+        "created_at": SENT_AT,
+        "data": data,
+    }
+
+
+def leased(*items: dict[str, object]) -> httpx.Response:
+    """Build the answer to `leaseNotifications`. `member_joined()` makes an item."""
+    return answer(200, items)
+
+
 def problem(
     status: int,
     code: str,
@@ -402,6 +450,13 @@ class FakeBackend:
     def __init__(self) -> None:
         self.calls: list[str] = []
         self.writes: list[Write] = []
+        # The id and the result of each ack, in the order they came.
+        self.acks: list[tuple[str, str]] = []
+        self._outbox: list[LeasedNotification] = []
+        self._pull_errors: list[Exception] = []
+        self._ack_errors: list[Exception] = []
+        self._answers_pulls = asyncio.Event()
+        self._answers_pulls.set()
         self._sign_up_error: Refusal | None = None
         self._acceptance_error: Refusal | None = None
         self._time_zone_error: Refusal | None = None
@@ -576,6 +631,28 @@ class FakeBackend:
         check_response("joinGroup", response)
         self._membership = failure(response)
 
+    def queue_notifications(self, *items: dict[str, object], is_in_contract: bool = True) -> None:
+        """Put Notifications in the outbox. `member_joined()` makes one. No lease of it runs out.
+
+        One of a type that only a newer backend knows isn't in the contract.
+        """
+        response = leased(*items)
+        if is_in_contract:
+            check_response("leaseNotifications", response)
+        self._outbox += read_notifications(response)
+
+    def fail_pulls(self, *errors: Exception) -> None:
+        """Fail one pull with each of these, and then answer again."""
+        self._pull_errors += errors
+
+    def fail_acks(self, *errors: Exception) -> None:
+        """Fail one ack call with each of these, and then answer again."""
+        self._ack_errors += errors
+
+    def hold_pulls(self) -> None:
+        """Leave every pull from now on without an answer."""
+        self._answers_pulls.clear()
+
     def refuse_sign_up(self, response: httpx.Response) -> None:
         check_response("createUser", response)
         self._sign_up_error = failure(response)
@@ -602,6 +679,8 @@ class FakeBackend:
         self._deletion_error = self._membership = no_answer
         self._new_group = self._group_error = self._invite_codes = no_answer
         self._chat_links = [no_answer]
+        self._pull_errors = [no_answer] * 1000
+        self._ack_errors = [no_answer] * 1000
 
     async def get_health(self) -> Health:
         self.calls.append("getHealth")
@@ -773,3 +852,17 @@ class FakeBackend:
         if isinstance(self._membership, Exception):
             raise self._membership
         return self._membership
+
+    async def lease_notifications(self, *, limit: int) -> list[LeasedNotification]:
+        self.calls.append("leaseNotifications")
+        await self._answers_pulls.wait()
+        if self._pull_errors:
+            raise self._pull_errors.pop(0)
+        pulled, self._outbox = self._outbox[:limit], self._outbox[limit:]
+        return pulled
+
+    async def ack_notifications(self, acks: Sequence[Ack]) -> None:
+        self.calls.append("ackNotifications")
+        if self._ack_errors:
+            raise self._ack_errors.pop(0)
+        self.acks += [(str(ack.id.root), ack.result.value) for ack in acks]
