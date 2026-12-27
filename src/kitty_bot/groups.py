@@ -23,7 +23,7 @@ from kitty_bot.channel_api.models import (
     GroupRef,
     Id,
 )
-from kitty_bot.command_call import CommandCall
+from kitty_bot.command_call import CommandCall, Reply
 from kitty_bot.drafts import DraftProblem, GroupDraft, required
 from kitty_bot.group_chats import is_in_group_chat, private_chat_link
 from kitty_bot.resolver import check_linked_group, choose_group_to_manage, own_group
@@ -38,6 +38,7 @@ NOT_CONFIRMED = (
     "I couldn't confirm that this Group was made. Check /group before you send it again."
 )
 NOT_A_MEMBER = "You aren't a Member of this Group. Ask a Member for the Join button."
+NO_ONE_CAN_JOIN = "No one can join a Personal Group."
 
 # With 50 Members, longer names than this can make a message too long.
 _MOST_NAME_UNITS = 40
@@ -96,6 +97,22 @@ def _describe(group: Group, most_name_units: int) -> str:
         else "This Group has no linked chat."
     )
     return "\n".join([cut(group.name, most_name_units), "", *members, "", chat])
+
+
+async def invite_to_group(call: CommandCall[GroupDraft]) -> str | Reply:
+    """Post the Join button of a Group, or show its Join link as text in the private chat."""
+    chosen = await find_group_to_manage(call, call.draft.group)
+    if isinstance(chosen, str):
+        return chosen
+    try:
+        link = await read_join_link(call.backend, call.actor, call.bot, chosen.id)
+    except BackendError as error:
+        if reply := error.pick_reply({"personal_group_restricted": NO_ONE_CAN_JOIN}):
+            return reply
+        raise
+    if is_in_group_chat(call.message):
+        return Reply(f"To join {chosen.name}, tap the button.", join_button(link))
+    return f"Share this link to invite people to {chosen.name}: {link}"
 
 
 async def read_join_link(backend: BackendClient, actor: Actor, bot: Bot, group_id: Id) -> str:
