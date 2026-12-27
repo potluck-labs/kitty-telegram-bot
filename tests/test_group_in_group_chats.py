@@ -14,6 +14,7 @@ from tests.harness.backend import (
     BENS_FLAT_MEMBER_ID,
     FLAT_GROUP,
     FLAT_GROUP_ID,
+    LISBON_GROUP,
     FakeBackend,
     Write,
     chat_link,
@@ -97,7 +98,6 @@ async def test_group_shows_nothing_about_the_group_to_a_user_who_is_not_a_member
     assert logs.getvalue() == ""
 
 
-LISBON_GROUP = FLAT_GROUP | {"id": "01890a5d-ac96-774b-bcce-b302099a8070", "name": "Lisbon trip"}
 FLAT = FLAT_GROUP | {"id": "01890a5d-ac96-774b-bcce-b302099a8071", "name": "Flat"}
 SAME_NAME = FLAT_GROUP | {"id": "01890a5d-ac96-774b-bcce-b302099a8072", "name": "flat 3b"}
 

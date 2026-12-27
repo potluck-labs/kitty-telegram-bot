@@ -21,19 +21,20 @@ from kitty_bot.channel_api.models import (
     GroupRef,
 )
 from kitty_bot.command_call import Reply
-from kitty_bot.commands import command_key_of, command_name, text_after_command
+from kitty_bot.commands import command_key_of, command_name
 from kitty_bot.group_chats import is_in_group_chat
 from kitty_bot.groups import (
     LIMIT_REACHED,
     NOT_A_MEMBER,
     find_linked_group,
+    invite_with_button,
     join_button,
     read_join_link,
     read_new_join_link,
 )
-from kitty_bot.joining import is_well_formed
 from kitty_bot.privacy_notice import BACKEND_FAILED
 from kitty_bot.resolver import own_group
+from kitty_bot.start_codes import is_well_formed, read_start_code
 
 logger = logging.getLogger(__name__)
 
@@ -59,40 +60,31 @@ def is_group_start(message: Message) -> bool:
     return is_in_group_chat(message) and command_name(message) == "start"
 
 
-def read_link_code(message: Message) -> dict[str, SecretStr]:
-    """Read the text after `/start` into the argument `link_code`.
-
-    No text there gives an empty dict, which aiogram takes as "not for this handler".
-    """
-    link_code = text_after_command(message).strip()
-    return {"link_code": SecretStr(link_code)} if link_code else {}
-
-
 def start_in_group_chat_router() -> Router:
     """Build a new router, because aiogram lets each one join only one dispatcher."""
     router = Router()
     # This one comes first, because `start_in_group_chat` takes every `/start`, and it must not make
     # a Group for a code.
-    router.message.register(link_chat, is_group_start, read_link_code)
+    router.message.register(link_chat, is_group_start, read_start_code)
     router.message.register(start_in_group_chat, is_group_start)
     return router
 
 
 async def link_chat(
-    message: Message, link_code: SecretStr, event_from_user: User, bot: Bot, backend: BackendClient
+    message: Message, start_code: SecretStr, event_from_user: User, bot: Bot, backend: BackendClient
 ) -> None:
     """Link the chat to the Group of the Link code, and answer only a refusal.
 
     The `chat_linked` Notification arrives in this chat, and it is the confirmation.
     """
-    if not is_well_formed(link_code):
+    if not is_well_formed(start_code):
         await message.reply(LINK_CODE_UNKNOWN)
         return
     actor = actor_of(event_from_user)
     try:
         await backend.link_chat(
             actor,
-            link_code=link_code,
+            link_code=start_code,
             chat_id=str(message.chat.id),
             title=message.chat.title or "",
             idempotency_key=command_key_of(message),
@@ -179,4 +171,4 @@ async def _invite_to(group: GroupRef, actor: Actor, bot: Bot, backend: BackendCl
     if own_group(await backend.get_directory(actor), group) is None:
         return Reply(NOT_A_MEMBER)
     link = await read_join_link(backend, actor, bot, group.id)
-    return Reply(f"To join {group.name}, tap the button.", join_button(link))
+    return invite_with_button(group.name, link)

@@ -24,14 +24,10 @@ from kitty_bot.actors import actor_of
 from kitty_bot.backend import ActorNotRegistered, BackendClient, BackendError, NoticeNotAccepted
 from kitty_bot.command_list import Command, list_commands
 from kitty_bot.commands import command_key_of, command_name
-from kitty_bot.joining import (
-    JOIN_FAILED,
-    AgreeToNewNoticeForLink,
-    join_group,
-    read_invite_code,
-)
+from kitty_bot.joining import JOIN_FAILED, AgreeToNewNoticeForLink, join_group
 from kitty_bot.privacy_notice import BACKEND_FAILED as COMMAND_FAILED
 from kitty_bot.privacy_notice import accept_notice, send_new_notice, send_notice
+from kitty_bot.start_codes import read_start_code
 from kitty_bot.taps import answer_tap, idempotency_key_of
 
 logger = logging.getLogger(__name__)
@@ -87,7 +83,7 @@ def sign_up_router() -> Router:
     """Build a new router, because aiogram lets each one join only one dispatcher."""
     router = Router()
     # This one comes first, because `start` takes every `/start`.
-    router.message.register(start_from_join_link, is_private_start, read_invite_code)
+    router.message.register(start_from_join_link, is_private_start, read_start_code)
     router.message.register(start, is_private_start)
     router.error.register(show_notice_for_command, ExceptionTypeFilter(ActorNotRegistered))
     for button in (AgreeToSignUp, AgreeToSignUpForCommand, AgreeToSignUpForLink):
@@ -122,7 +118,7 @@ async def start(
 
 async def start_from_join_link(
     message: Message,
-    invite_code: SecretStr,
+    start_code: SecretStr,
     event_from_user: User,
     bot: Bot,
     backend: BackendClient,
@@ -130,7 +126,7 @@ async def start_from_join_link(
     """Make a User a Member of the Group, and show anyone else the current privacy notice."""
     try:
         reply = await join_group(
-            backend, event_from_user, invite_code, idempotency_key=command_key_of(message)
+            backend, event_from_user, start_code, idempotency_key=command_key_of(message)
         )
     except ActorNotRegistered:
         await send_notice(
@@ -138,7 +134,7 @@ async def start_from_join_link(
             message.chat.id,
             backend,
             agree_to=lambda version: AgreeToSignUpForLink(
-                notice_version=version, invite_code=invite_code
+                notice_version=version, invite_code=start_code
             ),
             on_failure=JOIN_FAILED,
         )

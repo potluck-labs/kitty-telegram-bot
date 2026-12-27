@@ -6,7 +6,7 @@ import sys
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.session.middlewares.base import NextRequestMiddlewareType
@@ -70,12 +70,10 @@ async def run(
     *,
     clock: Callable[[], float] = time.monotonic,
     wait: Callable[[float], Awaitable[None]] = asyncio.sleep,
-    new_uuid: Callable[[], UUID] = uuid4,
 ) -> int:
     """Check Telegram and the backend, and set the menus. Then poll until a signal stops the bot.
 
-    Next to polling, the bot delivers Notifications. `clock`, `wait`, and `new_uuid` are for that
-    loop.
+    Next to polling, the bot delivers Notifications. `clock` and `wait` are for that loop.
     """
     try:
         if (await bot.me()).can_read_all_group_messages:
@@ -90,8 +88,8 @@ async def run(
         bot.session.middleware(_record_answered_polls)
         logger.info("The bot starts polling", extra={"contract_version": CONTRACT_VERSION})
         # aiogram returns from polling when a signal stops it, and leaves the session open.
-        notifications = NotificationLoop(bot, backend, clock=clock, wait=wait, new_uuid=new_uuid)
-        async with _delivering(notifications):
+        loop = NotificationLoop(bot, backend, clock=clock, wait=wait, new_uuid=uuid4)
+        async with _delivering(loop):
             await dispatcher.start_polling(bot, close_bot_session=False)
         return 0
     finally:
@@ -99,13 +97,13 @@ async def run(
 
 
 @asynccontextmanager
-async def _delivering(notifications: NotificationLoop) -> AsyncIterator[None]:
+async def _delivering(loop: NotificationLoop) -> AsyncIterator[None]:
     """Run the loop inside this context. At the end, wait until it has acked what it sent."""
-    running = asyncio.create_task(notifications.run())
+    running = asyncio.create_task(loop.run())
     try:
         yield
     finally:
-        notifications.stop()
+        loop.stop()
         await running
 
 

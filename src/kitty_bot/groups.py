@@ -1,6 +1,7 @@
 """The actions of `/group`, and what any command needs to make a Group and invite people to it."""
 
 import logging
+from collections.abc import Awaitable
 from typing import Any
 
 from aiogram import Bot
@@ -32,8 +33,12 @@ from kitty_bot.utf16 import MOST_MESSAGE_UNITS, cut
 
 logger = logging.getLogger(__name__)
 
-NAME_RESERVED = "The name Personal is reserved for your Personal Group. Choose another name."
-NAME_INVALID = "A Group name needs a letter or digit, and at most 64 characters."
+_REPLIES_TO_NAME_BY_CODE = {
+    "name_reserved": (
+        "The name Personal is reserved for your Personal Group. Choose another name."
+    ),
+    "name_invalid": "A Group name needs a letter or digit, and at most 64 characters.",
+}
 PERSONAL_NOT_RENAMED = "A Personal Group can't be renamed."
 LIMIT_REACHED = "You can be in at most 50 Groups, so this one wasn't made."
 NOT_CONFIRMED = (
@@ -72,10 +77,8 @@ async def rename_group(call: CommandCall[GroupDraft]) -> str | None:
             idempotency_key=call.idempotency_key,
         )
     except BackendError as error:
-        replies_by_code = {
-            "name_reserved": NAME_RESERVED,
-            "name_invalid": NAME_INVALID,
-            "personal_group_restricted": PERSONAL_NOT_RENAMED,
+        replies_by_code = _REPLIES_TO_NAME_BY_CODE | {
+            "personal_group_restricted": PERSONAL_NOT_RENAMED
         }
         if reply := error.pick_reply(replies_by_code):
             return reply
@@ -147,7 +150,7 @@ async def invite_to_group(call: CommandCall[GroupDraft]) -> str | Reply:
             return reply
         raise
     if is_in_group_chat(call.message):
-        return Reply(f"To join {chosen.name}, tap the button.", join_button(link))
+        return invite_with_button(chosen.name, link)
     return f"Share this link to invite people to {chosen.name}: {link}"
 
 
@@ -163,26 +166,34 @@ async def read_join_link(backend: BackendClient, actor: Actor, bot: Bot, group_i
 async def read_new_join_link(
     backend: BackendClient, actor: Actor, bot: Bot, group_id: Id
 ) -> str | None:
-    """Read the Join link of a Group that was just made, or give `None` if it doesn't load.
+    """Read the Join link of a Group that was just made, or give `None` if it doesn't load."""
+    return await _load_for_new_group(
+        read_join_link(backend, actor, bot, group_id), "The Invite code of a new Group didn't load"
+    )
+
+
+async def _load_for_new_group[T](loading: Awaitable[T], failure: str) -> T | None:
+    """Give what the reply about a new Group shows, or log the failure and give `None`.
 
     The Group is there either way, so the reply must say so. That is why this also catches the
     refusals that ask for the privacy notice. The next command of the sender gets the notice.
     """
     try:
-        return await read_join_link(backend, actor, bot, group_id)
+        return await loading
     except (BackendError, ActorNotRegistered, NoticeNotAccepted) as error:
         code = error.code if isinstance(error, BackendError) else None
-        logger.warning(
-            "The Invite code of a new Group didn't load",
-            exc_info=True,
-            extra={"backend_code": code},
-        )
+        logger.warning(failure, exc_info=True, extra={"backend_code": code})
         return None
 
 
 def join_button(link: str) -> InlineKeyboardMarkup:
     """Build the Join button of a Group, which a group chat gets instead of the link as text."""
     return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Join", url=link)]])
+
+
+def invite_with_button(group_name: str, link: str) -> Reply:
+    """Invite a group chat to a Group that was there before."""
+    return Reply(f"To join {group_name}, tap the button.", join_button(link))
 
 
 async def make_link_button(call: CommandCall[GroupDraft]) -> str | Reply:
@@ -245,12 +256,7 @@ async def make_group(call: CommandCall[GroupDraft]) -> str | Reply:
         if error.is_unconfirmed:
             logger.warning("A command failed", exc_info=True, extra={"backend_code": error.code})
             return NOT_CONFIRMED
-        replies_by_code = {
-            "name_reserved": NAME_RESERVED,
-            "name_invalid": NAME_INVALID,
-            "limit_reached": LIMIT_REACHED,
-        }
-        if reply := error.pick_reply(replies_by_code):
+        if reply := error.pick_reply(_REPLIES_TO_NAME_BY_CODE | {"limit_reached": LIMIT_REACHED}):
             return reply
         raise
     link = await read_new_join_link(call.backend, call.actor, call.bot, created.id)
@@ -259,35 +265,19 @@ async def make_group(call: CommandCall[GroupDraft]) -> str | Reply:
         if link is None
         else f"{created.name} is ready. Share this link to invite people: {link}"
     )
-    button = await _make_link_button_of_new_group(call, created.id)
-    if button is None:
+    link_code = await _load_for_new_group(
+        call.backend.create_chat_link_code(
+            call.actor,
+            created.id,
+            # The backend refuses one key for two different requests.
+            idempotency_key=f"{call.idempotency_key}:link",
+        ),
+        "The Link code of a new Group didn't load",
+    )
+    if link_code is None:
         return f"{text}\n\nTo record in a group chat, send /group link."
     return Reply(
         f"{text}\n\nTo record in a group chat, tap the button and choose the chat."
         f" {_BUTTON_WORKS_ONCE}",
-        button,
+        await _link_button(call.bot, link_code),
     )
-
-
-async def _make_link_button_of_new_group(
-    call: CommandCall[GroupDraft], group_id: Id
-) -> InlineKeyboardMarkup | None:
-    """Make the button for a Group that was just made, or give `None` if that fails.
-
-    The Group is there either way, so this catches the same refusals as `read_new_join_link`.
-    """
-    try:
-        code = await call.backend.create_chat_link_code(
-            call.actor,
-            group_id,
-            # The backend refuses one key for two different requests.
-            idempotency_key=f"{call.idempotency_key}:link",
-        )
-    except (BackendError, ActorNotRegistered, NoticeNotAccepted) as error:
-        logger.warning(
-            "The Link code of a new Group didn't load",
-            exc_info=True,
-            extra={"backend_code": error.code if isinstance(error, BackendError) else None},
-        )
-        return None
-    return await _link_button(call.bot, code)

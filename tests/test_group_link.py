@@ -18,6 +18,7 @@ from tests.harness.backend import (
     BACKEND_URL,
     CASH,
     FLAT_GROUP,
+    LISBON_GROUP,
     FakeBackend,
     Write,
     answer,
@@ -48,8 +49,6 @@ from tests.harness.updates import (
 
 pytestmark = pytest.mark.usefixtures("started_bot")
 
-LISBON_GROUP = FLAT_GROUP | {"id": "01890a5d-ac96-774b-bcce-b302099a8070", "name": "Lisbon trip"}
-
 
 async def test_group_link_replies_with_a_button_that_works_once(
     bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
@@ -60,7 +59,7 @@ async def test_group_link_replies_with_a_button_that_works_once(
     await send("/group link in:lisbon", bot, backend)
 
     assert backend.calls == ["getDirectory", "createChatLinkCode"]
-    assert backend.writes == [Write(None, "tg:5550001:7")]
+    assert backend.writes == [Write(None, "tg:5550001:7", group_id=str(LISBON_GROUP["id"]))]
     [reply] = sent(telegram)
     assert reply.text == (
         "To record for Lisbon trip in a group chat, tap the button and choose the chat."

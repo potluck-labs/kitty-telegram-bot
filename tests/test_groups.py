@@ -9,6 +9,7 @@ from tests.harness.backend import (
     CASH,
     FLAT_GROUP,
     FLAT_GROUP_ID,
+    LISBON_GROUP,
     PERSONAL_GROUP_ID,
     FakeBackend,
     Write,
@@ -42,7 +43,7 @@ async def test_a_new_group_gets_a_reply_with_its_join_link_and_a_button_for_a_ch
     # The backend refuses one key for two different requests.
     assert backend.writes == [
         Write({"name": "Lisbon trip"}, "tg:5550001:7"),
-        Write(None, "tg:5550001:7:link"),
+        Write(None, "tg:5550001:7:link", group_id=FLAT_GROUP_ID),
     ]
     [reply] = sent(telegram)
     assert reply.text == (
@@ -213,9 +214,6 @@ async def test_a_new_group_that_fails_for_another_reason_gets_the_short_error(
 
     [reply] = sent(telegram)
     assert reply.text == "Something went wrong on our side. Please send your command again shortly."
-
-
-LISBON_GROUP = FLAT_GROUP | {"id": "01890a5d-ac96-774b-bcce-b302099a8070", "name": "Lisbon trip"}
 
 
 @pytest.mark.parametrize(

@@ -1324,7 +1324,7 @@ async def test_refused_acks_are_a_backend_error(
         await http_backend.ack_notifications(ACKS)
 
 
-RENEWAL_KEY = "7d0f8f0e-5a0e-4d57-9c0c-0c4b8f6a2b11"
+RENEWAL_KEY = str(UUID(int=1))
 
 
 async def renew_leases(backend: HttpBackendClient) -> LeaseRenewal:

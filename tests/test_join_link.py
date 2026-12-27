@@ -17,6 +17,7 @@ from tests.harness.backend import (
     BACKEND_URL,
     CREATED_USER,
     FLAT_GROUP,
+    LISBON_GROUP,
     FakeBackend,
     answer,
     directory,
@@ -119,14 +120,11 @@ async def test_the_last_initial_is_one_letter_or_null(
     }
 
 
-OTHER_GROUP = FLAT_GROUP | {"id": "01890a5d-ac96-774b-bcce-b302099a8070", "name": "Lisbon trip"}
-
-
 async def test_a_user_with_several_groups_is_told_to_name_the_group(
     bot: Bot, telegram: FakeTelegram, backend: FakeBackend
 ) -> None:
     backend.answer_join("Flat 3B", "Ben")
-    backend.answer_directory(more_groups=[OTHER_GROUP, FLAT_GROUP])
+    backend.answer_directory(more_groups=[LISBON_GROUP, FLAT_GROUP])
 
     await tap_link(bot, backend)
 
@@ -142,7 +140,7 @@ async def test_a_user_with_two_groups_of_the_same_name_is_told_to_rename_one(
 ) -> None:
     backend.answer_join("Flat", "Ben", warnings=["same_group_name"])
     backend.answer_directory(
-        more_groups=[OTHER_GROUP | {"name": "Flat"}, FLAT_GROUP | {"name": "Flat"}]
+        more_groups=[LISBON_GROUP | {"name": "Flat"}, FLAT_GROUP | {"name": "Flat"}]
     )
 
     await tap_link(bot, backend)
