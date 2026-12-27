@@ -371,6 +371,23 @@ def member_joined(
     )
 
 
+def group_renamed(
+    old_name: str, new_name: str, *, user: str | None = None, chat: str | None = None
+) -> dict[str, object]:
+    """Build a `group_renamed` Notification of a rename by Ana, as `member_joined()` does."""
+    return notification(
+        "group_renamed",
+        {
+            "group": {"id": FLAT_GROUP_ID, "name": new_name},
+            "old_name": old_name,
+            "new_name": new_name,
+            "renamed_by": {"id": ANAS_FLAT_MEMBER_ID, "name": "Ana"},
+        },
+        user=user,
+        chat=chat,
+    )
+
+
 def notification(
     type_name: str, data: dict[str, object], *, user: str | None = None, chat: str | None = None
 ) -> dict[str, object]:
