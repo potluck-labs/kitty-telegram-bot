@@ -24,13 +24,20 @@ from kitty_bot.privacy_notice import AgreeToNewNotice, privacy_notice_router
 from kitty_bot.sign_up import (
     AgreeToSignUp,
     AgreeToSignUpForCommand,
+    AgreeToSignUpForLink,
     is_private_start,
     sign_up_router,
 )
 from kitty_bot.start_in_group_chat import is_group_start, start_in_group_chat_router
 from kitty_bot.taps import is_tap_with
 
-BUTTON_DATA = (AgreeToSignUp, AgreeToSignUpForCommand, AgreeToNewNotice, AgreeToNewNoticeForLink)
+BUTTON_DATA = (
+    AgreeToSignUp,
+    AgreeToSignUpForCommand,
+    AgreeToSignUpForLink,
+    AgreeToNewNotice,
+    AgreeToNewNoticeForLink,
+)
 
 
 def bot_acts_on(update: Update, commands: Iterable[Command]) -> bool:

@@ -15,7 +15,7 @@ from tests.harness.backend import BACKEND_URL, FakeBackend
 from tests.harness.error_tracker import FakeSentry
 from tests.harness.logs import LogOutput
 from tests.harness.telegram import FakeTelegram, start_up
-from tests.harness.time import FakeTime
+from tests.harness.time import FakeTime, TimeByHand
 from tests.harness.updates import message
 
 
@@ -50,6 +50,12 @@ def backend() -> FakeBackend:
 @pytest.fixture
 def time() -> FakeTime:
     return FakeTime()
+
+
+@pytest.fixture
+async def hand_time() -> TimeByHand:
+    """Time for a test that says itself when each wait of the bot is over."""
+    return TimeByHand()
 
 
 @pytest.fixture

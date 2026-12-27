@@ -11,18 +11,27 @@ from aiogram.methods import GetMe, GetUpdates, SendMessage, SetMyCommands, Teleg
 from aiogram.types import BotFullInfo, InlineKeyboardMarkup, Update
 from pydantic import TypeAdapter
 
+from kitty_bot.telegram import TelegramSession
+
 
 class FakeTelegram(BaseSession):
     def __init__(self) -> None:
         super().__init__()
         self.calls: list[TelegramMethod[Any]] = []
+        # How many seconds the bot gives each message. With `None`, aiogram waits 60.
+        self.send_timeouts: list[int | None] = []
         self.polled = asyncio.Event()
         # Set when a poll has nothing to return, so every poll before it was answered.
         self.idle = asyncio.Event()
         self._answers: dict[type[TelegramMethod[Any]], object] = {}
         self._refusals: dict[type[TelegramMethod[Any]], str] = {}
         self._failures: dict[type[TelegramMethod[Any]], Exception] = {}
+        self._send_errors: dict[str, list[Exception]] = {}
+        self._raw_answers: dict[str, list[tuple[int, str]]] = {}
+        self._takes_messages = asyncio.Event()
+        self._takes_messages.set()
         self._updates: list[Update] = []
+        self._has_updates = asyncio.Event()
         self.answer(GetMe, bot_user(can_read_all_group_messages=False))
         self.answer(SetMyCommands, True)
 
@@ -38,9 +47,25 @@ class FakeTelegram(BaseSession):
         """Make one Bot API method raise what aiogram raises when it gets no usable answer."""
         self._failures[method] = error
 
+    def fail_sends(self, chat_id: str, *errors: Exception) -> None:
+        """Fail one message to this chat with each of these, and then take the next ones."""
+        self._send_errors.setdefault(chat_id, []).extend(errors)
+
+    def answer_send_with(self, chat_id: str, status: int, content: str) -> None:
+        """Answer one message to this chat with these bytes, read as the bot really reads them."""
+        self._raw_answers.setdefault(chat_id, []).append((status, content))
+
+    def hold_messages(self) -> None:
+        """Leave each message without an answer until `take_messages`."""
+        self._takes_messages.clear()
+
+    def take_messages(self) -> None:
+        self._takes_messages.set()
+
     def deliver(self, update: Update) -> None:
-        """Give the bot this update the next time it polls."""
+        """Give the bot this update with its current poll, or with the next one."""
         self._updates.append(update)
+        self._has_updates.set()
 
     async def make_request[T](
         self, bot: Bot, method: TelegramMethod[T], timeout: int | None = None
@@ -54,17 +79,26 @@ class FakeTelegram(BaseSession):
             raise self._failures[type(method)]
         if isinstance(method, GetUpdates):
             return cast(T, await self._long_poll())
+        if isinstance(method, SendMessage):
+            self.send_timeouts.append(timeout)
+            await self._takes_messages.wait()
+            if errors := self._send_errors.get(str(method.chat_id)):
+                raise errors.pop(0)
+            if answers := self._raw_answers.get(str(method.chat_id)):
+                status, content = answers.pop(0)
+                read = TelegramSession().check_response(bot, method, status, content)
+                return cast(T, read.result)
         if type(method) not in self._answers:
             raise AssertionError(f"The test sets no answer for {type(method).__name__}")
         return cast(T, self._answers[type(method)])
 
     async def _long_poll(self) -> list[Update]:
-        if self._updates:
-            updates, self._updates = self._updates, []
-            return updates
-        self.idle.set()
-        await asyncio.Event().wait()
-        raise AssertionError("unreachable")
+        if not self._updates:
+            self.idle.set()
+            await self._has_updates.wait()
+        updates, self._updates = self._updates, []
+        self._has_updates.clear()
+        return updates
 
     async def close(self) -> None:
         pass

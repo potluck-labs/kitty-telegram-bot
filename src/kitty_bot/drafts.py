@@ -63,6 +63,8 @@ class NameProblemKind(StrEnum):
     # candidates of the first are the Groups besides the Personal Group.
     SEVERAL_GROUPS = "several_groups"
     ONLY_PERSONAL_GROUP = "only_personal_group"
+    # `in:` in a group chat names another Group. The only candidate is the linked Group.
+    NOT_THE_LINKED_GROUP = "not_the_linked_group"
     # Someone typed `+01:00` instead of a time zone.
     UTC_OFFSET = "utc_offset"
 
