@@ -18,7 +18,11 @@ from kitty_bot.command_list import (
 )
 from kitty_bot.commands import names_another_bot
 from kitty_bot.edited_commands import edited_commands_router, is_edit_to_answer
-from kitty_bot.privacy_notice import AgreeToNewNotice, privacy_notice_router
+from kitty_bot.privacy_notice import (
+    AgreeToNewNotice,
+    AgreeToNewNoticeForLink,
+    privacy_notice_router,
+)
 from kitty_bot.sign_up import (
     AgreeToSignUp,
     AgreeToSignUpForCommand,
@@ -27,7 +31,7 @@ from kitty_bot.sign_up import (
 )
 from kitty_bot.taps import is_tap_with
 
-BUTTON_DATA = (AgreeToSignUp, AgreeToSignUpForCommand, AgreeToNewNotice)
+BUTTON_DATA = (AgreeToSignUp, AgreeToSignUpForCommand, AgreeToNewNotice, AgreeToNewNoticeForLink)
 
 
 def bot_acts_on(update: Update, commands: Iterable[Command]) -> bool:

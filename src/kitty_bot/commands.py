@@ -19,6 +19,11 @@ def command_name(message: Message) -> str | None:
     return command[1] if command else None
 
 
+def command_key_of(message: Message) -> str:
+    """Make the key that the contract asks for on a command."""
+    return f"tg:{message.chat.id}:{message.message_id}"
+
+
 async def names_another_bot(message: Message, bot: Bot) -> bool:
     """Say if this is a command such as `/expense@other_bot`, which is not for Kitty."""
     command = match_command(message.text or "")
