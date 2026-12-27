@@ -1,4 +1,4 @@
-"""The Bot API session."""
+"""The Bot API session, and what an answer that aiogram can't read means."""
 
 import json
 
@@ -30,6 +30,16 @@ class TelegramSession(AiohttpSession):
                 raise
             readable = _cut_unreadable_updates(content)
             return super().check_response(bot, method, status_code, readable)
+
+
+def was_accepted(error: ClientDecodeError) -> bool:
+    """Say if Telegram did what the call asked, and aiogram only can't read the result."""
+    try:
+        body = json.loads(error.data)
+    except ValueError:
+        # This isn't an answer of Telegram, but a page from something in between.
+        return False
+    return isinstance(body, dict) and body.get("ok") is True
 
 
 def _cut_unreadable_updates(content: str) -> str:

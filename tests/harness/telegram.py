@@ -11,11 +11,15 @@ from aiogram.methods import GetMe, GetUpdates, SendMessage, SetMyCommands, Teleg
 from aiogram.types import BotFullInfo, InlineKeyboardMarkup, Update
 from pydantic import TypeAdapter
 
+from kitty_bot.telegram import TelegramSession
+
 
 class FakeTelegram(BaseSession):
     def __init__(self) -> None:
         super().__init__()
         self.calls: list[TelegramMethod[Any]] = []
+        # How many seconds the bot gives each message. With `None`, aiogram waits 60.
+        self.send_timeouts: list[int | None] = []
         self.polled = asyncio.Event()
         # Set when a poll has nothing to return, so every poll before it was answered.
         self.idle = asyncio.Event()
@@ -23,6 +27,7 @@ class FakeTelegram(BaseSession):
         self._refusals: dict[type[TelegramMethod[Any]], str] = {}
         self._failures: dict[type[TelegramMethod[Any]], Exception] = {}
         self._send_errors: dict[str, list[Exception]] = {}
+        self._raw_answers: dict[str, list[tuple[int, str]]] = {}
         self._takes_messages = asyncio.Event()
         self._takes_messages.set()
         self._updates: list[Update] = []
@@ -45,6 +50,10 @@ class FakeTelegram(BaseSession):
     def fail_sends(self, chat_id: str, *errors: Exception) -> None:
         """Fail one message to this chat with each of these, and then take the next ones."""
         self._send_errors.setdefault(chat_id, []).extend(errors)
+
+    def answer_send_with(self, chat_id: str, status: int, content: str) -> None:
+        """Answer one message to this chat with these bytes, read as the bot really reads them."""
+        self._raw_answers.setdefault(chat_id, []).append((status, content))
 
     def hold_messages(self) -> None:
         """Leave each message without an answer until `take_messages`."""
@@ -71,9 +80,14 @@ class FakeTelegram(BaseSession):
         if isinstance(method, GetUpdates):
             return cast(T, await self._long_poll())
         if isinstance(method, SendMessage):
+            self.send_timeouts.append(timeout)
             await self._takes_messages.wait()
             if errors := self._send_errors.get(str(method.chat_id)):
                 raise errors.pop(0)
+            if answers := self._raw_answers.get(str(method.chat_id)):
+                status, content = answers.pop(0)
+                read = TelegramSession().check_response(bot, method, status, content)
+                return cast(T, read.result)
         if type(method) not in self._answers:
             raise AssertionError(f"The test sets no answer for {type(method).__name__}")
         return cast(T, self._answers[type(method)])

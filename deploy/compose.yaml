@@ -14,6 +14,8 @@ services:
     # Only the deploy user can read the secret files, and a mounted file keeps its owner and mode.
     user: ${KITTY_DEPLOY_UID:?}:${KITTY_DEPLOY_GID:?}
     restart: unless-stopped
+    # A stop finishes the current messages (up to 10 seconds) and acks them (up to 30).
+    stop_grace_period: 60s
     # The image has the health check, and `docker compose up --wait` waits for it.
     environment:
       BACKEND_URL: http://backend:3000
