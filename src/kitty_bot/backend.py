@@ -1,17 +1,20 @@
 """The client adapter for the Kitty backend, as contracts/channel-api.yaml describes it."""
 
 import asyncio
+import logging
 import re
-from collections.abc import Awaitable, Callable, Generator, Mapping
+from collections.abc import Awaitable, Callable, Generator, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import NamedTuple, Protocol, Self
+from typing import Annotated, NamedTuple, Protocol, Self
 
 import httpx
-from pydantic import BaseModel, SecretStr, TypeAdapter, ValidationError
+from pydantic import BaseModel, Field, SecretStr, TypeAdapter, ValidationError
 
 from kitty_bot.channel_api.models import (
     AcceptNoticeRequest,
     Account,
+    Ack,
+    AckRequest,
     ChatLink,
     CreateAccountRequest,
     CreatedGroup,
@@ -19,12 +22,15 @@ from kitty_bot.channel_api.models import (
     CreateUserRequest,
     Directory,
     Group,
+    GroupRecipient,
     Id,
     InviteCode,
     JoinGroupRequest,
     LimitName,
     Membership,
     NoticeVersion,
+    Notification,
+    NotificationRecipient,
     PrivacyNotice,
     Problem,
     SetDefaultAccountRequest,
@@ -32,7 +38,10 @@ from kitty_bot.channel_api.models import (
     Transaction,
     TransactionRequest,
     UpdateAccountRequest,
+    UserRecipient,
 )
+
+logger = logging.getLogger(__name__)
 
 TIMEOUT_SECONDS = 10.0
 
@@ -124,6 +133,20 @@ class Actor:
     username: str | None = field(repr=False)
 
 
+@dataclass(frozen=True)
+class LeasedNotification:
+    """A Notification that the bot has to send, and the Telegram chat it goes to.
+
+    `content` is `None` when the bot can't read it, such as one of a type that is newer than the
+    bot. The chat and the content are personal data, so `repr` leaves them out.
+    """
+
+    id: Id
+    type: str
+    chat_id: str = field(repr=False)
+    content: Notification | None = field(repr=False)
+
+
 class BackendClient(Protocol):
     """Every call the bot makes to the backend."""
 
@@ -200,6 +223,10 @@ class BackendClient(Protocol):
         last_initial: str | None,
         idempotency_key: str,
     ) -> Membership: ...
+
+    async def lease_notifications(self, *, limit: int) -> list[LeasedNotification]: ...
+
+    async def ack_notifications(self, acks: Sequence[Ack]) -> None: ...
 
 
 class _ChannelApiKey(httpx.Auth):
@@ -425,6 +452,26 @@ class HttpBackendClient:
         )
         return _parse(Membership, response)
 
+    async def lease_notifications(self, *, limit: int) -> list[LeasedNotification]:
+        """Lease the Notifications that wait for this Channel. An empty list means there are none.
+
+        A lease lasts 5 minutes. A Notification that isn't acked by then comes back.
+        """
+        response = await self._send("GET", "/v1/notifications", params={"limit": str(limit)})
+        if response.status_code != 200:
+            raise failure(response)
+        return read_notifications(response)
+
+    async def ack_notifications(self, acks: Sequence[Ack]) -> None:
+        """Say which Notifications are done with. A second ack of one changes nothing."""
+        response = await self._send(
+            "POST",
+            "/v1/notifications/acks",
+            json=AckRequest(acks=list(acks)).model_dump(mode="json"),
+        )
+        if response.status_code != 204:
+            raise failure(response)
+
     async def _read[T](
         self,
         answer_type: type[T],
@@ -499,6 +546,43 @@ def _parse[T](answer_type: type[T], response: httpx.Response) -> T:
         return TypeAdapter(answer_type).validate_json(response.content)
     except ValidationError as error:
         raise BackendError(f"the body doesn't fit {answer_type}") from error
+
+
+class _UnreadableNotification(BaseModel):
+    """What a Notification of every type has. `data` stays out, because the bot can't read it."""
+
+    id: Id
+    type: str
+    recipient: NotificationRecipient
+
+
+# Each item falls back alone, so one that the bot can't read never costs it the others.
+type _PulledItem = Annotated[
+    Notification | _UnreadableNotification | object, Field(union_mode="left_to_right")
+]
+
+
+def read_notifications(response: httpx.Response) -> list[LeasedNotification]:
+    """Read the answer to a pull. An item that names no known recipient is left out."""
+    leased = []
+    for item in _parse(list[_PulledItem], response):
+        match item:
+            case Notification(root=known):
+                chat_id = _chat_of(known.recipient)
+                leased.append(LeasedNotification(known.id, known.type, chat_id, item))
+            case _UnreadableNotification():
+                chat_id = _chat_of(item.recipient)
+                leased.append(LeasedNotification(item.id, item.type, chat_id, None))
+            case _:
+                logger.warning("The bot can't read who a Notification is for, so it skips it")
+    return leased
+
+
+def _chat_of(recipient: NotificationRecipient) -> str:
+    """Give the chat to send to. The private chat with a User has the same id as the User."""
+    match recipient.root:
+        case UserRecipient(external_id=chat_id) | GroupRecipient(external_chat_id=chat_id):
+            return chat_id.root
 
 
 def _can_succeed_later(response: httpx.Response) -> bool:

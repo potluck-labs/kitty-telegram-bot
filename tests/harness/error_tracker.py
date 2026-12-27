@@ -2,6 +2,7 @@
 
 import asyncio
 from typing import Any
+from unittest.mock import AsyncMock, patch
 
 import sentry_sdk
 from aiogram import Bot, Dispatcher
@@ -40,10 +41,14 @@ class FakeSentry(Transport):
 async def run_until_crash(
     bot: Bot, dispatcher: Dispatcher, backend: HttpBackendClient, sentry: FakeSentry
 ) -> None:
-    """Run the bot as in production, with crash reports on, until it has reported one crash."""
+    """Run the bot as in production, with crash reports on, until it has reported one crash.
+
+    The crash comes from an update, so no Notification waits, and a test needs no route for them.
+    """
     start_error_tracker(EU_DSN, sentry)
-    running = asyncio.create_task(run(bot, dispatcher, backend))
-    async with asyncio.timeout(5):
-        await sentry.received.wait()
-        await dispatcher.stop_polling()
-        await running
+    with patch.object(backend, "lease_notifications", AsyncMock(return_value=[])):
+        running = asyncio.create_task(run(bot, dispatcher, backend))
+        async with asyncio.timeout(5):
+            await sentry.received.wait()
+            await dispatcher.stop_polling()
+            await running

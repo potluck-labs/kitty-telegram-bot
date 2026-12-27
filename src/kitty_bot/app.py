@@ -1,10 +1,11 @@
-"""Starts the bot: settings, startup checks, then long polling (ADR 0006)."""
+"""Starts the bot: settings, startup checks, then long polling (ADR 0006) and Notifications."""
 
 import asyncio
 import logging
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from contextlib import asynccontextmanager
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.session.middlewares.base import NextRequestMiddlewareType
@@ -22,6 +23,7 @@ from kitty_bot.dispatcher import build_dispatcher
 from kitty_bot.error_tracker import start_error_tracker
 from kitty_bot.health import record_poll
 from kitty_bot.logs import configure_logging
+from kitty_bot.notification_loop import NotificationLoop
 from kitty_bot.telegram import TelegramSession
 
 logger = logging.getLogger(__name__)
@@ -60,8 +62,18 @@ async def _run_with(settings: Settings) -> int:
         return await run(bot, build_dispatcher(settings.allowed_users, backend), backend)
 
 
-async def run(bot: Bot, dispatcher: Dispatcher, backend: BackendClient) -> int:
-    """Check Telegram and the backend, set the menus, then poll until a signal stops the bot."""
+async def run(
+    bot: Bot,
+    dispatcher: Dispatcher,
+    backend: BackendClient,
+    *,
+    clock: Callable[[], float] = time.monotonic,
+    wait: Callable[[float], Awaitable[None]] = asyncio.sleep,
+) -> int:
+    """Check Telegram and the backend, and set the menus. Then poll until a signal stops the bot.
+
+    Next to polling, the bot delivers Notifications. `clock` and `wait` are for that loop.
+    """
     try:
         if (await bot.me()).can_read_all_group_messages:
             logger.error(
@@ -74,10 +86,23 @@ async def run(bot: Bot, dispatcher: Dispatcher, backend: BackendClient) -> int:
         await _set_menus(bot, dispatcher["commands"])
         bot.session.middleware(_record_answered_polls)
         logger.info("The bot starts polling", extra={"contract_version": CONTRACT_VERSION})
-        await dispatcher.start_polling(bot, close_bot_session=False)
+        # aiogram returns from polling when a signal stops it, and leaves the session open.
+        async with _delivering(NotificationLoop(bot, backend, clock=clock, wait=wait)):
+            await dispatcher.start_polling(bot, close_bot_session=False)
         return 0
     finally:
         await bot.session.close()
+
+
+@asynccontextmanager
+async def _delivering(notifications: NotificationLoop) -> AsyncIterator[None]:
+    """Run the loop inside this context. At the end, wait until it has acked what it sent."""
+    running = asyncio.create_task(notifications.run())
+    try:
+        yield
+    finally:
+        notifications.stop()
+        await running
 
 
 async def _record_answered_polls[T](
