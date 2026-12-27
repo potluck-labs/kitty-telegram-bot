@@ -724,14 +724,14 @@ class FakeBackend:
         self,
         actor: Actor,
         *,
-        invite_code: str,
+        invite_code: SecretStr,
         first_name: str,
         last_initial: str | None,
         idempotency_key: str,
     ) -> Membership:
         self.calls.append("joinGroup")
         body: dict[str, object] = {
-            "invite_code": invite_code,
+            "invite_code": invite_code.get_secret_value(),
             "first_name": first_name,
             "last_initial": last_initial,
         }

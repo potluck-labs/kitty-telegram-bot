@@ -16,6 +16,7 @@ from aiogram.enums import ChatType
 from aiogram.filters import ExceptionTypeFilter
 from aiogram.filters.callback_data import CallbackData
 from aiogram.types import CallbackQuery, ErrorEvent, Message, User
+from pydantic import SecretStr
 
 from kitty_bot.actors import actor_of
 from kitty_bot.backend import ActorNotRegistered, BackendClient, BackendError, NoticeNotAccepted
@@ -95,7 +96,11 @@ async def start(
 
 
 async def start_from_join_link(
-    message: Message, invite_code: str, event_from_user: User, bot: Bot, backend: BackendClient
+    message: Message,
+    invite_code: SecretStr,
+    event_from_user: User,
+    bot: Bot,
+    backend: BackendClient,
 ) -> None:
     """Make a User a Member of the Group, and show anyone else the current privacy notice."""
     try:

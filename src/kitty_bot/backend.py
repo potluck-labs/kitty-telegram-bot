@@ -190,7 +190,7 @@ class BackendClient(Protocol):
         self,
         actor: Actor,
         *,
-        invite_code: str,
+        invite_code: SecretStr,
         first_name: str,
         last_initial: str | None,
         idempotency_key: str,
@@ -394,14 +394,16 @@ class HttpBackendClient:
         self,
         actor: Actor,
         *,
-        invite_code: str,
+        invite_code: SecretStr,
         first_name: str,
         last_initial: str | None,
         idempotency_key: str,
     ) -> Membership:
         """Make the User a Member of the Group that the Invite code belongs to."""
         body = JoinGroupRequest(
-            invite_code=invite_code, first_name=first_name, last_initial=last_initial
+            invite_code=invite_code.get_secret_value(),
+            first_name=first_name,
+            last_initial=last_initial,
         )
         response = await self._write(
             "POST",

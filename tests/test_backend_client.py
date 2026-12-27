@@ -9,6 +9,7 @@ from uuid import UUID
 import httpx
 import pytest
 import respx
+from pydantic import SecretStr
 
 from kitty_bot.backend import (
     Actor,
@@ -305,7 +306,7 @@ async def test_joining_a_group_sends_the_actor_the_key_the_code_and_the_names(
 
     membership = await http_backend.join_group(
         ANA,
-        invite_code="Zk3_9-qWx",
+        invite_code=SecretStr("Zk3_9-qWx"),
         first_name="Ana",
         last_initial=last_initial,
         idempotency_key="tg:5550001:7",
@@ -333,7 +334,7 @@ async def test_a_refused_join_says_which_limit_it_goes_over(
     with pytest.raises(BackendError) as refusal:
         await http_backend.join_group(
             ANA,
-            invite_code="Zk3_9-qWx",
+            invite_code=SecretStr("Zk3_9-qWx"),
             first_name="Ana",
             last_initial=None,
             idempotency_key="tg:5550001:7",

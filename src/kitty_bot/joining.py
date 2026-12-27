@@ -7,6 +7,7 @@ no log line, exception, or reply holds it.
 import logging
 
 from aiogram.types import Message, User
+from pydantic import SecretStr
 
 from kitty_bot.actors import actor_of
 from kitty_bot.backend import (
@@ -33,7 +34,7 @@ _REPLIES_BY_LIMIT = {
 }
 
 
-def read_invite_code(message: Message) -> dict[str, str]:
+def read_invite_code(message: Message) -> dict[str, SecretStr]:
     """Read the text after a command such as `/start` into the argument `invite_code`.
 
     No text there gives an empty dict, which aiogram takes as "not for this handler".
@@ -41,11 +42,11 @@ def read_invite_code(message: Message) -> dict[str, str]:
     text = message.text or ""
     command = match_command(text)
     invite_code = text[command.end() :].strip() if command else ""
-    return {"invite_code": invite_code} if invite_code else {}
+    return {"invite_code": SecretStr(invite_code)} if invite_code else {}
 
 
 async def join_group(
-    backend: BackendClient, sender: User, invite_code: str, *, idempotency_key: str
+    backend: BackendClient, sender: User, invite_code: SecretStr, *, idempotency_key: str
 ) -> str:
     """Make the sender a Member of the Group, and say what came of it.
 
