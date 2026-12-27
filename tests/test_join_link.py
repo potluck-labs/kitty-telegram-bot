@@ -186,7 +186,7 @@ async def test_a_join_that_works_is_confirmed_even_if_the_directory_cannot_be_re
         ),
         pytest.param(
             problem(409, "limit_reached", limit="user_groups"),
-            "You can have at most 50 Groups, so you didn't join this one.",
+            "You can be in at most 50 Groups, so you didn't join this one.",
             id="too many Groups",
         ),
         pytest.param(problem(409, "request_in_progress"), JOIN_FAILED, id="no reply of its own"),

@@ -30,7 +30,7 @@ LINK_UNKNOWN = "This link doesn't work. Ask a Member of the Group for a new one.
 _REPLIES_BY_CODE = {"already_member": ALREADY_MEMBER, "invite_code_unknown": LINK_UNKNOWN}
 _REPLIES_BY_LIMIT = {
     LimitName.group_members: "This Group is full. A Group can have at most 50 Members.",
-    LimitName.user_groups: "You can have at most 50 Groups, so you didn't join this one.",
+    LimitName.user_groups: "You can be in at most 50 Groups, so you didn't join this one.",
 }
 
 
