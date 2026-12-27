@@ -7,7 +7,6 @@ from contextlib import asynccontextmanager
 import pytest
 from aiogram import Bot
 from aiogram.exceptions import (
-    ClientDecodeError,
     TelegramBadRequest,
     TelegramForbiddenError,
     TelegramMigrateToChat,
@@ -53,7 +52,6 @@ NEVER_OPENED = TelegramForbiddenError(
 CHAT_GONE = TelegramBadRequest(TO_ZELDA, "Bad Request: chat not found")
 SERVER_ERROR = TelegramServerError(TO_ZELDA, "Internal Server Error for Zeldamina")
 NO_ANSWER = TelegramNetworkError(TO_ZELDA, "Request timeout error for Zeldamina")
-PROXY_PAGE = ClientDecodeError("Failed to decode object", ValueError("no JSON"), "<html>")
 TOO_FAST = TelegramRetryAfter(TO_ZELDA, "Too Many Requests: retry after 5", retry_after=5)
 MIGRATED = TelegramMigrateToChat(TO_ZELDA, "Bad Request: upgraded", migrate_to_chat_id=-100735)
 WRONG_TOKEN = TelegramUnauthorizedError(TO_ZELDA, "Unauthorized")
@@ -198,7 +196,6 @@ async def test_a_recipient_whom_telegram_refuses_is_unreachable_and_holds_up_no_
     [
         pytest.param(SERVER_ERROR, id="server error"),
         pytest.param(NO_ANSWER, id="no answer"),
-        pytest.param(PROXY_PAGE, id="unreadable answer"),
         pytest.param(TOO_FAST, id="too fast"),
     ],
 )
@@ -220,6 +217,65 @@ async def test_a_message_that_telegram_does_not_take_now_is_sent_again(
         await hand_time.move(0.1)
 
     assert sent(telegram) == [(ANA, "Ben joined Flat 3B")] * 3
+    assert backend.acks == [(to_ana["id"], "delivered")]
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        pytest.param(
+            '{"ok": true, "result": {"message_id": "Zeldamina"}}', id="unreadable message"
+        ),
+        pytest.param('{"ok": true, "result": "Zeldamina"}', id="no message"),
+    ],
+)
+async def test_a_message_that_telegram_took_is_delivered_even_if_its_answer_is_unreadable(
+    content: str,
+    bot: Bot,
+    telegram: FakeTelegram,
+    backend: FakeBackend,
+    hand_time: TimeByHand,
+    logs: LogOutput,
+) -> None:
+    to_zelda = member_joined("Zeldamina", user=ZELDA)
+    backend.queue_notifications(to_zelda)
+    telegram.answer_send_with(ZELDA, 200, content)
+
+    async with running_loop(bot, backend, hand_time):
+        await hand_time.move(2)
+
+    assert len(sent(telegram)) == 1
+    assert backend.acks == [(to_zelda["id"], "delivered")]
+    assert len(logs.messages("WARNING")) == 1
+    assert logs.messages("ERROR") == []
+    assert_holds_no_private_value(logs.getvalue(), ZELDAS_VALUES)
+
+
+@pytest.mark.parametrize(
+    ("status", "content"),
+    [
+        pytest.param(502, "<html>Bad Gateway</html>", id="error page"),
+        pytest.param(200, "<html>Welcome</html>", id="page with status 200"),
+        pytest.param(200, '["ok"]', id="JSON of something else"),
+        pytest.param(500, '{"ok": false, "description": []}', id="unreadable failure"),
+    ],
+)
+async def test_a_message_is_sent_again_after_an_answer_that_does_not_say_it_was_taken(
+    status: int,
+    content: str,
+    bot: Bot,
+    telegram: FakeTelegram,
+    backend: FakeBackend,
+    hand_time: TimeByHand,
+) -> None:
+    to_ana = member_joined(user=ANA)
+    backend.queue_notifications(to_ana)
+    telegram.answer_send_with(ANA, status, content)
+
+    async with running_loop(bot, backend, hand_time):
+        await hand_time.move(1)
+
+    assert sent(telegram) == [(ANA, "Ben joined Flat 3B")] * 2
     assert backend.acks == [(to_ana["id"], "delivered")]
 
 

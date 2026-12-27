@@ -36,6 +36,7 @@ from aiogram.exceptions import (
 from kitty_bot.backend import BackendClient, BackendError, LeasedNotification
 from kitty_bot.channel_api.models import Ack, Result
 from kitty_bot.notification_messages import GENERIC_MESSAGE, write_message
+from kitty_bot.telegram import was_accepted
 
 logger = logging.getLogger(__name__)
 
@@ -58,7 +59,8 @@ _LONGEST_PAUSE_SECONDS = 30.0
 # Telegram won't take the message later either: the User blocked the bot or never opened the
 # private chat, or the chat is gone.
 _REFUSED = (TelegramForbiddenError, TelegramBadRequest)
-# Telegram can take the same message later. A server error can also be a page that isn't JSON.
+# Telegram can take the same message later. An answer that aiogram can't read is often an
+# error page from something in between.
 _CAN_SUCCEED_LATER = (
     TelegramNetworkError,
     TelegramServerError,
@@ -228,7 +230,14 @@ class NotificationLoop:
                     extra={"notification_type": held.notification.type},
                 )
                 return Result.unreachable
-            except _CAN_SUCCEED_LATER:
+            except _CAN_SUCCEED_LATER as error:
+                if isinstance(error, ClientDecodeError) and was_accepted(error):
+                    logger.warning(
+                        "Telegram took a Notification, but the bot can't read its answer",
+                        exc_info=True,
+                        extra={"notification_type": held.notification.type},
+                    )
+                    return Result.delivered
                 # A pull can renew the lease during the pause.
                 if not await self._pause(pause) or self._clock() >= held.leased_until:
                     raise
