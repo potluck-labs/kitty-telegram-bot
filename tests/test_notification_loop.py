@@ -27,6 +27,7 @@ from tests.harness.backend import (
     CHAT_ID,
     LEASE_SECONDS,
     FakeBackend,
+    chat_linked,
     group_renamed,
     member_joined,
     notification,
@@ -114,6 +115,19 @@ async def test_group_renamed_goes_to_a_user_and_to_a_chat(
         (CHAT_ID, "Ana renamed Trip to Lisbon trip."),
     ]
     assert backend.acks == [(to_ben["id"], "delivered"), (to_chat["id"], "delivered")]
+
+
+async def test_chat_linked_goes_to_the_chat(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, hand_time: TimeByHand
+) -> None:
+    linked = chat_linked("Ana", "Lisbon trip", chat_title="Portugal 🇵🇹", chat=CHAT_ID)
+    backend.queue_notifications(linked)
+
+    async with running_loop(bot, backend, hand_time):
+        pass
+
+    assert sent(telegram) == [(CHAT_ID, "Ana linked this chat to Lisbon trip.")]
+    assert backend.acks == [(linked["id"], "delivered")]
 
 
 async def test_an_empty_pull_waits_2_seconds_before_the_next_one(

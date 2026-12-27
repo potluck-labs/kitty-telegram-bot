@@ -17,28 +17,71 @@ from tests.harness.backend import (
     problem,
 )
 from tests.harness.logs import LogOutput
-from tests.harness.telegram import FakeTelegram, buttons
+from tests.harness.telegram import FakeTelegram, links
 from tests.harness.updates import send, sent
 
 pytestmark = pytest.mark.usefixtures("started_bot")
 
+ADD_BUTTON = ("Add to a group chat", "https://t.me/kitty_test_bot?startgroup=Lk7_t-9Zp")
+WITH_THE_BUTTON = (
+    "\n\nTo record in a group chat, tap the button and choose the chat."
+    " The button works once, for 1 hour."
+)
 
-async def test_a_new_group_gets_a_reply_with_its_join_link(
+
+async def test_a_new_group_gets_a_reply_with_its_join_link_and_a_button_for_a_chat(
     bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
 ) -> None:
     backend.answer_new_group(new_group("Lisbon trip"))
     backend.answer_invite_code("Zx9_q-Trip")
+    backend.answer_link_code("Lk7_t-9Zp")
 
     await send("/group new Lisbon trip", bot, backend)
 
-    assert backend.calls == ["createGroup", "getInviteCode"]
-    assert backend.writes == [Write({"name": "Lisbon trip"}, "tg:5550001:7")]
+    assert backend.calls == ["createGroup", "getInviteCode", "createChatLinkCode"]
+    # The backend refuses one key for two different requests.
+    assert backend.writes == [
+        Write({"name": "Lisbon trip"}, "tg:5550001:7"),
+        Write(None, "tg:5550001:7:link"),
+    ]
     [reply] = sent(telegram)
     assert reply.text == (
         "Lisbon trip is ready. Share this link to invite people:"
         " https://t.me/kitty_test_bot?start=Zx9_q-Trip"
+        f"{WITH_THE_BUTTON}"
     )
+    assert links(reply) == [ADD_BUTTON]
     assert logs.getvalue() == ""
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        pytest.param(problem(404, "not_found"), id="refusal"),
+        pytest.param(problem(403, "notice_not_accepted", current_version=4), id="new notice"),
+        pytest.param(problem(403, "actor_not_registered"), id="not signed up"),
+    ],
+)
+async def test_a_new_group_without_its_link_code_names_the_command_for_a_new_button(
+    refusal: httpx.Response,
+    bot: Bot,
+    telegram: FakeTelegram,
+    backend: FakeBackend,
+    logs: LogOutput,
+) -> None:
+    backend.answer_new_group(new_group("Lisbon trip"))
+    backend.refuse_link_code(refusal)
+
+    await send("/group new Lisbon trip", bot, backend)
+
+    [reply] = sent(telegram)
+    assert reply.text == (
+        "Lisbon trip is ready. Share this link to invite people:"
+        " https://t.me/kitty_test_bot?start=x7Kq_2-mPz\n\n"
+        "To record in a group chat, send /group link."
+    )
+    assert reply.reply_markup is None
+    assert logs.messages("WARNING") == ["The Link code of a new Group didn't load"]
 
 
 # No option has a place there, so a word such as `in:` is a part of the name.
@@ -50,7 +93,7 @@ async def test_the_name_of_a_new_group_runs_to_the_end_of_the_line(
 
     await send(f"/group new {name}", bot, backend)
 
-    assert backend.writes == [Write({"name": name}, "tg:5550001:7")]
+    assert backend.writes[0] == Write({"name": name}, "tg:5550001:7")
     [reply] = sent(telegram)
     assert reply.text.startswith(f"{name} is ready.")
 
@@ -108,7 +151,9 @@ async def test_a_new_group_without_its_invite_code_is_ready_all_the_same(
     [reply] = sent(telegram)
     assert reply.text == (
         "Lisbon trip is ready, but its Join link didn't load. Send /group invite to see it."
+        f"{WITH_THE_BUTTON}"
     )
+    assert links(reply) == [ADD_BUTTON]
     assert logs.messages("WARNING") == ["The Invite code of a new Group didn't load"]
     assert '"backend_code": "not_found"' in logs.getvalue()
 
@@ -133,12 +178,13 @@ async def test_a_new_group_is_ready_even_if_the_notice_blocks_its_invite_code(
 
     await send("/group new Lisbon trip", bot, backend)
 
-    assert backend.calls == ["createGroup", "getInviteCode"]
+    assert backend.calls == ["createGroup", "getInviteCode", "createChatLinkCode"]
     [reply] = sent(telegram)
     assert reply.text == (
         "Lisbon trip is ready, but its Join link didn't load. Send /group invite to see it."
+        f"{WITH_THE_BUTTON}"
     )
-    assert buttons(reply) == []
+    assert links(reply) == [ADD_BUTTON]
     assert logs.messages("WARNING") == ["The Invite code of a new Group didn't load"]
 
 
@@ -456,9 +502,10 @@ async def test_an_action_that_does_not_work_yet_gets_the_usage_reply(
     assert backend.calls == []
     [reply] = sent(telegram)
     assert reply.text == (
-        '"leave" is not something /group does. Its actions are new, invite, and rename.\n\n'
+        '"leave" is not something /group does.'
+        " Its actions are new, invite, rename, and link.\n\n"
         "Usage:\n/group [in:]\n/group new <name>\n/group invite [in:]\n"
-        "/group rename <name> [in:]\n"
+        "/group rename <name> [in:]\n/group link [in:]\n"
         "Example: /group new Lisbon trip"
     )
 

@@ -34,7 +34,13 @@ from kitty_bot.commands import command_name, text_after_command
 from kitty_bot.drafts import AccountAction, CommandDraft, GroupAction
 from kitty_bot.expense import record_expense, say_that_shared_expenses_wait
 from kitty_bot.group_chats import is_in_group_chat
-from kitty_bot.groups import invite_to_group, make_group, rename_group, show_group
+from kitty_bot.groups import (
+    invite_to_group,
+    make_group,
+    make_link_button,
+    rename_group,
+    show_group,
+)
 from kitty_bot.income import record_income
 from kitty_bot.parser import (
     parse_account,
@@ -196,6 +202,7 @@ COMMANDS: tuple[Command, ...] = (
             GroupAction.RENAME: Action(
                 rename_group, Usage("<name> [in:]", "Flat 3C"), works_in=Chats.BOTH
             ),
+            GroupAction.LINK: Action(make_link_button, Usage("[in:]", "in:flat-3b")),
         },
     ),
     Command(

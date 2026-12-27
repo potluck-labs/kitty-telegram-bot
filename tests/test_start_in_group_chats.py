@@ -1,4 +1,7 @@
-"""Whole updates with `/start` in a group chat, which makes a Group from the chat."""
+"""Whole updates with `/start` in a group chat, which makes a Group from the chat.
+
+`test_group_link.py` has the same command with a Link code.
+"""
 
 import logging
 import traceback
@@ -195,16 +198,6 @@ async def test_a_link_that_is_gone_again_after_the_refusal_gets_the_short_error(
 
     assert backend.calls == ["getChat", "createGroup", "getChat"]
     assert sent_to_group(telegram).text.startswith("Something went wrong on our side.")
-
-
-# Someone can send a code to a chat with a `startgroup` link or by hand.
-@pytest.mark.parametrize("code", ["x7Kq_2-mPz", "\nx7Kq_2-mPz", "two words"])
-async def test_start_with_a_code_in_a_group_chat_leaves_no_trace(
-    code: str, bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
-) -> None:
-    await send(f"/start@kitty_test_bot {code}", bot, backend, TELEGRAM_GROUP)
-
-    assert_no_trace(telegram, backend, logs)
 
 
 @pytest.mark.parametrize("text", ["/start@other_bot", "our /start", "/starts"])

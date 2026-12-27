@@ -116,6 +116,23 @@ async def test_no_path_of_start_in_a_group_chat_shows_the_notice(
 
 
 @REFUSALS
+async def test_a_tap_that_links_a_chat_points_to_the_private_chat(
+    refusal: httpx.Response,
+    text: str,
+    label: str,
+    bot: Bot,
+    telegram: FakeTelegram,
+    backend: FakeBackend,
+) -> None:
+    backend.refuse_link(refusal)
+
+    await send("/start@kitty_test_bot Lk7_t-9Zp", bot, backend, TELEGRAM_GROUP)
+
+    assert backend.calls == ["linkChat"]
+    assert_only_opens_the_private_chat(sent_to_group(telegram), text, label)
+
+
+@REFUSALS
 async def test_a_group_that_start_made_is_ready_and_the_next_start_points_to_the_private_chat(
     refusal: httpx.Response,
     text: str,
@@ -180,7 +197,13 @@ NEWS_CHANNEL = {"id": -1009876543210, "type": "channel", "title": "News"}
 
 @pytest.mark.parametrize("kind", ["message", "edited_message"])
 @pytest.mark.parametrize(
-    "text", ["/start@kitty_test_bot", "/expense@kitty_test_bot 12 lidl", "/group@kitty_test_bot"]
+    "text",
+    [
+        "/start@kitty_test_bot",
+        "/start@kitty_test_bot Lk7_t-9Zp",
+        "/expense@kitty_test_bot 12 lidl",
+        "/group@kitty_test_bot",
+    ],
 )
 @pytest.mark.parametrize(
     ("sender", "sender_chat"),
