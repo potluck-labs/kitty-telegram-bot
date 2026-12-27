@@ -75,7 +75,8 @@ class NoticeNotAccepted(Exception):
     """The User must accept the current privacy notice before the backend answers this call.
 
     It isn't a BackendError, so a handler that catches those lets this one through. The
-    dispatcher then shows the notice, for every handler (see privacy_notice.py).
+    dispatcher then shows the notice, for every handler (see privacy_notice.py). In a group chat,
+    it points to the private chat instead (see group_chats.py).
     """
 
 
@@ -83,7 +84,8 @@ class ActorNotRegistered(Exception):
     """The sender must sign up before the backend answers this call.
 
     Like NoticeNotAccepted, it isn't a BackendError. The dispatcher then shows the notice with
-    the button that signs the sender up (see sign_up.py).
+    the button that signs the sender up (see sign_up.py), or points to the private chat from a
+    group chat (see group_chats.py).
     """
 
 

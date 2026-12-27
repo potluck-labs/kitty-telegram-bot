@@ -18,7 +18,7 @@ from tests.harness.backend import BACKEND_URL, DIRECTORY, FakeBackend, problem
 from tests.harness.contract import check_request, check_response
 from tests.harness.logs import LogOutput
 from tests.harness.telegram import FakeTelegram, buttons, start_up
-from tests.harness.updates import TELEGRAM_GROUP, assert_no_trace, message, send, sent
+from tests.harness.updates import assert_no_trace, message, send, sent
 
 
 @pytest.fixture(autouse=True)
@@ -108,16 +108,6 @@ async def test_start_that_names_another_bot_leaves_no_trace(
     await start_up(bot, telegram)
 
     await send(text, bot, backend)
-
-    assert_no_trace(telegram, backend, logs)
-
-
-@pytest.mark.parametrize("text", ["/start", "/start@kitty_test_bot"])
-@pytest.mark.parametrize("kind", ["group", "supergroup"])
-async def test_start_in_a_telegram_group_leaves_no_trace(
-    text: str, kind: str, bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
-) -> None:
-    await send(text, bot, backend, TELEGRAM_GROUP | {"type": kind})
 
     assert_no_trace(telegram, backend, logs)
 

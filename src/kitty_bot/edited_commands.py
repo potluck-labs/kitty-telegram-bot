@@ -8,6 +8,7 @@ from aiogram.types import Message
 
 from kitty_bot.command_list import Command, read_command
 from kitty_bot.commands import command_name
+from kitty_bot.start_in_group_chat import is_group_start
 
 EDIT_CHANGES_NOTHING = "Editing a sent command changes nothing. Send it again as a new message."
 
@@ -17,7 +18,7 @@ def is_edit_to_answer(edited: Message, commands: Iterable[Command]) -> bool:
     if edited.chat.type == ChatType.PRIVATE:
         return command_name(edited) is not None
     # The bot does nothing with any other command in a group chat, so it is silent about edits too.
-    return bool(read_command(edited, commands))
+    return is_group_start(edited) or bool(read_command(edited, commands))
 
 
 def edited_commands_router() -> Router:

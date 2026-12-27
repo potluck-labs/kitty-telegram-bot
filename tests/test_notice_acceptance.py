@@ -17,7 +17,7 @@ from tests.harness.commands import send_command
 from tests.harness.contract import check_request
 from tests.harness.logs import LogOutput
 from tests.harness.telegram import FakeTelegram, buttons
-from tests.harness.updates import ANA, TELEGRAM_GROUP, message, sent, tap
+from tests.harness.updates import ANA, message, sent, tap
 
 NOT_ACCEPTED = problem(403, "notice_not_accepted", current_version=4)
 OUTDATED = problem(422, "validation_failed", {"version": "notice_version_outdated"})
@@ -93,18 +93,6 @@ async def test_an_outdated_version_on_the_tap_shows_the_current_notice_with_a_ne
     [notice] = sent(telegram)
     assert notice.text == "Kitty keeps your name and currency."
     assert buttons(notice) == [("I agree", "accept_notice:5")]
-
-
-async def test_the_notice_for_a_command_in_a_telegram_group_goes_to_the_private_chat(
-    bot: Bot, telegram: FakeTelegram, backend: FakeBackend
-) -> None:
-    backend.refuse_directory(NOT_ACCEPTED)
-    backend.answer_privacy_notice(4, "Kitty keeps your name.")
-
-    await send_command(bot, backend, TELEGRAM_GROUP)
-
-    [notice] = sent(telegram)
-    assert notice.text == "Kitty keeps your name."
 
 
 async def test_a_notice_that_cannot_be_shown_gets_a_short_error(

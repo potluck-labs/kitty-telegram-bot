@@ -18,6 +18,7 @@ from kitty_bot.command_list import (
 )
 from kitty_bot.commands import names_another_bot
 from kitty_bot.edited_commands import edited_commands_router, is_edit_to_answer
+from kitty_bot.group_chats import group_chats_router, is_in_the_name_of_a_chat
 from kitty_bot.privacy_notice import (
     AgreeToNewNotice,
     AgreeToNewNoticeForLink,
@@ -29,6 +30,7 @@ from kitty_bot.sign_up import (
     is_private_start,
     sign_up_router,
 )
+from kitty_bot.start_in_group_chat import is_group_start, start_in_group_chat_router
 from kitty_bot.taps import is_tap_with
 
 BUTTON_DATA = (AgreeToSignUp, AgreeToSignUpForCommand, AgreeToNewNotice, AgreeToNewNoticeForLink)
@@ -42,11 +44,18 @@ def bot_acts_on(update: Update, commands: Iterable[Command]) -> bool:
     """
     if update.callback_query is not None:
         return any(is_tap_with(data_type, update.callback_query) for data_type in BUTTON_DATA)
+    message = update.message or update.edited_message
+    if message is not None and is_in_the_name_of_a_chat(message):
+        return False
     if update.edited_message is not None:
         return is_edit_to_answer(update.edited_message, commands)
     if update.message is None:
         return False
-    return is_private_start(update.message) or bool(read_command(update.message, commands))
+    return (
+        is_private_start(update.message)
+        or is_group_start(update.message)
+        or bool(read_command(update.message, commands))
+    )
 
 
 class FirstHandler(BaseMiddleware):
@@ -96,7 +105,10 @@ def build_dispatcher(
         FirstHandler(allowed_users, acts_on or partial(bot_acts_on, commands=commands))
     )
     dispatcher.include_routers(
+        # Its error handlers come first, because the others would show the privacy notice.
+        group_chats_router(),
         sign_up_router(),
+        start_in_group_chat_router(),
         privacy_notice_router(),
         edited_commands_router(),
         commands_router(),

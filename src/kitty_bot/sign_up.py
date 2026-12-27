@@ -2,7 +2,7 @@
 
 `/start` shows the notice, and so does any command. A command needs no code for this. When the
 backend refuses any call with `actor_not_registered`, the client raises ActorNotRegistered, and
-the error handler here shows the notice.
+the error handler here shows the notice. In a group chat, group_chats.py answers instead.
 
 A join link opens the private chat with `/start <code>`, and a User who taps it joins the Group.
 """
@@ -55,7 +55,7 @@ class AgreeToSignUpForCommand(AgreeToSignUp, prefix="sign_up_command"):
 
 
 def is_private_start(message: Message) -> bool:
-    """Say if this is `/start` in a private chat. Sign-up in a group comes later."""
+    """Say if this is `/start` in a private chat. See start_in_group_chat.py for the other one."""
     return message.chat.type == ChatType.PRIVATE and command_name(message) == "start"
 
 

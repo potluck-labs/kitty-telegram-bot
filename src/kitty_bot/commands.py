@@ -19,6 +19,13 @@ def command_name(message: Message) -> str | None:
     return command[1] if command else None
 
 
+def text_after_command(message: Message) -> str:
+    """Return `12 lidl` for `/expense 12 lidl`, and an empty text if there is no command."""
+    text = message.text or ""
+    command = match_command(text)
+    return text[command.end() :].strip() if command else ""
+
+
 def command_key_of(message: Message) -> str:
     """Make the key that the contract asks for on a command."""
     return f"tg:{message.chat.id}:{message.message_id}"
