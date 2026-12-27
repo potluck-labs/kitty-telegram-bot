@@ -89,6 +89,7 @@ async def test_the_menu_lists_the_commands_in_private_chats_and_none_in_groups(
             ("transfer", "Record money moved between two of your Accounts"),
             ("income", "Record money that enters an Account from outside"),
             ("account", "See your Accounts, add one, or change one"),
+            ("group", "See a Group, or make one"),
             ("timezone", "See or change your time zone"),
         ],
         "all_group_chats": [],
