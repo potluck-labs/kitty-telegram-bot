@@ -16,6 +16,9 @@ from kitty_bot.channel_api.models import (
     CreateUserRequest,
     Directory,
     Id,
+    JoinGroupRequest,
+    LimitName,
+    Membership,
     NoticeVersion,
     PrivacyNotice,
     Problem,
@@ -41,7 +44,8 @@ _UNCONFIRMED_CODES = ("request_in_progress", "idempotency_key_reused")
 class BackendError(Exception):
     """The backend didn't answer, refused, or answered something the contract doesn't allow.
 
-    A refusal has the `code` of its Problem Details, and the codes of the fields that failed.
+    A refusal has the `code` of its Problem Details, and the codes of the fields that failed. With
+    `limit_reached`, `limit` names the limit.
     `is_unconfirmed` says that a write may have worked, or may still work.
     """
 
@@ -50,6 +54,7 @@ class BackendError(Exception):
     ) -> None:
         super().__init__(message)
         self.code = problem.code if problem else None
+        self.limit: LimitName | None = problem.limit if problem else None
         self.field_codes = {error.code for error in (problem and problem.errors) or []}
         self.is_unconfirmed = (
             is_server_error or self.code is None or self.code in _UNCONFIRMED_CODES
@@ -168,6 +173,16 @@ class BackendClient(Protocol):
     async def create_transaction(
         self, actor: Actor, request: TransactionRequest, *, idempotency_key: str
     ) -> Transaction: ...
+
+    async def join_group(
+        self,
+        actor: Actor,
+        *,
+        invite_code: str,
+        first_name: str,
+        last_initial: str | None,
+        idempotency_key: str,
+    ) -> Membership: ...
 
 
 class _ChannelApiKey(httpx.Auth):
@@ -343,6 +358,30 @@ class HttpBackendClient:
         )
         return _parse(Transaction, response)
 
+    async def join_group(
+        self,
+        actor: Actor,
+        *,
+        invite_code: str,
+        first_name: str,
+        last_initial: str | None,
+        idempotency_key: str,
+    ) -> Membership:
+        """Make the User a Member of the Group that the Invite code belongs to."""
+        body = JoinGroupRequest(
+            invite_code=invite_code, first_name=first_name, last_initial=last_initial
+        )
+        response = await self._write(
+            "POST",
+            "/v1/memberships",
+            body,
+            actor,
+            idempotency_key,
+            expected_status=201,
+            send_nulls=True,
+        )
+        return _parse(Membership, response)
+
     async def _read[T](
         self,
         answer_type: type[T],
@@ -365,13 +404,19 @@ class HttpBackendClient:
         idempotency_key: str,
         *,
         expected_status: int,
+        send_nulls: bool = False,
     ) -> httpx.Response:
-        """Send a change for a User. A body, or a field of it, that is `None` isn't sent."""
+        """Send a change for a User. A body that is `None` isn't sent.
+
+        A field of it that is `None` isn't sent either, unless `send_nulls` is set.
+        """
         response = await self._send(
             method,
             path,
             headers=_actor_headers(actor) | {"Idempotency-Key": idempotency_key},
-            json=None if body is None else body.model_dump(mode="json", exclude_none=True),
+            json=None
+            if body is None
+            else body.model_dump(mode="json", exclude_none=not send_nulls),
         )
         if response.status_code != expected_status:
             raise failure(response)

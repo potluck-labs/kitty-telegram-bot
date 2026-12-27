@@ -22,6 +22,7 @@ from kitty_bot.channel_api.models import (
     Account,
     Directory,
     Id,
+    Membership,
     PrivacyNotice,
     Transaction,
     TransactionRequest,
@@ -316,6 +317,19 @@ def problem(
     )
 
 
+def joined(group_name: str, member_name: str, *, warnings: Sequence[str] = ()) -> httpx.Response:
+    """Build the answer to `joinGroup`, for a sender who gets this name in this Group."""
+    return answer(
+        201,
+        {
+            "group": {"id": FLAT_GROUP_ID, "name": group_name},
+            "member": {"id": BENS_FLAT_MEMBER_ID, "name": member_name},
+            "claimed": False,
+            "warnings": list(warnings),
+        },
+    )
+
+
 type Refusal = BackendError | NoticeNotAccepted | ActorNotRegistered
 
 
@@ -347,6 +361,7 @@ class FakeBackend:
         self.answer_account_reopen(account("Bank", 0))
         self.answer_default_account(account("Bank", 15000, is_default=True))
         self.answer_transaction(income(account("Bank", 0)))
+        self.answer_join("Flat 3B", "Ana")
         self.answer_health(document()["info"]["version"])
         self.answer_privacy_notice(1, "# Privacy")
 
@@ -446,6 +461,17 @@ class FakeBackend:
         check_response("getDirectory", response)
         self._directory = Directory.model_validate_json(response.content)
 
+    def answer_join(
+        self, group_name: str, member_name: str, *, warnings: Sequence[str] = ()
+    ) -> None:
+        response = joined(group_name, member_name, warnings=warnings)
+        check_response("joinGroup", response)
+        self._membership: Membership | Refusal = Membership.model_validate_json(response.content)
+
+    def refuse_join(self, response: httpx.Response) -> None:
+        check_response("joinGroup", response)
+        self._membership = failure(response)
+
     def refuse_sign_up(self, response: httpx.Response) -> None:
         check_response("createUser", response)
         self._sign_up_error = failure(response)
@@ -469,7 +495,7 @@ class FakeBackend:
         self._closed_account = self._reopened_account = no_answer
         self._default_account = self._transaction = no_answer
         self._sign_up_error = self._acceptance_error = self._time_zone_error = no_answer
-        self._deletion_error = no_answer
+        self._deletion_error = self._membership = no_answer
 
     async def get_health(self) -> Health:
         self.calls.append("getHealth")
@@ -588,3 +614,23 @@ class FakeBackend:
         if isinstance(self._transaction, Exception):
             raise self._transaction
         return self._transaction
+
+    async def join_group(
+        self,
+        actor: Actor,
+        *,
+        invite_code: str,
+        first_name: str,
+        last_initial: str | None,
+        idempotency_key: str,
+    ) -> Membership:
+        self.calls.append("joinGroup")
+        body: dict[str, object] = {
+            "invite_code": invite_code,
+            "first_name": first_name,
+            "last_initial": last_initial,
+        }
+        self.writes.append(Write(body, idempotency_key))
+        if isinstance(self._membership, Exception):
+            raise self._membership
+        return self._membership

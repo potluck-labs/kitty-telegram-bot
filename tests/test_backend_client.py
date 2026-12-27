@@ -40,6 +40,7 @@ from tests.harness.backend import (
     created_transaction,
     expense,
     income,
+    joined,
     problem,
     transfer,
     untracked_money,
@@ -284,6 +285,53 @@ async def test_a_refused_time_zone_change_says_why(
         )
 
     assert refusal.value.field_codes == {"time_zone_unknown"}
+
+
+@pytest.mark.parametrize("last_initial", ["N", None])
+async def test_joining_a_group_sends_the_actor_the_key_the_code_and_the_names(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient, last_initial: str | None
+) -> None:
+    response = joined("Flat 3B", "Ana N.", warnings=["same_group_name"])
+    check_response("joinGroup", response)
+    route = respx_mock.post(f"{BACKEND_URL}/v1/memberships").mock(return_value=response)
+
+    membership = await http_backend.join_group(
+        ANA,
+        invite_code="Zk3_9-qWx",
+        first_name="Ana",
+        last_initial=last_initial,
+        idempotency_key="tg:5550001:7",
+    )
+
+    request = route.calls.last.request
+    check_request("joinGroup", request)
+    assert_sent_for_ana(request, idempotency_key="tg:5550001:7")
+    # The contract requires `last_initial`, also when it is null.
+    assert json.loads(request.content) == {
+        "invite_code": "Zk3_9-qWx",
+        "first_name": "Ana",
+        "last_initial": last_initial,
+    }
+    assert membership.model_dump(mode="json") == response.json()
+
+
+async def test_a_refused_join_says_which_limit_it_goes_over(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    full = problem(409, "limit_reached", limit="group_members")
+    check_response("joinGroup", full)
+    respx_mock.post(f"{BACKEND_URL}/v1/memberships").mock(return_value=full)
+
+    with pytest.raises(BackendError) as refusal:
+        await http_backend.join_group(
+            ANA,
+            invite_code="Zk3_9-qWx",
+            first_name="Ana",
+            last_initial=None,
+            idempotency_key="tg:5550001:7",
+        )
+
+    assert (refusal.value.code, refusal.value.limit) == ("limit_reached", "group_members")
 
 
 async def test_the_directory_is_read_for_the_actor(
