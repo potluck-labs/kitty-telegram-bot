@@ -29,6 +29,7 @@ from kitty_bot.channel_api.models import (
     CreateGroupForChat,
     CreateGroupRequest,
     Id,
+    LeaseRenewal,
     NoticeVersion,
     PrivacyNotice,
     Result,
@@ -57,6 +58,7 @@ from tests.harness.backend import (
     income,
     invite_code,
     joined,
+    lease_renewal,
     leased,
     link_code,
     linked_chat,
@@ -1214,11 +1216,12 @@ def pull_route(respx_mock: respx.MockRouter) -> respx.Route:
     return respx_mock.get(f"{BACKEND_URL}/v1/notifications")
 
 
-def assert_channel_call(request: httpx.Request) -> None:
+def assert_channel_call(request: httpx.Request, *, idempotency_key: str | None = None) -> None:
     """Check that the bot makes this request for itself, and not for a User."""
     assert request.headers["Authorization"] == "Bearer channel-key"
-    for header in ("Kitty-Actor", "Kitty-Actor-Username", "Idempotency-Key"):
+    for header in ("Kitty-Actor", "Kitty-Actor-Username"):
         assert header not in request.headers
+    assert request.headers.get("Idempotency-Key") == idempotency_key
 
 
 async def test_a_pull_leases_up_to_the_limit_and_names_no_actor(
@@ -1319,3 +1322,42 @@ async def test_refused_acks_are_a_backend_error(
 
     with pytest.raises(BackendError):
         await http_backend.ack_notifications(ACKS)
+
+
+RENEWAL_KEY = "7d0f8f0e-5a0e-4d57-9c0c-0c4b8f6a2b11"
+
+
+async def renew_leases(backend: HttpBackendClient) -> LeaseRenewal:
+    ids = [Id(UUID(id_)) for id_ in NOTIFICATION_IDS]
+    return await backend.renew_leases(ids, idempotency_key=RENEWAL_KEY)
+
+
+async def test_a_lease_renewal_sends_the_key_and_the_ids_and_says_which_are_lost(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    kept, lost = NOTIFICATION_IDS
+    response = lease_renewal(renewed=[kept], lost=[lost])
+    check_response("renewNotificationLeases", response)
+    route = respx_mock.post(f"{BACKEND_URL}/v1/notifications/lease-renewals").mock(
+        return_value=response
+    )
+
+    renewal = await renew_leases(http_backend)
+
+    assert renewal == LeaseRenewal(renewed=[Id(UUID(kept))], lost=[Id(UUID(lost))])
+    request = route.calls.last.request
+    check_request("renewNotificationLeases", request)
+    assert_channel_call(request, idempotency_key=RENEWAL_KEY)
+    assert json.loads(request.content) == {"ids": NOTIFICATION_IDS}
+
+
+async def test_a_refused_lease_renewal_is_a_backend_error(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    check_response("renewNotificationLeases", INVALID_API_KEY)
+    respx_mock.post(f"{BACKEND_URL}/v1/notifications/lease-renewals").mock(
+        return_value=INVALID_API_KEY
+    )
+
+    with pytest.raises(BackendError):
+        await renew_leases(http_backend)

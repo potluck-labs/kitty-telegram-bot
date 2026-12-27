@@ -28,6 +28,8 @@ from kitty_bot.channel_api.models import (
     Id,
     InviteCode,
     JoinGroupRequest,
+    LeaseRenewal,
+    LeaseRenewalRequest,
     LimitName,
     LinkChatRequest,
     Membership,
@@ -247,6 +249,8 @@ class BackendClient(Protocol):
     ) -> Membership: ...
 
     async def lease_notifications(self, *, limit: int) -> list[LeasedNotification]: ...
+
+    async def renew_leases(self, ids: Sequence[Id], *, idempotency_key: str) -> LeaseRenewal: ...
 
     async def ack_notifications(self, acks: Sequence[Ack]) -> None: ...
 
@@ -526,6 +530,18 @@ class HttpBackendClient:
         if response.status_code != 200:
             raise failure(response)
         return read_notifications(response)
+
+    async def renew_leases(self, ids: Sequence[Id], *, idempotency_key: str) -> LeaseRenewal:
+        """Lease these Notifications for another 5 minutes, except those that come back as lost."""
+        response = await self._send(
+            "POST",
+            "/v1/notifications/lease-renewals",
+            headers={"Idempotency-Key": idempotency_key},
+            json=LeaseRenewalRequest(ids=list(ids)).model_dump(mode="json"),
+        )
+        if response.status_code != 200:
+            raise failure(response)
+        return _parse(LeaseRenewal, response)
 
     async def ack_notifications(self, acks: Sequence[Ack]) -> None:
         """Say which Notifications are done with. A second ack of one changes nothing."""
