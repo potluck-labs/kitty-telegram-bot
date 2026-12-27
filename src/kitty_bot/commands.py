@@ -8,22 +8,24 @@ from aiogram.types import Message
 _COMMAND = re.compile(r"/(\w+)(?:@(\w+))?(?!\S)", re.ASCII)
 
 
-def match_command(text: str) -> re.Match[str] | None:
-    """Match the command at the start of a text. Group 1 is its name, and group 2 is the bot's."""
-    return _COMMAND.match(text)
+def _match_command(message: Message) -> re.Match[str] | None:
+    """Match the command that a message starts with. Its groups are its name and the bot's name."""
+    return _COMMAND.match(message.text or "")
 
 
 def command_name(message: Message) -> str | None:
     """Return `expense` for `/expense 12` and `/expense@some_bot 12`, or None for other text."""
-    command = match_command(message.text or "")
+    command = _match_command(message)
     return command[1] if command else None
 
 
 def text_after_command(message: Message) -> str:
-    """Return `12 lidl` for `/expense 12 lidl`, and an empty text if there is no command."""
-    text = message.text or ""
-    command = match_command(text)
-    return text[command.end() :].strip() if command else ""
+    """Return ` 12 lidl` for `/expense 12 lidl`, and an empty text if there is no command.
+
+    The white space stays, because a line break after the command word matters to a parser.
+    """
+    command = _match_command(message)
+    return command.string[command.end() :] if command else ""
 
 
 def command_key_of(message: Message) -> str:
@@ -33,7 +35,7 @@ def command_key_of(message: Message) -> str:
 
 async def names_another_bot(message: Message, bot: Bot) -> bool:
     """Say if this is a command such as `/expense@other_bot`, which is not for Kitty."""
-    command = match_command(message.text or "")
+    command = _match_command(message)
     if command is None or command[2] is None:
         return False
     # The bot learned its usernames at startup, so this calls Telegram only in a test.

@@ -38,7 +38,7 @@ def is_group_start(message: Message) -> bool:
     return (
         is_in_group_chat(message)
         and command_name(message) == "start"
-        and not text_after_command(message)
+        and not text_after_command(message).strip()
     )
 
 

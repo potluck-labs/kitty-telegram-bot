@@ -23,6 +23,7 @@ from kitty_bot.channel_api.models import (
 )
 from kitty_bot.command_call import CommandCall
 from kitty_bot.drafts import DraftProblem, GroupDraft, required
+from kitty_bot.group_chats import private_chat_link
 from kitty_bot.resolver import choose_group_to_manage
 from kitty_bot.utf16 import MOST_MESSAGE_UNITS, cut
 
@@ -78,7 +79,7 @@ async def read_join_link(backend: BackendClient, actor: Actor, bot: Bot, group_i
     The link lets anyone in, so it must never reach a log.
     """
     code = await backend.get_invite_code(actor, group_id)
-    return f"https://t.me/{(await bot.me()).username}?start={code.get_secret_value()}"
+    return await private_chat_link(bot, code.get_secret_value())
 
 
 async def read_new_join_link(

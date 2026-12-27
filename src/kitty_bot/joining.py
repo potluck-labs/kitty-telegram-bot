@@ -49,7 +49,7 @@ def read_invite_code(message: Message) -> dict[str, SecretStr]:
 
     No text there gives an empty dict, which aiogram takes as "not for this handler".
     """
-    invite_code = text_after_command(message)
+    invite_code = text_after_command(message).strip()
     return {"invite_code": SecretStr(invite_code)} if invite_code else {}
 
 

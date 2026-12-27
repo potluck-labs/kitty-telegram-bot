@@ -37,9 +37,15 @@ def is_in_the_name_of_a_chat(message: Message) -> bool:
     return message.sender_chat is not None
 
 
+async def private_chat_link(bot: Bot, start_parameter: str = "") -> str:
+    """Build a link that opens the private chat. A tap on "Start" there sends the parameter."""
+    link = f"https://t.me/{(await bot.me()).username}"
+    return f"{link}?start={start_parameter}" if start_parameter else link
+
+
 async def private_chat_button(bot: Bot, label: str) -> InlineKeyboardMarkup:
     """Build a button that opens the private chat with the bot."""
-    button = InlineKeyboardButton(text=label, url=f"https://t.me/{(await bot.me()).username}")
+    button = InlineKeyboardButton(text=label, url=await private_chat_link(bot))
     return InlineKeyboardMarkup(inline_keyboard=[[button]])
 
 
