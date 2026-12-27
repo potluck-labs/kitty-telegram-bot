@@ -233,6 +233,30 @@ async def test_group_lists_the_groups_of_a_user_with_several(
     )
 
 
+@pytest.mark.parametrize("letter", ["x", "\N{MONEY BAG}"])
+async def test_group_lists_every_group_of_a_user_with_the_most_groups(
+    letter: str, bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    """A User can have 50 with the Personal Group. Telegram counts a money bag as two characters."""
+    numbers = range(10, 59)
+    groups = [
+        FLAT_GROUP
+        | {
+            "id": f"01890a5d-ac96-774b-bcce-b302099a81{number}",
+            "name": f"{number} {letter * 61}",
+        }
+        for number in numbers
+    ]
+    backend.answer_directory(CASH, more_groups=groups)
+
+    await send("/group", bot, backend)
+
+    [reply] = sent(telegram)
+    assert all(f"{number} {letter}" in reply.text for number in numbers)
+    assert "more." not in reply.text
+    assert sizeof(reply.text) <= 4096
+
+
 async def test_group_shows_a_user_with_no_group_how_to_make_one(
     bot: Bot, telegram: FakeTelegram, backend: FakeBackend
 ) -> None:

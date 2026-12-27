@@ -21,7 +21,8 @@ from kitty_bot.match_key import as_one_word, match_key
 from kitty_bot.utf16 import cut
 
 # A Telegram message can be 4096 UTF-16 code units, and a reply that repeats all of one wouldn't
-# fit. The 20 Accounts that a User can have do fit, because that list comes only once.
+# fit. Two lists show every name, and fit because each comes only once: the 20 Accounts of a User,
+# and the 49 Groups besides the Personal Group, which are in a reply with no other problem.
 _MOST_PROBLEMS = 5
 _MOST_UNITS = 40
 _MOST_NAMES = 10
@@ -177,7 +178,7 @@ def _explain(problem: DraftProblem, usage: CommandUsage) -> str:
             return f"{typed} fits more than one Group: {_list(names)}. {_name_one(names)}"
         case NameProblemKind.SEVERAL_GROUPS:
             names = problem.candidates
-            return f"You are in more than one Group: {_list(names)}. {_name_one(names)}"
+            return f"You are in more than one Group: {_list_all(names, 'and')}. {_name_one(names)}"
         case NameProblemKind.ONLY_PERSONAL_GROUP:
             return "You have no Group besides your Personal Group. Make one with /group new <name>."
         case _:
