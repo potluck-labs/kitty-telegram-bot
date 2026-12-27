@@ -15,6 +15,7 @@ from kitty_bot.backend import BackendClient, HttpBackendClient
 from kitty_bot.dispatcher import build_dispatcher
 from tests.harness.backend import (
     BACKEND_URL,
+    CREATED_USER,
     FLAT_GROUP,
     FakeBackend,
     answer,
@@ -41,23 +42,32 @@ pytestmark = pytest.mark.usefixtures("started_bot")
 BEN_NOVAK: dict[str, Any] = BEN | {"last_name": "Novak"}
 
 
-def link_tap(sender: dict[str, Any]) -> Update:
+def link_tap(sender: dict[str, Any], code: str = "Zk3_9-qWx") -> Update:
     """Build the update that Telegram sends when someone taps a Join link and then "Start"."""
-    raw = message(sender, {"id": sender["id"], "type": "private"}, "/start Zk3_9-qWx")
+    raw = message(sender, {"id": sender["id"], "type": "private"}, f"/start {code}")
     return Update.model_validate({"update_id": 1, "message": raw})
 
 
-async def tap_link(bot: Bot, backend: BackendClient, sender: dict[str, Any] = BEN_NOVAK) -> None:
+async def tap_link(
+    bot: Bot,
+    backend: BackendClient,
+    sender: dict[str, Any] = BEN_NOVAK,
+    code: str = "Zk3_9-qWx",
+) -> None:
     dispatcher = build_dispatcher(frozenset({sender["id"]}), backend)
-    await dispatcher.feed_update(bot, link_tap(sender))
+    await dispatcher.feed_update(bot, link_tap(sender, code))
 
 
 async def tap_button(
-    bot: Bot, telegram: FakeTelegram, backend: BackendClient, data: str | None
+    bot: Bot,
+    telegram: FakeTelegram,
+    backend: BackendClient,
+    data: str | None,
+    sender: dict[str, Any] = BEN_NOVAK,
 ) -> None:
     telegram.answer(AnswerCallbackQuery, True)
-    dispatcher = build_dispatcher(frozenset({BEN_NOVAK["id"]}), backend)
-    await dispatcher.feed_update(bot, tap(data, BEN_NOVAK))
+    dispatcher = build_dispatcher(frozenset({sender["id"]}), backend)
+    await dispatcher.feed_update(bot, tap(data, sender))
 
 
 def sent_to_ben(telegram: FakeTelegram) -> list[SendMessage]:
@@ -268,10 +278,13 @@ async def test_a_notice_after_a_link_that_cannot_be_shown_gets_a_short_error(
     assert buttons(error) == []
 
 
-async def test_a_person_who_has_not_signed_up_sees_the_notice(
+NOT_REGISTERED = problem(403, "actor_not_registered")
+
+
+async def test_a_new_person_signs_up_and_joins_with_one_tap(
     bot: Bot, telegram: FakeTelegram, backend: FakeBackend
 ) -> None:
-    backend.refuse_join(problem(403, "actor_not_registered"))
+    backend.refuse_join(NOT_REGISTERED)
     backend.answer_privacy_notice(3, "Kitty keeps your name.")
 
     await tap_link(bot, backend)
@@ -279,7 +292,171 @@ async def test_a_person_who_has_not_signed_up_sees_the_notice(
     assert backend.calls == ["joinGroup", "getPrivacyNotice"]
     [notice] = sent_to_ben(telegram)
     assert notice.text == "Kitty keeps your name."
-    assert buttons(notice) == [("I agree", "sign_up:3")]
+    [(label, data)] = buttons(notice)
+    assert (label, data) == ("I agree", "agree_join:3:Zk3_9-qWx")
+
+    backend.answer_join("Flat 3B", "Ben N.")
+    backend.answer_directory(more_groups=[FLAT_GROUP])
+    await tap_button(bot, telegram, backend, data)
+
+    assert backend.calls[2:] == ["createUser", "joinGroup", "getDirectory"]
+    [_, sign_up, join] = backend.writes
+    assert sign_up.body == {"notice_version": 3, "first_name": "Ben"}
+    assert sign_up.idempotency_key == "tg:cb:4382bfdwdsb323b2d9"
+    assert join.body == {"invite_code": "Zk3_9-qWx", "first_name": "Ben", "last_initial": "N"}
+    assert join.idempotency_key == "tg:cb:4382bfdwdsb323b2d9:join"
+    [_, reply] = sent_to_ben(telegram)
+    assert reply.text == (
+        "You're signed up. Welcome to Kitty!"
+        " You joined Flat 3B as Ben N. Change your name there with /member rename me <name>."
+    )
+
+
+async def test_a_person_who_signed_up_some_other_way_since_the_notice_still_joins(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    backend.refuse_sign_up(problem(409, "already_registered"))
+    backend.answer_join("Flat 3B", "Ben")
+    backend.answer_directory(more_groups=[FLAT_GROUP])
+
+    await tap_button(bot, telegram, backend, "agree_join:3:Zk3_9-qWx")
+
+    assert [write.idempotency_key for write in backend.writes] == [
+        "tg:cb:4382bfdwdsb323b2d9",
+        "tg:cb:4382bfdwdsb323b2d9:join",
+    ]
+    [reply] = sent_to_ben(telegram)
+    assert reply.text == (
+        "You joined Flat 3B as Ben. Change your name there with /member rename me <name>."
+    )
+
+
+async def test_an_outdated_notice_shows_the_current_one_with_the_same_invite_code(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    backend.refuse_sign_up(
+        problem(422, "validation_failed", {"notice_version": "notice_version_outdated"})
+    )
+    backend.answer_privacy_notice(4, "Kitty keeps your name.")
+
+    await tap_button(bot, telegram, backend, "agree_join:3:Zk3_9-qWx")
+
+    assert backend.calls == ["createUser", "getPrivacyNotice"]
+    [notice] = sent_to_ben(telegram)
+    assert notice.text == "Kitty keeps your name."
+    assert buttons(notice) == [("I agree", "agree_join:4:Zk3_9-qWx")]
+
+
+async def test_a_failed_sign_up_does_not_try_to_join(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    backend.refuse_sign_up(problem(409, "request_in_progress"))
+
+    await tap_button(bot, telegram, backend, "agree_join:3:Zk3_9-qWx")
+
+    assert backend.calls == ["createUser"]
+    [error] = sent_to_ben(telegram)
+    assert error.text == JOIN_FAILED
+
+
+@pytest.mark.parametrize(
+    ("refusal", "problem_reply"),
+    [
+        pytest.param(
+            problem(404, "invite_code_unknown"),
+            "This link doesn't work. Ask a Member of the Group for a new one.",
+            id="unknown code",
+        ),
+        pytest.param(
+            problem(409, "limit_reached", limit="group_members"),
+            "This Group is full. A Group can have at most 50 Members.",
+            id="full Group",
+        ),
+        pytest.param(problem(409, "request_in_progress"), JOIN_FAILED, id="no reply of its own"),
+    ],
+)
+async def test_a_join_that_fails_after_the_sign_up_says_both(
+    refusal: httpx.Response,
+    problem_reply: str,
+    bot: Bot,
+    telegram: FakeTelegram,
+    backend: FakeBackend,
+) -> None:
+    backend.refuse_join(refusal)
+
+    await tap_button(bot, telegram, backend, "agree_join:3:Zk3_9-qWx")
+
+    assert backend.calls == ["createUser", "joinGroup"]
+    [reply] = sent_to_ben(telegram)
+    assert reply.text == f"You're signed up. Welcome to Kitty! {problem_reply}"
+
+
+@pytest.mark.parametrize(
+    ("refuse_sign_up", "before"),
+    [
+        pytest.param(False, ["You're signed up. Welcome to Kitty!"], id="new User"),
+        pytest.param(True, [], id="already a User"),
+    ],
+)
+async def test_a_join_after_the_sign_up_that_needs_a_newer_notice_shows_it(
+    refuse_sign_up: bool,
+    before: list[str],
+    bot: Bot,
+    telegram: FakeTelegram,
+    backend: FakeBackend,
+) -> None:
+    if refuse_sign_up:
+        backend.refuse_sign_up(problem(409, "already_registered"))
+    backend.refuse_join(NOT_ACCEPTED)
+    backend.answer_privacy_notice(4, "Kitty keeps your name.")
+
+    await tap_button(bot, telegram, backend, "agree_join:3:Zk3_9-qWx")
+
+    *others, notice = sent_to_ben(telegram)
+    assert [other.text for other in others] == before
+    assert notice.text == "Kitty keeps your name."
+    assert buttons(notice) == [("I agree", "accept_notice_link:4")]
+
+
+LONGEST_CODE = "Zk3_9-qWxZk3_9-qWxZk3_9-qWxZk3_9"
+
+
+async def test_the_longest_invite_code_fits_the_button_with_a_large_notice_version(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    assert len(LONGEST_CODE) == 32
+    backend.refuse_join(NOT_REGISTERED)
+    backend.answer_privacy_notice(2**63 - 1, "Kitty keeps your name.")
+
+    await tap_link(bot, backend, code=LONGEST_CODE)
+
+    [notice] = sent_to_ben(telegram)
+    [(_, data)] = buttons(notice)
+    assert data is not None
+    assert data == f"agree_join:9223372036854775807:{LONGEST_CODE}"
+    assert len(data.encode()) <= 64
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param(f"{LONGEST_CODE}x", id="too long"),
+        pytest.param("Zk3:9", id="a colon"),
+        pytest.param("Zk3 9", id="a space"),
+        pytest.param("Žk3", id="a letter that is not ASCII"),
+    ],
+)
+async def test_text_that_cannot_be_an_invite_code_is_a_link_that_does_not_work(
+    text: str, bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    backend.refuse_join(NOT_REGISTERED)
+
+    await tap_link(bot, backend, code=text)
+
+    assert backend.calls == []
+    [reply] = sent_to_ben(telegram)
+    assert reply.text == "This link doesn't work. Ask a Member of the Group for a new one."
+    assert buttons(reply) == []
 
 
 ZELDA_QUILL = ZELDA | {"last_name": "Quillfeather"}
@@ -371,6 +548,106 @@ async def test_a_crash_after_a_join_leaves_the_invite_code_out_of_the_logs_and_t
     respx_mock.get(f"{BACKEND_URL}/health").mock(return_value=answer(200))
     join_route.mock(return_value=joined("Windmuehle", "Zeldamina Q."))
     telegram.refuse(SendMessage, "Bad Request: can't answer /start Zk3_9-qWx")
+    telegram.deliver(link_tap(ZELDA_QUILL))
+    dispatcher = build_dispatcher(frozenset({ZELDA_ID}), http_backend)
+
+    await run_until_crash(bot, dispatcher, http_backend, sentry)
+
+    assert_refused_message_leaks_nothing(logs, sentry, PRIVATE_VALUES)
+
+
+AGREE_AND_JOIN = "agree_join:3:Zk3_9-qWx"
+
+
+@pytest.fixture
+def sign_up_route(respx_mock: respx.MockRouter) -> respx.Route:
+    """The route of `createUser` in the HTTP API. It signs the sender up, unless a test says not."""
+    return respx_mock.post(f"{BACKEND_URL}/v1/users").mock(return_value=CREATED_USER)
+
+
+@pytest.mark.respx(assert_all_called=False)
+@pytest.mark.parametrize(
+    ("sign_up", "join", "warnings"),
+    [
+        pytest.param(
+            lambda _: CREATED_USER,
+            lambda _: joined("Windmuehle", "Zeldamina Q."),
+            [],
+            id="signed up and joined",
+        ),
+        pytest.param(
+            lambda _: CREATED_USER,
+            lambda _: problem(422, "idempotency_key_reused", detail="no: Zk3_9-qWx"),
+            ["A join failed"],
+            id="refused join",
+        ),
+        pytest.param(
+            lambda _: CREATED_USER, fail_to_connect, ["A join failed"], id="failed call to join"
+        ),
+        pytest.param(fail_to_connect, fail_to_connect, ["A sign-up failed"], id="failed sign-up"),
+    ],
+)
+async def test_no_log_line_about_a_tap_that_joins_holds_the_invite_code_or_personal_data(
+    sign_up: Callable[[httpx.Request], httpx.Response],
+    join: Callable[[httpx.Request], httpx.Response],
+    warnings: list[str],
+    sign_up_route: respx.Route,
+    join_route: respx.Route,
+    bot: Bot,
+    telegram: FakeTelegram,
+    http_backend: HttpBackendClient,
+    logs: LogOutput,
+) -> None:
+    sign_up_route.mock(side_effect=sign_up)
+    join_route.mock(side_effect=join)
+
+    await tap_button(bot, telegram, http_backend, AGREE_AND_JOIN, ZELDA_QUILL)
+
+    check_request("createUser", sign_up_route.calls.last.request)
+    if join_route.called:
+        check_request("joinGroup", join_route.calls.last.request)
+    assert logs.messages("WARNING") == warnings
+    assert_holds_no_private_value(logs.getvalue(), PRIVATE_VALUES)
+
+
+async def test_a_crash_after_a_tap_that_joins_leaves_the_invite_code_out_of_the_report(
+    sign_up_route: respx.Route,
+    join_route: respx.Route,
+    respx_mock: respx.MockRouter,
+    bot: Bot,
+    telegram: FakeTelegram,
+    http_backend: HttpBackendClient,
+    sentry: FakeSentry,
+    logs: LogOutput,
+) -> None:
+    respx_mock.get(f"{BACKEND_URL}/health").mock(return_value=answer(200))
+    join_route.mock(return_value=joined("Windmuehle", "Zeldamina Q."))
+    telegram.answer(AnswerCallbackQuery, True)
+    telegram.refuse(SendMessage, "Bad Request: can't answer the tap on agree_join:3:Zk3_9-qWx")
+    telegram.deliver(tap(AGREE_AND_JOIN, ZELDA_QUILL))
+    dispatcher = build_dispatcher(frozenset({ZELDA_ID}), http_backend)
+
+    await run_until_crash(bot, dispatcher, http_backend, sentry)
+
+    assert_refused_message_leaks_nothing(logs, sentry, PRIVATE_VALUES)
+
+
+@pytest.mark.respx(assert_all_called=False)
+async def test_a_notice_that_telegram_refuses_leaves_the_button_data_out_of_the_report(
+    join_route: respx.Route,
+    respx_mock: respx.MockRouter,
+    bot: Bot,
+    telegram: FakeTelegram,
+    http_backend: HttpBackendClient,
+    sentry: FakeSentry,
+    logs: LogOutput,
+) -> None:
+    respx_mock.get(f"{BACKEND_URL}/health").mock(return_value=answer(200))
+    respx_mock.get(f"{BACKEND_URL}/v1/privacy-notice").mock(
+        return_value=answer(200, {"version": 3, "markdown": "Kitty keeps your name."})
+    )
+    join_route.mock(return_value=NOT_REGISTERED)
+    telegram.refuse(SendMessage, "Bad Request: BUTTON_DATA_INVALID agree_join:3:Zk3_9-qWx")
     telegram.deliver(link_tap(ZELDA_QUILL))
     dispatcher = build_dispatcher(frozenset({ZELDA_ID}), http_backend)
 
