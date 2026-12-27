@@ -40,6 +40,20 @@ async def test_a_new_group_gets_a_reply_with_its_join_link(
     assert logs.getvalue() == ""
 
 
+# No option has a place there, so a word such as `in:` is a part of the name.
+@pytest.mark.parametrize("name", ["Trip: Lisbon", "WG:Berlin", "Trip in:flat", "in:flat"])
+async def test_the_name_of_a_new_group_runs_to_the_end_of_the_line(
+    name: str, bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    backend.answer_new_group(new_group(name))
+
+    await send(f"/group new {name}", bot, backend)
+
+    assert backend.writes == [Write({"name": name}, "tg:5550001:7")]
+    [reply] = sent(telegram)
+    assert reply.text.startswith(f"{name} is ready.")
+
+
 @pytest.mark.parametrize(
     ("text", "refusal", "reply_text"),
     [

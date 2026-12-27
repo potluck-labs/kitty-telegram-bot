@@ -132,8 +132,6 @@ Example: /account new bank 150"""
         ),
         ("/timezone lisbon on:today", '"on:" is not an option. This command has none.'),
         ("/group on:today", '"on:" is not an option of this command. Its option is in:.'),
-        # A new Group isn't in another one.
-        ("/group new Trip in:flat", '"in:" is not an option. This command has none.'),
         ("/expense 12 rent at:a At:b", '"At:" is there more than once.'),
         ("/expense 12 rent from:", '"from:" has nothing after it.'),
         (

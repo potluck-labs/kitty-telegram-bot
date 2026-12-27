@@ -103,8 +103,8 @@ def parse_account(text: str, actions: Sequence[str]) -> AccountDraft:
 
 def parse_group(text: str, actions: Sequence[str]) -> GroupDraft:
     makes_one = Arguments(text).action(actions) == GroupAction.NEW
-    # A new Group is not in another one, so there `in:` is a problem.
-    arguments = Arguments(text, keys=() if makes_one else ("in",))
+    # The name of a new Group runs to the end of the line, also when it has `in:` in it.
+    arguments = Arguments(text, keys=None if makes_one else ("in",))
     return GroupDraft(
         action=arguments.action(actions),
         group=None if makes_one else arguments.option("in"),
@@ -119,19 +119,23 @@ def parse_timezone(text: str, _: Sequence[str]) -> TimezoneDraft:
 
 
 class Arguments:
-    """What follows the command word. The fixed arguments are taken one by one, in order."""
+    """What follows the command word. The fixed arguments are taken one by one, in order.
 
-    def __init__(self, text: str, keys: tuple[str, ...] = ()) -> None:
+    `keys` has the options of the command. With `None`, a word such as `in:` is no option, but a
+    part of a fixed argument.
+    """
+
+    def __init__(self, text: str, keys: tuple[str, ...] | None = ()) -> None:
         line, *more_lines = text.splitlines() or [""]
-        first_key = _KEY.search(line)
+        first_key = None if keys is None else _KEY.search(line)
         self._words = line[: first_key.start() if first_key else None].split()
         self._more_lines = "\n".join(more_lines).strip()
         self._problems: list[DraftProblem] = []
         self._is_missing_one = False
         # Every key is in here, so `option()` fails for one that the command doesn't have.
-        self._options: dict[str, str | None] = dict.fromkeys(keys)
+        self._options: dict[str, str | None] = dict.fromkeys(keys or ())
         self._option_problems: list[DraftProblem] = []
-        self._read_options(line, first_key, keys)
+        self._read_options(line, first_key, keys or ())
 
     def optional_word(self) -> str | None:
         return self._words.pop(0) if self._words else None
