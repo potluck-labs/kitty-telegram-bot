@@ -1,0 +1,103 @@
+"""Joining a Group with an Invite code, which a join link sends as `/start <code>`.
+
+The code lets people into the Group, so it is a secret. It goes to the backend and nowhere else:
+no log line, exception, or reply holds it.
+"""
+
+import logging
+
+from aiogram.types import Message, User
+
+from kitty_bot.actors import actor_of
+from kitty_bot.backend import (
+    Actor,
+    ActorNotRegistered,
+    BackendClient,
+    BackendError,
+    NoticeNotAccepted,
+)
+from kitty_bot.channel_api.models import LimitName, Membership
+from kitty_bot.commands import match_command
+from kitty_bot.match_key import as_one_word
+
+logger = logging.getLogger(__name__)
+
+JOIN_FAILED = "Something went wrong on our side. Please tap the link again shortly."
+# The refusal doesn't say which Group it is, so the reply doesn't either.
+ALREADY_MEMBER = "You are already in this Group."
+LINK_UNKNOWN = "This link doesn't work. Ask a Member of the Group for a new one."
+_REPLIES_BY_CODE = {"already_member": ALREADY_MEMBER, "invite_code_unknown": LINK_UNKNOWN}
+_REPLIES_BY_LIMIT = {
+    LimitName.group_members: "This Group is full. A Group can have at most 50 Members.",
+    LimitName.user_groups: "You can have at most 50 Groups, so you didn't join this one.",
+}
+
+
+def read_invite_code(message: Message) -> dict[str, str]:
+    """Read the text after a command such as `/start` into the argument `invite_code`.
+
+    No text there gives an empty dict, which aiogram takes as "not for this handler".
+    """
+    text = message.text or ""
+    command = match_command(text)
+    invite_code = text[command.end() :].strip() if command else ""
+    return {"invite_code": invite_code} if invite_code else {}
+
+
+async def join_group(
+    backend: BackendClient, sender: User, invite_code: str, *, idempotency_key: str
+) -> str:
+    """Make the sender a Member of the Group, and say what came of it.
+
+    It raises ActorNotRegistered and NoticeNotAccepted, and answers every other refusal.
+    """
+    actor = actor_of(sender)
+    try:
+        membership = await backend.join_group(
+            actor,
+            invite_code=invite_code,
+            first_name=sender.first_name,
+            last_initial=_last_initial(sender),
+            idempotency_key=idempotency_key,
+        )
+    except BackendError as error:
+        reply = error.pick_reply(_REPLIES_BY_CODE)
+        if reply is None and error.limit is not None:
+            reply = _REPLIES_BY_LIMIT.get(error.limit)
+        if reply is None:
+            logger.warning("A join failed", exc_info=True, extra={"backend_code": error.code})
+            reply = JOIN_FAILED
+        return reply
+    return _welcome(membership, names_group=await _may_have_several_groups(backend, actor))
+
+
+def _last_initial(sender: User) -> str | None:
+    """Give the first character of the last name, if it is a letter."""
+    first = (sender.last_name or "")[:1]
+    return first if first.isalpha() else None
+
+
+async def _may_have_several_groups(backend: BackendClient, actor: Actor) -> bool:
+    """Say if a command in the private chat has to name the Group with `in:`."""
+    try:
+        directory = await backend.get_directory(actor)
+    except BackendError, ActorNotRegistered, NoticeNotAccepted:
+        # The sender is in the Group by now, so the reply must say so. `in:` is never wrong.
+        logger.warning("The bot couldn't count the Groups after a join", exc_info=True)
+        return True
+    return sum(not group.is_personal for group in directory.groups) > 1
+
+
+def _welcome(membership: Membership, *, names_group: bool) -> str:
+    group = membership.group.name
+    in_group = f"in:{as_one_word(group)}"
+    rename = "/member rename me <name>" + (f" {in_group}" if names_group else "")
+    # A name such as "Ben N." already ends the sentence.
+    name = membership.member.name.removesuffix(".")
+    reply = f"You joined {group} as {name}. Change your name there with {rename}."
+    if "same_group_name" in membership.warnings:
+        reply += (
+            f" You now have two Groups named {group}, so {in_group} matches both."
+            " Rename one with /group rename."
+        )
+    return reply

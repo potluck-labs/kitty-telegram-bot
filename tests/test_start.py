@@ -34,7 +34,7 @@ def backend() -> FakeBackend:
     return backend
 
 
-@pytest.mark.parametrize("text", ["/start", "/start@kitty_test_bot", "/start from_a_link"])
+@pytest.mark.parametrize("text", ["/start", "/start@kitty_test_bot", "/start "])
 async def test_start_in_a_private_chat_shows_the_notice_with_an_agree_button(
     text: str, bot: Bot, telegram: FakeTelegram, backend: FakeBackend
 ) -> None:

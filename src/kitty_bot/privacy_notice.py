@@ -1,11 +1,13 @@
 """The privacy notice: how the bot shows it, and how a User accepts a new version.
 
 A command needs no code for this. When the backend refuses any call with `notice_not_accepted`,
-the client raises NoticeNotAccepted, and the error handler here shows the notice.
+the client raises NoticeNotAccepted, and the error handler here shows the notice. Only a join link
+has its own button, because there the User taps the link again.
 """
 
 import logging
 from collections.abc import Callable
+from typing import ClassVar
 
 from aiogram import Bot, Router
 from aiogram.filters import ExceptionTypeFilter
@@ -20,6 +22,7 @@ from aiogram.types import (
 
 from kitty_bot.actors import actor_of
 from kitty_bot.backend import BackendClient, BackendError, NoticeNotAccepted
+from kitty_bot.joining import JOIN_FAILED
 from kitty_bot.markdown import to_telegram
 from kitty_bot.taps import answer_tap, idempotency_key_of
 
@@ -27,19 +30,31 @@ logger = logging.getLogger(__name__)
 
 BACKEND_FAILED = "Something went wrong on our side. Please send your command again shortly."
 ACCEPTED = "Thanks! Please send your command again."
+ACCEPTED_FOR_LINK = "Thanks! Please tap the link again."
 
 
 class AgreeToNewNotice(CallbackData, prefix="accept_notice"):
     """The data of a User's "I agree" button. It holds the notice version that they were shown."""
 
+    on_success: ClassVar[str] = ACCEPTED
+    on_failure: ClassVar[str] = BACKEND_FAILED
+
     notice_version: int
+
+
+class AgreeToNewNoticeForLink(AgreeToNewNotice, prefix="accept_notice_link"):
+    """The data of the same button when a join link, and not a command, showed the notice."""
+
+    on_success: ClassVar[str] = ACCEPTED_FOR_LINK
+    on_failure: ClassVar[str] = JOIN_FAILED
 
 
 def privacy_notice_router() -> Router:
     """Build a new router, because aiogram lets each one join only one dispatcher."""
     router = Router()
     router.error.register(show_new_notice, ExceptionTypeFilter(NoticeNotAccepted))
-    router.callback_query.register(accept_notice, AgreeToNewNotice.filter())
+    for button in (AgreeToNewNotice, AgreeToNewNoticeForLink):
+        router.callback_query.register(accept_notice, button.filter())
     return router
 
 
@@ -81,18 +96,21 @@ async def show_new_notice(
     _: ErrorEvent, event_from_user: User, bot: Bot, backend: BackendClient
 ) -> None:
     """Show the notice to the sender of the update that the backend refused."""
-    await _send_new_notice(bot, event_from_user, backend)
+    await send_new_notice(bot, event_from_user, backend, AgreeToNewNotice)
 
 
-async def _send_new_notice(bot: Bot, sender: User, backend: BackendClient) -> None:
+async def send_new_notice(
+    bot: Bot, sender: User, backend: BackendClient, button: type[AgreeToNewNotice]
+) -> None:
+    """Show the notice to a User who must accept it before the backend answers them."""
     # A private chat has the same id as the person. The command can come from a group, but the
     # button is for the sender alone.
     await send_notice(
         bot,
         sender.id,
         backend,
-        agree_to=lambda version: AgreeToNewNotice(notice_version=version),
-        on_failure=BACKEND_FAILED,
+        agree_to=lambda version: button(notice_version=version),
+        on_failure=button.on_failure,
     )
 
 
@@ -110,12 +128,12 @@ async def accept_notice(
         )
     except BackendError as error:
         if "notice_version_outdated" in error.field_codes:
-            await _send_new_notice(bot, sender, backend)
+            await send_new_notice(bot, sender, backend, type(callback_data))
             return
         logger.warning(
             "A notice acceptance failed", exc_info=True, extra={"backend_code": error.code}
         )
-        reply = BACKEND_FAILED
+        reply = callback_data.on_failure
     else:
-        reply = ACCEPTED
+        reply = callback_data.on_success
     await bot.send_message(sender.id, reply)

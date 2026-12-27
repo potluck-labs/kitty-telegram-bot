@@ -3,6 +3,8 @@
 `/start` shows the notice, and so does any command. A command needs no code for this. When the
 backend refuses any call with `actor_not_registered`, the client raises ActorNotRegistered, and
 the error handler here shows the notice.
+
+A join link opens the private chat with `/start <code>`, and a User who taps it joins the Group.
 """
 
 import logging
@@ -16,11 +18,12 @@ from aiogram.filters.callback_data import CallbackData
 from aiogram.types import CallbackQuery, ErrorEvent, Message, User
 
 from kitty_bot.actors import actor_of
-from kitty_bot.backend import ActorNotRegistered, BackendClient, BackendError
+from kitty_bot.backend import ActorNotRegistered, BackendClient, BackendError, NoticeNotAccepted
 from kitty_bot.command_list import Command, list_commands
-from kitty_bot.commands import command_name
+from kitty_bot.commands import command_key_of, command_name
+from kitty_bot.joining import join_group, read_invite_code
 from kitty_bot.privacy_notice import BACKEND_FAILED as COMMAND_FAILED
-from kitty_bot.privacy_notice import send_notice
+from kitty_bot.privacy_notice import AgreeToNewNoticeForLink, send_new_notice, send_notice
 from kitty_bot.taps import answer_tap, idempotency_key_of
 
 logger = logging.getLogger(__name__)
@@ -58,6 +61,8 @@ def is_private_start(message: Message) -> bool:
 def sign_up_router() -> Router:
     """Build a new router, because aiogram lets each one join only one dispatcher."""
     router = Router()
+    # This one comes first, because `start` takes every `/start`.
+    router.message.register(start_from_join_link, is_private_start, read_invite_code)
     router.message.register(start, is_private_start)
     router.error.register(show_notice_for_command, ExceptionTypeFilter(ActorNotRegistered))
     for button in (AgreeToSignUp, AgreeToSignUpForCommand):
@@ -86,6 +91,23 @@ async def start(
         reply = BACKEND_FAILED
     else:
         reply = f"{ALREADY_SIGNED_UP} {list_commands(commands)}"
+    await bot.send_message(message.chat.id, reply)
+
+
+async def start_from_join_link(
+    message: Message, invite_code: str, event_from_user: User, bot: Bot, backend: BackendClient
+) -> None:
+    """Make a User a Member of the Group, and show anyone else the current privacy notice."""
+    try:
+        reply = await join_group(
+            backend, event_from_user, invite_code, idempotency_key=command_key_of(message)
+        )
+    except ActorNotRegistered:
+        await _send_notice(bot, message.chat.id, backend, AgreeToSignUp)
+        return
+    except NoticeNotAccepted:
+        await send_new_notice(bot, event_from_user, backend, AgreeToNewNoticeForLink)
+        return
     await bot.send_message(message.chat.id, reply)
 
 
