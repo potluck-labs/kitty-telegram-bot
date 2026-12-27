@@ -5,6 +5,7 @@ no log line, exception, or reply holds it.
 """
 
 import logging
+from typing import ClassVar
 
 from aiogram.types import Message, User
 from pydantic import SecretStr
@@ -20,10 +21,12 @@ from kitty_bot.backend import (
 from kitty_bot.channel_api.models import LimitName, Membership
 from kitty_bot.commands import text_after_command
 from kitty_bot.match_key import as_one_word
+from kitty_bot.privacy_notice import AgreeToNewNotice
 
 logger = logging.getLogger(__name__)
 
 JOIN_FAILED = "Something went wrong on our side. Please tap the link again shortly."
+NOTICE_ACCEPTED = "Thanks! Please tap the link again."
 # The refusal doesn't say which Group it is, so the reply doesn't either.
 ALREADY_MEMBER = "You are already in this Group."
 LINK_UNKNOWN = "This link doesn't work. Ask a Member of the Group for a new one."
@@ -32,6 +35,13 @@ _REPLIES_BY_LIMIT = {
     LimitName.group_members: "This Group is full. A Group can have at most 50 Members.",
     LimitName.user_groups: "You can be in at most 50 Groups, so you didn't join this one.",
 }
+
+
+class AgreeToNewNoticeForLink(AgreeToNewNotice, prefix="accept_notice_link"):
+    """The data of the "I agree" button when a Join link, and not a command, showed the notice."""
+
+    on_success: ClassVar[str] = NOTICE_ACCEPTED
+    on_failure: ClassVar[str] = JOIN_FAILED
 
 
 def read_invite_code(message: Message) -> dict[str, SecretStr]:

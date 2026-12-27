@@ -22,9 +22,9 @@ from kitty_bot.actors import actor_of
 from kitty_bot.backend import ActorNotRegistered, BackendClient, BackendError, NoticeNotAccepted
 from kitty_bot.command_list import Command, list_commands
 from kitty_bot.commands import command_key_of, command_name
-from kitty_bot.joining import join_group, read_invite_code
+from kitty_bot.joining import AgreeToNewNoticeForLink, join_group, read_invite_code
 from kitty_bot.privacy_notice import BACKEND_FAILED as COMMAND_FAILED
-from kitty_bot.privacy_notice import AgreeToNewNoticeForLink, send_new_notice, send_notice
+from kitty_bot.privacy_notice import accept_notice, send_new_notice, send_notice
 from kitty_bot.taps import answer_tap, idempotency_key_of
 
 logger = logging.getLogger(__name__)
@@ -68,6 +68,7 @@ def sign_up_router() -> Router:
     router.error.register(show_notice_for_command, ExceptionTypeFilter(ActorNotRegistered))
     for button in (AgreeToSignUp, AgreeToSignUpForCommand):
         router.callback_query.register(sign_up, button.filter())
+    router.callback_query.register(accept_notice, AgreeToNewNoticeForLink.filter())
     return router
 
 

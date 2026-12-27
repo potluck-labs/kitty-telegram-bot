@@ -2,8 +2,8 @@
 
 A command needs no code for this. When the backend refuses any call with `notice_not_accepted`,
 the client raises NoticeNotAccepted, and the error handler here shows the notice. In a group chat,
-group_chats.py answers instead. Only a Join link has its own button, because there the User taps
-the link again.
+group_chats.py answers instead. Only a Join link has its own button (see joining.py), because there
+the User taps the link again.
 """
 
 import logging
@@ -23,7 +23,6 @@ from aiogram.types import (
 
 from kitty_bot.actors import actor_of
 from kitty_bot.backend import BackendClient, BackendError, NoticeNotAccepted
-from kitty_bot.joining import JOIN_FAILED
 from kitty_bot.markdown import to_telegram
 from kitty_bot.taps import answer_tap, idempotency_key_of
 
@@ -31,7 +30,6 @@ logger = logging.getLogger(__name__)
 
 BACKEND_FAILED = "Something went wrong on our side. Please send your command again shortly."
 ACCEPTED = "Thanks! Please send your command again."
-ACCEPTED_FOR_LINK = "Thanks! Please tap the link again."
 
 
 class AgreeToNewNotice(CallbackData, prefix="accept_notice"):
@@ -43,19 +41,11 @@ class AgreeToNewNotice(CallbackData, prefix="accept_notice"):
     notice_version: int
 
 
-class AgreeToNewNoticeForLink(AgreeToNewNotice, prefix="accept_notice_link"):
-    """The data of the same button when a Join link, and not a command, showed the notice."""
-
-    on_success: ClassVar[str] = ACCEPTED_FOR_LINK
-    on_failure: ClassVar[str] = JOIN_FAILED
-
-
 def privacy_notice_router() -> Router:
     """Build a new router, because aiogram lets each one join only one dispatcher."""
     router = Router()
     router.error.register(show_new_notice, ExceptionTypeFilter(NoticeNotAccepted))
-    for button in (AgreeToNewNotice, AgreeToNewNoticeForLink):
-        router.callback_query.register(accept_notice, button.filter())
+    router.callback_query.register(accept_notice, AgreeToNewNotice.filter())
     return router
 
 
