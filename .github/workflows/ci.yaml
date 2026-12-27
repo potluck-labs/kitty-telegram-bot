@@ -11,7 +11,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number }}
+  # A push and an edit of the description can come at the same moment. With one group for both,
+  # one run cancels the other, and its cancelled checks can block the merge.
+  group: ci-${{ github.event.pull_request.number }}-${{ github.event.action }}
   cancel-in-progress: true
 
 # An explicit bash also sets pipefail.
