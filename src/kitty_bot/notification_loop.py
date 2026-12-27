@@ -1,11 +1,12 @@
 """Pulls Notifications from the backend, sends them, and acks them (ADR 0005).
 
-One loop acks, pulls, and waits. Each recipient has a sender of their own, so one whom Telegram
-keeps failing for holds up nobody else.
+One loop renews leases, acks, pulls, and waits. Each recipient has a sender of their own, so one
+whom Telegram keeps failing for, or asks the bot to wait for, holds up nobody else.
 
-The loop holds every Notification that isn't delivered yet, in the order the backend gave them. A
-sender only ever sends the oldest one of its recipient. If the lease of that one runs out, the
-sender waits until a later pull brings it back, so a newer one never overtakes it. The loop also
+The loop holds every Notification that isn't delivered yet, in the order the backend gave them, and
+renews their leases. A sender only ever sends the oldest one of its recipient. If the bot loses the
+lease of that one, the sender waits until a later pull brings it back, so a newer one never
+overtakes it. A lease is lost when the backend says so or when it runs out. The loop also
 holds every ack until the backend takes it, so a Notification that was sent and comes back is
 acked again, and not sent again.
 
@@ -34,7 +35,7 @@ from aiogram.exceptions import (
 )
 
 from kitty_bot.backend import BackendClient, BackendError, LeasedNotification
-from kitty_bot.channel_api.models import Ack, Result
+from kitty_bot.channel_api.models import Ack, Id, Result
 from kitty_bot.notification_messages import GENERIC_MESSAGE, write_message
 from kitty_bot.telegram import was_accepted
 
@@ -46,8 +47,12 @@ _MOST_ACKS_PER_CALL = 50
 _PULL_PAUSE_SECONDS = 2.0
 # From the contract.
 _LEASE_SECONDS = 300.0
+# While the backend doesn't answer, one turn of the loop takes about 90 seconds. So a renewal that
+# fails gets at least one more try.
+_RENEWED_BEFORE_SECONDS = 150.0
 
-# These two keep the memory of the bot small. At the first one, the bot pulls nothing new.
+# These two keep the memory of the bot small. At the first one, the bot pulls nothing new. So one
+# renewal, with about 40 KB of ids, covers everything that the bot holds a lease for.
 _MOST_LEASED = 1000
 # Past this one, it forgets an ack, and may send that Notification again. It takes days of refused
 # acks to get there.
@@ -83,6 +88,17 @@ class _Held:
     has_failed: bool = False
 
 
+@dataclass(frozen=True)
+class _Renewal:
+    """A renewal that the backend hasn't answered yet. Each try sends the same key and ids."""
+
+    idempotency_key: str
+    ids: tuple[UUID, ...]
+    # From before the first try. The backend can have renewed the leases then already, and a later
+    # try gets the same answer again. So the new leases count from here.
+    started_at: float
+
+
 class NotificationLoop:
     """Delivers Notifications from `run` until `stop`."""
 
@@ -93,17 +109,20 @@ class NotificationLoop:
         *,
         clock: Callable[[], float],
         wait: Callable[[float], Awaitable[None]],
+        new_uuid: Callable[[], UUID],
     ) -> None:
         self._bot = bot
         self._backend = backend
         self._clock = clock
         self._wait = wait
+        self._new_uuid = new_uuid
         self._stopping = asyncio.Event()
         # By id, the oldest first. One that comes back keeps its place.
         self._held: dict[UUID, _Held] = {}
         # What the backend doesn't know yet. An id is never in both.
         self._acks: dict[UUID, Ack] = {}
         self._acks_per_call = _MOST_ACKS_PER_CALL
+        self._renewal: _Renewal | None = None
         # The chats that have a sender now.
         self._sending_to: set[str] = set()
 
@@ -117,6 +136,10 @@ class NotificationLoop:
         async with asyncio.TaskGroup() as senders:
             while not self._stopping.is_set():
                 try:
+                    await self._renew_leases()
+                except Exception as error:
+                    _log_failure("The bot couldn't renew leases", error)
+                try:
                     await self._until_stopped(self._send_acks())
                     may_have_more = await self._pull()
                 except Exception as error:
@@ -129,6 +152,52 @@ class NotificationLoop:
                 if not may_have_more:
                     await self._pause(_PULL_PAUSE_SECONDS)
         await self._send_acks()
+
+    async def _renew_leases(self) -> None:
+        """Renew every lease in one call when the first of them ends soon.
+
+        The next turn of the loop tries a failed call again. If a lease ends soon that isn't in
+        that call, a new call for all of them replaces it.
+
+        The bot lets those of a chat run out after a failure that a wait doesn't cure. They then
+        come back with what the backend knows by then, such as a new chat, and get another try.
+        """
+        now = self._clock()
+        failed_chats = {
+            held.notification.chat_id for held in self._held.values() if held.has_failed
+        }
+        leased = {
+            id_: held
+            for id_, held in self._held.items()
+            if now < held.leased_until and held.notification.chat_id not in failed_chats
+        }
+        end_soon = {
+            id_
+            for id_, held in leased.items()
+            if held.leased_until - now <= _RENEWED_BEFORE_SECONDS
+        }
+        if not end_soon:
+            self._renewal = None
+            return
+        if self._renewal is None or not end_soon.issubset(self._renewal.ids):
+            self._renewal = _Renewal(str(self._new_uuid()), tuple(leased), now)
+        renewal = self._renewal
+        answer = await self._until_stopped(
+            self._backend.renew_leases(
+                [Id(id_) for id_ in renewal.ids], idempotency_key=renewal.idempotency_key
+            )
+        )
+        if answer is None:
+            return
+        self._renewal = None
+        leased_until = renewal.started_at + _LEASE_SECONDS
+        for id_ in answer.renewed:
+            if held := self._held.get(id_.root):
+                held.leased_until = leased_until
+        for id_ in answer.lost:
+            # A pull after the first try can have brought it back, and that lease is good.
+            if (held := self._held.get(id_.root)) and held.leased_until <= leased_until:
+                held.leased_until = min(held.leased_until, self._clock())
 
     async def _send_acks(self) -> None:
         """Ack until the backend knows everything, or until one call fails.
@@ -159,6 +228,7 @@ class NotificationLoop:
         # What the bot holds without a lease comes back first, because the backend gives the oldest.
         limit = min(_PULL_LIMIT, _MOST_LEASED - leased)
         if limit <= 0:
+            self._forget_lost(now)
             return False
         pulled = await self._until_stopped(self._backend.lease_notifications(limit=limit))
         if pulled is None:
@@ -182,7 +252,9 @@ class NotificationLoop:
 
         A pull gives the oldest first. So one that is due isn't there if a pull brings a new one,
         or has room left, and doesn't bring it back. The answer to an earlier pull can have got
-        lost on its way, so the bot waits for one more lease before it gives up on it.
+        lost on its way, or someone else can have it, so the bot waits for one more lease before it
+        gives up on it. With no room for a pull at all, it can't know, and gives up too. Otherwise
+        those that wait behind it would keep that room forever.
         """
         for id_, held in list(self._held.items()):
             if now >= held.leased_until + _LEASE_SECONDS:
@@ -200,7 +272,8 @@ class NotificationLoop:
                     result = await self._send(held)
                 except Exception as error:
                     _log_failure("A Notification wasn't sent", error, held.notification)
-                    held.has_failed = True
+                    # Without the lease, it gets another try as soon as the bot has one again.
+                    held.has_failed = self._may_send(held, chat_id)
                     return
                 id_ = held.notification.id
                 self._held.pop(id_.root, None)
@@ -212,22 +285,29 @@ class NotificationLoop:
         """Give the oldest Notification for a chat, or `None` if it has to come back first."""
         for held in self._held.values():
             if held.notification.chat_id == chat_id:
-                can_go = not held.has_failed and self._clock() < held.leased_until
+                can_go = not held.has_failed and self._may_send(held, chat_id)
                 return held if can_go else None
         return None
+
+    def _may_send(self, held: _Held, chat_id: str) -> bool:
+        """Say if the bot has the lease, and the Notification still goes to this chat.
+
+        One that comes back can name another chat. That chat's own sender then sends it.
+        """
+        return held.notification.chat_id == chat_id and self._clock() < held.leased_until
 
     async def _send(self, held: _Held) -> Result:
         """Send one Notification, and send it again while Telegram can't take it.
 
-        Raise the last error when the lease runs out or the loop stops.
+        Raise the last error when the bot may not send it any more or the loop stops.
         """
+        chat_id = held.notification.chat_id
         text = _message_of(held.notification)
         pause = _FIRST_PAUSE_SECONDS
+        next_log = self._clock() + _LEASE_SECONDS
         while True:
             try:
-                await self._bot.send_message(
-                    held.notification.chat_id, text, request_timeout=SEND_SECONDS
-                )
+                await self._bot.send_message(chat_id, text, request_timeout=SEND_SECONDS)
             except _REFUSED:
                 logger.warning(
                     "Telegram refuses a Notification for good",
@@ -247,9 +327,12 @@ class NotificationLoop:
                     wait: float = error.retry_after
                 else:
                     wait, pause = pause, min(pause * 2, _LONGEST_PAUSE_SECONDS)
-                # A pull can renew the lease during the wait.
-                if not await self._pause(wait) or self._clock() >= held.leased_until:
+                # The loop can renew the lease during the wait, or lose it.
+                if not await self._pause(wait) or not self._may_send(held, chat_id):
                     raise
+                if self._clock() >= next_log:
+                    _log_failure("A Notification still isn't sent", error, held.notification)
+                    next_log = self._clock() + _LEASE_SECONDS
             else:
                 return Result.delivered
 

@@ -472,6 +472,7 @@ class FakeBackend:
         self._renewal_errors: list[Exception] = []
         self._drops_next_renewal_answer = False
         self._holds_next_renewal = False
+        self._answers_held_renewal = asyncio.Event()
         # The body and the answer for each `Idempotency-Key` of a renewal.
         self._renewals: dict[str, tuple[dict[str, object], LeaseRenewal]] = {}
         self._ack_errors: list[Exception] = []
@@ -666,6 +667,7 @@ class FakeBackend:
     def forget_notification(self, item: dict[str, object]) -> None:
         """Take a Notification out of the outbox, as when its User is erased."""
         self._outbox = [waiting for waiting in self._outbox if str(waiting.id.root) != item["id"]]
+        self._lease_ends.pop(UUID(str(item["id"])), None)
 
     @property
     def leased(self) -> int:
@@ -691,8 +693,11 @@ class FakeBackend:
         self._drops_next_renewal_answer = True
 
     def hold_next_renewal(self) -> None:
-        """Leave the next renewal without an answer, and then answer again."""
+        """Renew the leases of the next renewal, but don't answer it until `answer_held_renewal`."""
         self._holds_next_renewal = True
+
+    def answer_held_renewal(self) -> None:
+        self._answers_held_renewal.set()
 
     def fail_acks(self, *errors: Exception) -> None:
         """Fail one ack call with each of these, and then answer again."""
@@ -930,9 +935,6 @@ class FakeBackend:
         self.calls.append("renewNotificationLeases")
         body: dict[str, object] = {"ids": [str(id_.root) for id_ in ids]}
         self.writes.append(Write(body, idempotency_key))
-        if self._holds_next_renewal:
-            self._holds_next_renewal = False
-            await asyncio.Event().wait()
         if self._renewal_errors:
             raise self._renewal_errors.pop(0)
         if idempotency_key not in self._renewals:
@@ -940,6 +942,9 @@ class FakeBackend:
         first_body, renewal = self._renewals[idempotency_key]
         if body != first_body:
             raise failure(problem(422, "idempotency_key_reused"))
+        if self._holds_next_renewal:
+            self._holds_next_renewal = False
+            await self._answers_held_renewal.wait()
         if self._drops_next_renewal_answer:
             self._drops_next_renewal_answer = False
             raise BackendError("the backend gave no readable answer")
