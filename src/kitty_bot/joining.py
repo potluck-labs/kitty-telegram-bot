@@ -8,8 +8,8 @@ holds it.
 import logging
 from typing import ClassVar
 
-from aiogram.types import Message, User
-from pydantic import SecretStr, ValidationError
+from aiogram.types import User
+from pydantic import SecretStr
 
 from kitty_bot.actors import actor_of
 from kitty_bot.backend import (
@@ -19,10 +19,10 @@ from kitty_bot.backend import (
     BackendError,
     NoticeNotAccepted,
 )
-from kitty_bot.channel_api.models import Code, LimitName, Membership
-from kitty_bot.commands import text_after_command
+from kitty_bot.channel_api.models import LimitName, Membership
 from kitty_bot.match_key import as_one_word
 from kitty_bot.privacy_notice import AgreeToNewNotice
+from kitty_bot.start_codes import is_well_formed
 
 logger = logging.getLogger(__name__)
 
@@ -43,15 +43,6 @@ class AgreeToNewNoticeForLink(AgreeToNewNotice, prefix="accept_notice_link"):
 
     on_success: ClassVar[str] = NOTICE_ACCEPTED
     on_failure: ClassVar[str] = JOIN_FAILED
-
-
-def read_invite_code(message: Message) -> dict[str, SecretStr]:
-    """Read the text after a command such as `/start` into the argument `invite_code`.
-
-    No text there gives an empty dict, which aiogram takes as "not for this handler".
-    """
-    invite_code = text_after_command(message).strip()
-    return {"invite_code": SecretStr(invite_code)} if invite_code else {}
 
 
 async def join_group(
@@ -82,15 +73,6 @@ async def join_group(
             reply = JOIN_FAILED
         return reply
     return _welcome(membership, names_group=await _may_have_several_groups(backend, actor))
-
-
-def is_well_formed(code: SecretStr) -> bool:
-    """Say if Kitty could have issued this code. People can type any text after `/start`."""
-    try:
-        Code(code.get_secret_value())
-    except ValidationError:
-        return False
-    return True
 
 
 def _last_initial(sender: User) -> str | None:
