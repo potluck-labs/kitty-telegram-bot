@@ -62,7 +62,7 @@ async def join_group(
     It raises ActorNotRegistered and NoticeNotAccepted, and answers every other refusal.
     Both also mean that the text is a well-formed code, so it fits in the data of a button.
     """
-    if not _is_well_formed(invite_code):
+    if not is_well_formed(invite_code):
         return LINK_UNKNOWN
     actor = actor_of(sender)
     try:
@@ -84,10 +84,10 @@ async def join_group(
     return _welcome(membership, names_group=await _may_have_several_groups(backend, actor))
 
 
-def _is_well_formed(invite_code: SecretStr) -> bool:
+def is_well_formed(code: SecretStr) -> bool:
     """Say if Kitty could have issued this code. People can type any text after `/start`."""
     try:
-        Code(invite_code.get_secret_value())
+        Code(code.get_secret_value())
     except ValidationError:
         return False
     return True
