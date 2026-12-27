@@ -21,6 +21,8 @@ from kitty_bot.backend import (
 )
 from kitty_bot.channel_api.models import (
     Account,
+    CreateGroupByName,
+    CreateGroupRequest,
     Id,
     NoticeVersion,
     PrivacyNotice,
@@ -34,12 +36,18 @@ from tests.harness.backend import (
     CREATED_USER,
     DELETED_ACCOUNT,
     DIRECTORY,
+    FLAT_GROUP_ID,
     account,
     accounts,
+    answer,
     created_account,
+    created_group,
     created_transaction,
     expense,
+    group,
     income,
+    invite_code,
+    new_group,
     problem,
     transfer,
     untracked_money,
@@ -833,3 +841,115 @@ async def test_a_refused_transaction_says_why(
 
     assert refusal.value.code == code
     assert refusal.value.field_codes == field_codes
+
+
+LISBON_TRIP = CreateGroupRequest(CreateGroupByName(name="Lisbon trip"))
+FLAT_ID = Id(UUID(FLAT_GROUP_ID))
+FLAT_URL = f"{BACKEND_URL}/v1/groups/{FLAT_GROUP_ID}"
+
+
+async def test_a_new_group_sends_the_actor_the_key_and_the_name(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    response = created_group(new_group("Lisbon trip"))
+    check_response("createGroup", response)
+    route = respx_mock.post(f"{BACKEND_URL}/v1/groups").mock(return_value=response)
+
+    created = await http_backend.create_group(ANA, LISBON_TRIP, idempotency_key="tg:5550001:7")
+
+    request = route.calls.last.request
+    check_request("createGroup", request)
+    assert_sent_for_ana(request, idempotency_key="tg:5550001:7")
+    assert json.loads(request.content) == {"name": "Lisbon trip"}
+    assert created.model_dump(mode="json") == response.json()
+
+
+@pytest.mark.parametrize(
+    ("response", "code", "field_codes"),
+    [
+        pytest.param(
+            problem(409, "limit_reached", limit="user_groups"), "limit_reached", set(), id="limit"
+        ),
+        pytest.param(
+            problem(422, "validation_failed", {"name": "name_reserved"}),
+            "validation_failed",
+            {"name_reserved"},
+            id="reserved",
+        ),
+    ],
+)
+async def test_a_refused_new_group_says_why(
+    respx_mock: respx.MockRouter,
+    http_backend: HttpBackendClient,
+    response: httpx.Response,
+    code: str,
+    field_codes: set[str],
+) -> None:
+    check_response("createGroup", response)
+    respx_mock.post(f"{BACKEND_URL}/v1/groups").mock(return_value=response)
+
+    with pytest.raises(BackendError) as refusal:
+        await http_backend.create_group(ANA, LISBON_TRIP, idempotency_key="tg:5550001:7")
+
+    assert refusal.value.code == code
+    assert refusal.value.field_codes == field_codes
+
+
+@pytest.mark.parametrize("chat_title", ["Flatmates", None])
+async def test_a_group_is_read_for_the_actor(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient, chat_title: str | None
+) -> None:
+    response = answer(200, group("Flat 3B", placeholders=["Dad"], chat_title=chat_title))
+    check_response("getGroup", response)
+    route = respx_mock.get(FLAT_URL).mock(return_value=response)
+
+    found = await http_backend.get_group(ANA, FLAT_ID)
+
+    request = route.calls.last.request
+    check_request("getGroup", request)
+    assert_sent_for_ana(request)
+    assert found.model_dump(mode="json") == response.json()
+
+
+async def test_an_invite_code_is_read_for_the_actor_and_its_repr_hides_it(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    response = invite_code("x7Kq_2-mPz")
+    check_response("getInviteCode", response)
+    route = respx_mock.get(f"{FLAT_URL}/invite-code").mock(return_value=response)
+
+    code = await http_backend.get_invite_code(ANA, FLAT_ID)
+
+    request = route.calls.last.request
+    check_request("getInviteCode", request)
+    assert_sent_for_ana(request)
+    assert code.get_secret_value() == "x7Kq_2-mPz"
+    assert "x7Kq" not in f"{code!r} {code}"
+
+
+@pytest.mark.parametrize(
+    ("operation", "path", "response"),
+    [
+        ("getGroup", "", problem(404, "not_found")),
+        ("getInviteCode", "/invite-code", problem(404, "not_found")),
+        ("getInviteCode", "/invite-code", problem(409, "personal_group_restricted")),
+    ],
+)
+async def test_a_refused_read_of_a_group_says_why(
+    operation: str,
+    path: str,
+    response: httpx.Response,
+    respx_mock: respx.MockRouter,
+    http_backend: HttpBackendClient,
+) -> None:
+    check_response(operation, response)
+    respx_mock.get(f"{FLAT_URL}{path}").mock(return_value=response)
+    reads: dict[str, Callable[[Actor, Id], Awaitable[object]]] = {
+        "getGroup": http_backend.get_group,
+        "getInviteCode": http_backend.get_invite_code,
+    }
+
+    with pytest.raises(BackendError) as refusal:
+        await reads[operation](ANA, FLAT_ID)
+
+    assert refusal.value.code == response.json()["code"]

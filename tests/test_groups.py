@@ -1,0 +1,232 @@
+"""Whole updates with `/group` in the private chat."""
+
+import httpx
+import pytest
+from aiogram import Bot
+from aiogram.utils.formatting import sizeof
+
+from tests.harness.backend import (
+    CASH,
+    FLAT_GROUP,
+    PERSONAL_GROUP_ID,
+    FakeBackend,
+    Write,
+    group,
+    new_group,
+    problem,
+)
+from tests.harness.logs import LogOutput
+from tests.harness.telegram import FakeTelegram
+from tests.harness.updates import send, sent
+
+pytestmark = pytest.mark.usefixtures("started_bot")
+
+
+async def test_a_new_group_gets_a_reply_with_its_join_link(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
+) -> None:
+    backend.answer_new_group(new_group("Lisbon trip"))
+    backend.answer_invite_code("Zx9_q-Trip")
+
+    await send("/group new Lisbon trip", bot, backend)
+
+    assert backend.calls == ["createGroup", "getInviteCode"]
+    assert backend.writes == [Write({"name": "Lisbon trip"}, "tg:5550001:7")]
+    [reply] = sent(telegram)
+    assert reply.text == (
+        "Lisbon trip is ready. Share this link to invite people:"
+        " https://t.me/kitty_test_bot?start=Zx9_q-Trip"
+    )
+    assert logs.getvalue() == ""
+
+
+@pytest.mark.parametrize(
+    ("text", "refusal", "reply_text"),
+    [
+        pytest.param(
+            "/group new Personal",
+            problem(422, "validation_failed", {"name": "name_reserved"}),
+            "The name Personal is reserved for your Personal Group. Choose another name.",
+            id="reserved",
+        ),
+        pytest.param(
+            "/group new 🏠🏠",
+            problem(422, "validation_failed", {"name": "name_invalid"}),
+            "A Group name needs a letter or digit, and at most 64 characters.",
+            id="invalid",
+        ),
+        pytest.param(
+            "/group new Lisbon trip",
+            problem(409, "limit_reached", limit="user_groups"),
+            "You can be in at most 50 Groups, so this one wasn't made.",
+            id="limit",
+        ),
+    ],
+)
+async def test_a_new_group_that_the_backend_refuses_says_what_went_wrong(
+    text: str,
+    refusal: httpx.Response,
+    reply_text: str,
+    bot: Bot,
+    telegram: FakeTelegram,
+    backend: FakeBackend,
+    logs: LogOutput,
+) -> None:
+    backend.refuse_new_group(refusal)
+
+    await send(text, bot, backend)
+
+    assert backend.calls == ["createGroup"]
+    [reply] = sent(telegram)
+    assert reply.text == reply_text
+    assert logs.getvalue() == ""
+
+
+async def test_a_new_group_without_its_invite_code_is_ready_all_the_same(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
+) -> None:
+    backend.answer_new_group(new_group("Lisbon trip"))
+    backend.refuse_invite_code(problem(404, "not_found"))
+
+    await send("/group new Lisbon trip", bot, backend)
+
+    [reply] = sent(telegram)
+    assert reply.text == (
+        "Lisbon trip is ready, but its join link didn't load. Send /group invite to see it."
+    )
+    assert logs.messages("WARNING") == ["The Invite code of a new Group didn't load"]
+    assert '"backend_code": "not_found"' in logs.getvalue()
+
+
+# Two Groups can have the same name, so sending the command again could make a second one.
+async def test_a_new_group_that_the_backend_may_have_made_asks_to_check_first(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
+) -> None:
+    backend.stop_answering()
+
+    await send("/group new Lisbon trip", bot, backend)
+
+    assert backend.calls == ["createGroup"]
+    [reply] = sent(telegram)
+    assert reply.text == (
+        "I couldn't confirm that this Group was made. Check /group before you send it again."
+    )
+    assert logs.messages("WARNING") == ["A command failed"]
+
+
+async def test_a_new_group_that_fails_for_another_reason_gets_the_short_error(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    backend.refuse_new_group(problem(400, "invalid_request"))
+
+    await send("/group new Lisbon trip", bot, backend)
+
+    [reply] = sent(telegram)
+    assert reply.text == "Something went wrong on our side. Please send your command again shortly."
+
+
+LISBON_GROUP = FLAT_GROUP | {"id": "01890a5d-ac96-774b-bcce-b302099a8070", "name": "Lisbon trip"}
+
+
+@pytest.mark.parametrize(
+    ("chat_title", "last_line"),
+    [("Flatmates", "Linked chat: Flatmates"), (None, "This Group has no linked chat.")],
+)
+async def test_group_shows_the_members_and_the_linked_chat(
+    chat_title: str | None,
+    last_line: str,
+    bot: Bot,
+    telegram: FakeTelegram,
+    backend: FakeBackend,
+) -> None:
+    backend.answer_directory(CASH, more_groups=[FLAT_GROUP])
+    backend.answer_group(group("Flat 3B", placeholders=["Dad"], chat_title=chat_title))
+
+    await send("/group", bot, backend)
+
+    assert backend.calls == ["getDirectory", "getGroup"]
+    [reply] = sent(telegram)
+    assert reply.text == (
+        f"Flat 3B\n\nAna\nBen (Group owner)\nDad (Placeholder Member)\n\n{last_line}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "name", "group_id"),
+    [
+        ("/group in:lisbon", "Lisbon trip", str(LISBON_GROUP["id"])),
+        ("/group in:personal", "Personal", PERSONAL_GROUP_ID),
+    ],
+)
+async def test_group_shows_the_group_that_in_names(
+    text: str,
+    name: str,
+    group_id: str,
+    bot: Bot,
+    telegram: FakeTelegram,
+    backend: FakeBackend,
+) -> None:
+    backend.answer_directory(CASH, more_groups=[FLAT_GROUP, LISBON_GROUP])
+    backend.answer_group(group(name, group_id=group_id))
+
+    await send(text, bot, backend)
+
+    [reply] = sent(telegram)
+    assert reply.text.startswith(f"{name}\n")
+
+
+async def test_group_lists_the_groups_of_a_user_with_several(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    backend.answer_directory(CASH, more_groups=[FLAT_GROUP, LISBON_GROUP])
+
+    await send("/group", bot, backend)
+
+    assert backend.calls == ["getDirectory"]
+    [reply] = sent(telegram)
+    assert reply.text.startswith(
+        "You are in more than one Group: Flat 3B and Lisbon trip."
+        " Name one with in:, such as in:flat-3b.\n\n"
+    )
+
+
+async def test_group_shows_a_user_with_no_group_how_to_make_one(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    await send("/group", bot, backend)
+
+    assert backend.calls == ["getDirectory"]
+    [reply] = sent(telegram)
+    assert reply.text.startswith(
+        "You have no Group besides your Personal Group. Make one with /group new <name>.\n\n"
+    )
+
+
+async def test_an_action_that_does_not_work_yet_gets_the_usage_reply(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    await send("/group leave", bot, backend)
+
+    assert backend.calls == []
+    [reply] = sent(telegram)
+    assert reply.text == (
+        '"leave" is not something /group does. Its action is new.\n\n'
+        "Usage:\n/group [in:]\n/group new <name>\n"
+        "Example: /group new Lisbon trip"
+    )
+
+
+@pytest.mark.parametrize("letter", ["x", "\N{MONEY BAG}"])
+async def test_the_largest_group_still_fits_in_one_message(
+    letter: str, bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    """A Group can have 50 Members. Telegram counts a money bag as two characters."""
+    placeholders = [f"{number} {letter * 61}" for number in range(10, 58)]
+    backend.answer_directory(CASH, more_groups=[FLAT_GROUP])
+    backend.answer_group(group("x" * 64, placeholders=placeholders, chat_title=letter * 128))
+
+    await send("/group", bot, backend)
+
+    [reply] = sent(telegram)
+    assert sizeof(reply.text) <= 4096
+    assert all(f"\n{number} {letter}" in reply.text for number in range(10, 58))

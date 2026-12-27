@@ -21,6 +21,8 @@ from kitty_bot.drafts import (
     CommandProblemKind,
     DraftProblem,
     ExpenseDraft,
+    GroupAction,
+    GroupDraft,
     IncomeDraft,
     SplitDraft,
     TimezoneDraft,
@@ -95,6 +97,18 @@ def parse_account(text: str, actions: Sequence[str]) -> AccountDraft:
         account=account,
         new_name=new_name,
         opening_balance=opening_balance,
+        problems=arguments.problems(),
+    )
+
+
+def parse_group(text: str, actions: Sequence[str]) -> GroupDraft:
+    makes_one = Arguments(text).action(actions) == GroupAction.NEW
+    # A new Group is not in another one, so there `in:` is a problem.
+    arguments = Arguments(text, keys=() if makes_one else ("in",))
+    return GroupDraft(
+        action=arguments.action(actions),
+        group=None if makes_one else arguments.option("in"),
+        new_name=arguments.rest() if makes_one else None,
         problems=arguments.problems(),
     )
 

@@ -1,5 +1,8 @@
 """Cuts a text to a length that Telegram allows. Telegram counts in UTF-16 code units."""
 
+# The longest text of one message.
+MOST_MESSAGE_UNITS = 4096
+
 
 def first_units(text: str, units: int) -> str:
     """Give the start of a text, at most this long."""

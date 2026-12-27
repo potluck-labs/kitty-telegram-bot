@@ -30,12 +30,14 @@ from kitty_bot.actors import actor_of
 from kitty_bot.backend import BackendClient, BackendError
 from kitty_bot.command_call import CommandCall, Reply
 from kitty_bot.commands import match_command
-from kitty_bot.drafts import AccountAction, CommandDraft
+from kitty_bot.drafts import AccountAction, CommandDraft, GroupAction
 from kitty_bot.expense import record_expense, say_that_shared_expenses_wait
+from kitty_bot.groups import make_group, show_group
 from kitty_bot.income import record_income
 from kitty_bot.parser import (
     parse_account,
     parse_expense,
+    parse_group,
     parse_income,
     parse_timezone,
     parse_transfer,
@@ -176,6 +178,15 @@ COMMANDS: tuple[Command, ...] = (
             AccountAction.CLOSE: Action(close_account, Usage("<name>", "revolut")),
             AccountAction.REOPEN: Action(reopen_account, Usage("<name>", "revolut")),
             AccountAction.DELETE: Action(delete_account, Usage("<name>", "credit-card")),
+        },
+    ),
+    Command(
+        "group",
+        "See a Group, or make one",
+        parse_group,
+        {
+            None: Action(show_group, Usage("[in:]", "in:flat-3b")),
+            GroupAction.NEW: Action(make_group, Usage("<name>", "Lisbon trip")),
         },
     ),
     Command(

@@ -95,14 +95,13 @@ def find_member(group: DirectoryGroup, name: str) -> DirectoryMember | DraftProb
 def choose_group(
     directory: Directory, name: str | None, members: Iterable[str] = ()
 ) -> DirectoryGroup | DraftProblem:
-    """Choose the Group that a command in the private chat goes to.
+    """Choose the Group that a command in the private chat records in.
 
     `name` is what `in:` names. `members` has each Member that the command names, as typed. A
     Group that `in:` names can lack some of them, and then `find_member` gives the problem.
     """
     if name is not None:
-        matches = _by_key_or_prefix(name, directory.groups)
-        return _only_one(name, matches, directory.groups, NameProblemKind.UNKNOWN_GROUP)
+        return _find_group(directory, name)
 
     typed_names = [name for name in dict.fromkeys(members) if not _is_me(name)]
     for typed_name in typed_names:
@@ -136,6 +135,28 @@ def choose_group(
             if any(_members_named(typed_name, group) for typed_name in typed_names)
         ]
     return DraftProblem(kind=kind, input=", ".join(typed_names), candidates=_names(candidates))
+
+
+def choose_group_to_manage(directory: Directory, name: str | None) -> DirectoryGroup | DraftProblem:
+    """Choose the Group that `/group` or `/member` in the private chat is about.
+
+    `name` is what `in:` names. Unlike `choose_group`, this never falls back to the Personal Group.
+    """
+    if name is not None:
+        return _find_group(directory, name)
+    groups = [group for group in directory.groups if not group.is_personal]
+    if not groups:
+        return DraftProblem(kind=NameProblemKind.ONLY_PERSONAL_GROUP, input="")
+    if len(groups) > 1:
+        return DraftProblem(
+            kind=NameProblemKind.SEVERAL_GROUPS, input="", candidates=_names(groups)
+        )
+    return groups[0]
+
+
+def _find_group(directory: Directory, name: str) -> DirectoryGroup | DraftProblem:
+    matches = _by_key_or_prefix(name, directory.groups)
+    return _only_one(name, matches, directory.groups, NameProblemKind.UNKNOWN_GROUP)
 
 
 def _find_account(

@@ -29,14 +29,18 @@ from tests.harness.backend import (
     BENS_FLAT_MEMBER_ID,
     CHANGED_TIME_ZONE,
     FLAT_GROUP,
+    FLAT_GROUP_ID,
     account,
     answer,
     category,
     created_account,
+    created_group,
     created_transaction,
     directory,
     expense,
     income,
+    invite_code,
+    new_group,
     problem,
     transfer,
     untracked_money,
@@ -132,6 +136,10 @@ MILL = FLAT_GROUP | {
 }
 
 
+INVITE_CODE_PATH = f"/v1/groups/{FLAT_GROUP_ID}/invite-code"
+INVITE_CODE = "Qz4_geheim-Einladung"
+
+
 class Command(NamedTuple):
     text: str
     # The operation that makes the change, and its answer when it works.
@@ -144,6 +152,9 @@ COMMANDS = {
         "/account new Honigtopf -72640.58",
         "createAccount",
         created_account(account("Honigtopf", -7264058)),
+    ),
+    "/group new": Command(
+        "/group new Bootstour", "createGroup", created_group(new_group("Bootstour"))
     ),
     "/timezone": Command("/timezone reykjavik", "setTimeZone", CHANGED_TIME_ZONE),
     "/expense": Command(
@@ -192,6 +203,8 @@ PRIVATE_VALUES = {
     "Group": "Windmuehle",
     "Category": "Knoblauch",
     "new Account": "Honigtopf",
+    "new Group": "Bootstour",
+    "Invite code": INVITE_CODE,
     "Account": "Sparstrumpf",
     "other Account": "Keksdose",
     "Merchant": "Quarkhaus",
@@ -235,6 +248,7 @@ def backend_api() -> Iterator[respx.MockRouter]:
     with respx.mock(base_url=BACKEND_URL, assert_all_called=False) as router:
         router.get("/health").mock(return_value=answer(200))
         router.get("/v1/me/directory").mock(return_value=known)
+        router.get(INVITE_CODE_PATH).mock(return_value=invite_code(INVITE_CODE))
         yield router
 
 
@@ -298,9 +312,38 @@ async def test_no_log_line_about_recording_holds_a_private_value(
         assert draft is not None
         handled += [json.dumps(update), draft.model_dump_json()]
 
-    # The bot had every value in its hands, and it reached the code that logs.
-    assert private_values_in("\n".join(handled)) == set(PRIVATE_VALUES)
+    # The bot had every value in its hands, and it reached the code that logs. The Invite code comes
+    # only in an answer of the backend.
+    assert private_values_in("\n".join(handled)) == set(PRIVATE_VALUES) - {"Invite code"}
     assert logs.messages("WARNING") == warnings_of_each * len(COMMANDS)
+    assert_holds_no_private_value(logs.getvalue())
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        pytest.param(answer(200, {"code": f"{INVITE_CODE}!"}), id="a code outside the contract"),
+        pytest.param(answer(404, {"you_sent": INVITE_CODE}), id="an unreadable refusal"),
+    ],
+)
+async def test_no_log_line_about_an_invite_code_that_does_not_load_holds_it(
+    response: httpx.Response,
+    backend_api: respx.MockRouter,
+    bot: Bot,
+    telegram: FakeTelegram,
+    http_backend: HttpBackendClient,
+    logs: LogOutput,
+) -> None:
+    telegram.answer(SendMessage, Message.model_validate(message(None)))
+    command = COMMANDS["/group new"]
+    backend_api.post("/v1/groups").mock(return_value=command.done)
+    code = backend_api.get(INVITE_CODE_PATH).mock(return_value=response)
+    dispatcher = build_dispatcher(frozenset({ZELDA_ID}), http_backend)
+
+    await dispatcher.feed_update(bot, Update.model_validate(update_of(command)))
+
+    assert code.called
+    assert logs.messages("WARNING") == ["The Invite code of a new Group didn't load"]
     assert_holds_no_private_value(logs.getvalue())
 
 
