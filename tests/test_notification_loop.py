@@ -52,9 +52,16 @@ NEVER_OPENED = TelegramForbiddenError(
 CHAT_GONE = TelegramBadRequest(TO_ZELDA, "Bad Request: chat not found")
 SERVER_ERROR = TelegramServerError(TO_ZELDA, "Internal Server Error for Zeldamina")
 NO_ANSWER = TelegramNetworkError(TO_ZELDA, "Request timeout error for Zeldamina")
-TOO_FAST = TelegramRetryAfter(TO_ZELDA, "Too Many Requests: retry after 5", retry_after=5)
 MIGRATED = TelegramMigrateToChat(TO_ZELDA, "Bad Request: upgraded", migrate_to_chat_id=-100735)
 WRONG_TOKEN = TelegramUnauthorizedError(TO_ZELDA, "Unauthorized")
+
+NO_BACKEND = BackendError("the backend gave no readable answer")
+
+
+def too_fast(seconds: int) -> TelegramRetryAfter:
+    """What aiogram raises when Telegram asks the bot to wait this long."""
+    return TelegramRetryAfter(TO_ZELDA, "Too Many Requests for Zeldamina", retry_after=seconds)
+
 
 pytestmark = pytest.mark.usefixtures("started_bot")
 
@@ -196,7 +203,6 @@ async def test_a_recipient_whom_telegram_refuses_is_unreachable_and_holds_up_no_
     [
         pytest.param(SERVER_ERROR, id="server error"),
         pytest.param(NO_ANSWER, id="no answer"),
-        pytest.param(TOO_FAST, id="too fast"),
     ],
 )
 async def test_a_message_that_telegram_does_not_take_now_is_sent_again(
@@ -218,6 +224,37 @@ async def test_a_message_that_telegram_does_not_take_now_is_sent_again(
 
     assert sent(telegram) == [(ANA, "Ben joined Flat 3B")] * 3
     assert backend.acks == [(to_ana["id"], "delivered")]
+
+
+async def test_a_chat_waits_as_long_as_telegram_says_and_holds_up_no_one(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, hand_time: TimeByHand
+) -> None:
+    to_chat, to_ana, to_ben = (
+        member_joined(chat=CHAT_ID),
+        member_joined(user=ANA),
+        member_joined(user=BEN),
+    )
+    backend.queue_notifications(to_chat, to_ana)
+    telegram.fail_sends(CHAT_ID, too_fast(40), too_fast(7))
+
+    async with running_loop(bot, backend, hand_time):
+        await hand_time.move(2)
+        assert backend.acks == [(to_ana["id"], "delivered")]
+        backend.queue_notifications(to_ben)
+        await hand_time.move(2)
+        await hand_time.move(2)
+        assert backend.acks == [(to_ana["id"], "delivered"), (to_ben["id"], "delivered")]
+
+        await hand_time.move(33.9)
+        assert [chat for chat, _ in sent(telegram)].count(CHAT_ID) == 1
+        await hand_time.move(0.1)
+        assert [chat for chat, _ in sent(telegram)].count(CHAT_ID) == 2
+        await hand_time.move(6.9)
+        assert [chat for chat, _ in sent(telegram)].count(CHAT_ID) == 2
+        await hand_time.move(0.1)
+
+    assert [chat for chat, _ in sent(telegram)].count(CHAT_ID) == 3
+    assert backend.acks[-1] == (to_chat["id"], "delivered")
 
 
 @pytest.mark.parametrize(

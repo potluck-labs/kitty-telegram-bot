@@ -243,10 +243,13 @@ class NotificationLoop:
                         extra={"notification_type": held.notification.type},
                     )
                     return Result.delivered
-                # A pull can renew the lease during the pause.
-                if not await self._pause(pause) or self._clock() >= held.leased_until:
+                if isinstance(error, TelegramRetryAfter):
+                    wait: float = error.retry_after
+                else:
+                    wait, pause = pause, min(pause * 2, _LONGEST_PAUSE_SECONDS)
+                # A pull can renew the lease during the wait.
+                if not await self._pause(wait) or self._clock() >= held.leased_until:
                     raise
-                pause = min(pause * 2, _LONGEST_PAUSE_SECONDS)
             else:
                 return Result.delivered
 
