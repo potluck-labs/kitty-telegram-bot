@@ -7,7 +7,7 @@ from uuid import NAMESPACE_OID, uuid5
 from zoneinfo import ZoneInfo
 
 import httpx
-from pydantic import TypeAdapter
+from pydantic import SecretStr, TypeAdapter
 
 from kitty_bot.backend import (
     Actor,
@@ -20,8 +20,12 @@ from kitty_bot.backend import (
 )
 from kitty_bot.channel_api.models import (
     Account,
+    CreatedGroup,
+    CreateGroupRequest,
     Directory,
+    Group,
     Id,
+    InviteCode,
     PrivacyNotice,
     Transaction,
     TransactionRequest,
@@ -290,6 +294,47 @@ def created_transaction(item: dict[str, object]) -> httpx.Response:
     return response
 
 
+def group(
+    name: str,
+    *,
+    placeholders: Sequence[str] = (),
+    chat_title: str | None = None,
+    group_id: str = FLAT_GROUP_ID,
+) -> dict[str, object]:
+    """Build a Group of Ben, who is its Group owner, and Ana, as `getGroup` answers it."""
+    return {
+        "id": group_id,
+        "name": name,
+        "is_personal": False,
+        "owner_member_id": BENS_FLAT_MEMBER_ID,
+        "members": [
+            {"id": ANAS_FLAT_MEMBER_ID, "name": "Ana", "is_placeholder": False},
+            {"id": BENS_FLAT_MEMBER_ID, "name": "Ben", "is_placeholder": False},
+            *(
+                {"id": str(uuid5(NAMESPACE_OID, member)), "name": member, "is_placeholder": True}
+                for member in placeholders
+            ),
+        ],
+        "chat": {"chat_id": "-1001234567890", "title": chat_title} if chat_title else None,
+    }
+
+
+def new_group(name: str) -> dict[str, object]:
+    """Build a Group that Ana just made. She is its Group owner and its only Member."""
+    ana = {"id": ANAS_FLAT_MEMBER_ID, "name": "Ana", "is_placeholder": False}
+    return group(name) | {"owner_member_id": ANAS_FLAT_MEMBER_ID, "members": [ana]}
+
+
+def created_group(item: dict[str, object]) -> httpx.Response:
+    """Build the answer to `createGroup`. `new_group()` makes the item."""
+    return answer(201, item | {"name_from_fallback": False})
+
+
+def invite_code(code: str) -> httpx.Response:
+    """Build the answer to `getInviteCode`."""
+    return answer(200, {"code": code})
+
+
 def problem(
     status: int,
     code: str,
@@ -347,6 +392,10 @@ class FakeBackend:
         self.answer_account_reopen(account("Bank", 0))
         self.answer_default_account(account("Bank", 15000, is_default=True))
         self.answer_transaction(income(account("Bank", 0)))
+        self._groups: dict[str, Group] = {}
+        self._group_error: Refusal | None = None
+        self.answer_new_group(new_group("Flat 3B"))
+        self.answer_invite_code("x7Kq_2-mPz")
         self.answer_health(document()["info"]["version"])
         self.answer_privacy_notice(1, "# Privacy")
 
@@ -446,6 +495,36 @@ class FakeBackend:
         check_response("getDirectory", response)
         self._directory = Directory.model_validate_json(response.content)
 
+    def answer_group(self, item: dict[str, object]) -> None:
+        """Answer `getGroup` for the id of this Group. `group()` makes the item."""
+        response = answer(200, item)
+        check_response("getGroup", response)
+        self._groups[str(item["id"])] = Group.model_validate_json(response.content)
+
+    def refuse_group(self, response: httpx.Response) -> None:
+        check_response("getGroup", response)
+        self._group_error = failure(response)
+
+    def answer_new_group(self, item: dict[str, object]) -> None:
+        response = created_group(item)
+        check_response("createGroup", response)
+        self._new_group: CreatedGroup | Refusal = CreatedGroup.model_validate_json(response.content)
+
+    def refuse_new_group(self, response: httpx.Response) -> None:
+        check_response("createGroup", response)
+        self._new_group = failure(response)
+
+    def answer_invite_code(self, code: str, group_id: str = FLAT_GROUP_ID) -> None:
+        """Answer `getInviteCode` for the id of this Group alone."""
+        response = invite_code(code)
+        check_response("getInviteCode", response)
+        parsed = InviteCode.model_validate_json(response.content)
+        self._invite_codes: dict[str, SecretStr] | Refusal = {group_id: SecretStr(parsed.code.root)}
+
+    def refuse_invite_code(self, response: httpx.Response) -> None:
+        check_response("getInviteCode", response)
+        self._invite_codes = failure(response)
+
     def refuse_sign_up(self, response: httpx.Response) -> None:
         check_response("createUser", response)
         self._sign_up_error = failure(response)
@@ -470,6 +549,7 @@ class FakeBackend:
         self._default_account = self._transaction = no_answer
         self._sign_up_error = self._acceptance_error = self._time_zone_error = no_answer
         self._deletion_error = no_answer
+        self._new_group = self._group_error = self._invite_codes = no_answer
 
     async def get_health(self) -> Health:
         self.calls.append("getHealth")
@@ -588,3 +668,28 @@ class FakeBackend:
         if isinstance(self._transaction, Exception):
             raise self._transaction
         return self._transaction
+
+    async def create_group(
+        self, actor: Actor, request: CreateGroupRequest, *, idempotency_key: str
+    ) -> CreatedGroup:
+        self.calls.append("createGroup")
+        self.writes.append(Write(request.model_dump(mode="json"), idempotency_key))
+        if isinstance(self._new_group, Exception):
+            raise self._new_group
+        return self._new_group
+
+    async def get_group(self, actor: Actor, group_id: Id) -> Group:
+        self.calls.append("getGroup")
+        if self._group_error is not None:
+            raise self._group_error
+        if str(group_id.root) not in self._groups:
+            raise failure(problem(404, "not_found"))
+        return self._groups[str(group_id.root)]
+
+    async def get_invite_code(self, actor: Actor, group_id: Id) -> SecretStr:
+        self.calls.append("getInviteCode")
+        if isinstance(self._invite_codes, Exception):
+            raise self._invite_codes
+        if str(group_id.root) not in self._invite_codes:
+            raise failure(problem(404, "not_found"))
+        return self._invite_codes[str(group_id.root)]

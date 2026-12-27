@@ -7,15 +7,19 @@ from dataclasses import dataclass, field
 from typing import NamedTuple, Protocol, Self
 
 import httpx
-from pydantic import BaseModel, TypeAdapter, ValidationError
+from pydantic import BaseModel, SecretStr, TypeAdapter, ValidationError
 
 from kitty_bot.channel_api.models import (
     AcceptNoticeRequest,
     Account,
     CreateAccountRequest,
+    CreatedGroup,
+    CreateGroupRequest,
     CreateUserRequest,
     Directory,
+    Group,
     Id,
+    InviteCode,
     NoticeVersion,
     PrivacyNotice,
     Problem,
@@ -168,6 +172,14 @@ class BackendClient(Protocol):
     async def create_transaction(
         self, actor: Actor, request: TransactionRequest, *, idempotency_key: str
     ) -> Transaction: ...
+
+    async def create_group(
+        self, actor: Actor, request: CreateGroupRequest, *, idempotency_key: str
+    ) -> CreatedGroup: ...
+
+    async def get_group(self, actor: Actor, group_id: Id) -> Group: ...
+
+    async def get_invite_code(self, actor: Actor, group_id: Id) -> SecretStr: ...
 
 
 class _ChannelApiKey(httpx.Auth):
@@ -342,6 +354,26 @@ class HttpBackendClient:
             "POST", "/v1/transactions", request, actor, idempotency_key, expected_status=201
         )
         return _parse(Transaction, response)
+
+    async def create_group(
+        self, actor: Actor, request: CreateGroupRequest, *, idempotency_key: str
+    ) -> CreatedGroup:
+        """Make a Group with a name, or one for a chat. The sender is its only Member."""
+        response = await self._write(
+            "POST", "/v1/groups", request, actor, idempotency_key, expected_status=201
+        )
+        return _parse(CreatedGroup, response)
+
+    async def get_group(self, actor: Actor, group_id: Id) -> Group:
+        """Read a Group of the User with its current Members and its linked chat."""
+        return await self._read(Group, f"/v1/groups/{group_id.root}", headers=_actor_headers(actor))
+
+    async def get_invite_code(self, actor: Actor, group_id: Id) -> SecretStr:
+        """Read the Invite code of a Group. It lets anyone in, so its `repr` hides it."""
+        answer = await self._read(
+            InviteCode, f"/v1/groups/{group_id.root}/invite-code", headers=_actor_headers(actor)
+        )
+        return SecretStr(answer.code.root)
 
     async def _read[T](
         self,
