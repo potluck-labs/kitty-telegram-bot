@@ -81,7 +81,9 @@ async def test_an_edited_command_that_names_another_bot_leaves_no_trace(
 
 
 @pytest.mark.parametrize("kind", ["group", "supergroup"])
-@pytest.mark.parametrize("command", ["/expense", "/transfer", "/income", "/account", "/timezone"])
+@pytest.mark.parametrize(
+    "command", ["/expense", "/transfer", "/income", "/account", "/timezone", "/start"]
+)
 async def test_an_edited_command_that_the_bot_answers_in_a_group_chat_gets_the_reply(
     command: str,
     kind: str,
@@ -95,7 +97,9 @@ async def test_an_edited_command_that_the_bot_answers_in_a_group_chat_gets_the_r
     assert_only_the_reply(telegram, backend, logs, chat_id=-1001234567890)
 
 
-@pytest.mark.parametrize("text", ["/roll 12", "/roll@kitty_test_bot 12", "/roll"])
+@pytest.mark.parametrize(
+    "text", ["/roll 12", "/roll@kitty_test_bot 12", "/roll", "/start x7Kq_2-mPz"]
+)
 async def test_an_edited_command_that_does_nothing_in_a_group_chat_leaves_no_trace(
     text: str, bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
 ) -> None:

@@ -59,6 +59,10 @@ class NameProblemKind(StrEnum):
     # The input is the Members that the command names, and the candidates are Groups.
     NO_GROUP_HAS_ALL = "no_group_has_all"
     SEVERAL_GROUPS_HAVE_ALL = "several_groups_have_all"
+    # These two are about a command that manages a Group and names none, so the input is empty. The
+    # candidates of the first are the Groups besides the Personal Group.
+    SEVERAL_GROUPS = "several_groups"
+    ONLY_PERSONAL_GROUP = "only_personal_group"
     # Someone typed `+01:00` instead of a time zone.
     UTC_OFFSET = "utc_offset"
 
@@ -189,6 +193,20 @@ class TimezoneDraft(CommandDraft):
 
     command: Literal["timezone"] = "timezone"
     zone: str | None = None
+
+
+class GroupAction(StrEnum):
+    NEW = "new"
+
+
+class GroupDraft(CommandDraft):
+    """Without an action and without problems, the command asks to see a Group."""
+
+    command: Literal["group"] = "group"
+    action: GroupAction | None = None
+    # A Group that exists. `new_name` is a name to give, so nothing looks it up.
+    group: str | None = None
+    new_name: str | None = None
 
 
 def required[T](argument: T | None) -> T:

@@ -29,13 +29,16 @@ from kitty_bot.accounts import (
 from kitty_bot.actors import actor_of
 from kitty_bot.backend import BackendClient, BackendError
 from kitty_bot.command_call import CommandCall, Reply
-from kitty_bot.commands import match_command
-from kitty_bot.drafts import AccountAction, CommandDraft
+from kitty_bot.commands import command_name, text_after_command
+from kitty_bot.drafts import AccountAction, CommandDraft, GroupAction
 from kitty_bot.expense import record_expense, say_that_shared_expenses_wait
+from kitty_bot.group_chats import is_in_group_chat
+from kitty_bot.groups import make_group, show_group
 from kitty_bot.income import record_income
 from kitty_bot.parser import (
     parse_account,
     parse_expense,
+    parse_group,
     parse_income,
     parse_timezone,
     parse_transfer,
@@ -117,7 +120,8 @@ class Command:
 
 # A ticket that makes a command or an action work adds it here, and nowhere else. The menus and the
 # reply to `/start` show this list, in this order, so it must never name a command that doesn't
-# work yet. The first handler drops every command in a group chat that isn't here (ADR 0008).
+# work yet. The first handler drops every other command in a group chat (ADR 0008), except `/start`,
+# which start_in_group_chat.py answers.
 COMMANDS: tuple[Command, ...] = (
     Command(
         "expense",
@@ -179,6 +183,15 @@ COMMANDS: tuple[Command, ...] = (
         },
     ),
     Command(
+        "group",
+        "See a Group, or make one",
+        parse_group,
+        {
+            None: Action(show_group, Usage("[in:]", "in:flat-3b")),
+            GroupAction.NEW: Action(make_group, Usage("<name>", "Lisbon trip")),
+        },
+    ),
+    Command(
         "timezone",
         "See or change your time zone",
         parse_timezone,
@@ -199,11 +212,11 @@ def list_commands(commands: Iterable[Command]) -> str:
     return "\n".join(["These commands work:", "", *lines])
 
 
-_CHATS: dict[str, Chats] = {
-    ChatType.PRIVATE: Chats.PRIVATE,
-    ChatType.GROUP: Chats.GROUP,
-    ChatType.SUPERGROUP: Chats.GROUP,
-}
+def _chat_of(message: Message) -> Chats | None:
+    """Say which kind of chat the message is in, or give `None` for a channel."""
+    if message.chat.type == ChatType.PRIVATE:
+        return Chats.PRIVATE
+    return Chats.GROUP if is_in_group_chat(message) else None
 
 
 def read_command(message: Message, commands: Iterable[Command]) -> dict[str, Any]:
@@ -211,13 +224,12 @@ def read_command(message: Message, commands: Iterable[Command]) -> dict[str, Any
 
     Any other message gives an empty dict, which aiogram takes as "not for this handler".
     """
-    text = message.text or ""
-    typed = match_command(text)
-    chat = _CHATS.get(message.chat.type)
-    command = next((each for each in commands if typed and typed[1] == each.name), None)
-    if typed is None or chat is None or command is None:
+    name = command_name(message)
+    chat = _chat_of(message)
+    command = next((each for each in commands if each.name == name), None)
+    if chat is None or command is None:
         return {}
-    return {"draft": command.read(text[typed.end() :]), "command": command, "chat": chat}
+    return {"draft": command.read(text_after_command(message)), "command": command, "chat": chat}
 
 
 def commands_router() -> Router:

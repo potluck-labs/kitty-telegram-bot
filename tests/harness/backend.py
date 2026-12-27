@@ -7,7 +7,7 @@ from uuid import NAMESPACE_OID, uuid5
 from zoneinfo import ZoneInfo
 
 import httpx
-from pydantic import TypeAdapter
+from pydantic import SecretStr, TypeAdapter
 
 from kitty_bot.backend import (
     Actor,
@@ -20,8 +20,14 @@ from kitty_bot.backend import (
 )
 from kitty_bot.channel_api.models import (
     Account,
+    ChatLink,
+    CreatedGroup,
+    CreateGroupRequest,
     Directory,
+    Group,
     Id,
+    InviteCode,
+    Membership,
     PrivacyNotice,
     Transaction,
     TransactionRequest,
@@ -55,6 +61,8 @@ ANAS_MEMBER_ID = "01890a5d-ac96-774b-bcce-b302099a8059"
 
 
 FLAT_GROUP_ID = "01890a5d-ac96-774b-bcce-b302099a8060"
+# The Telegram chat of the Group, as the backend knows it.
+CHAT_ID = "-1001234567890"
 ANAS_FLAT_MEMBER_ID = "01890a5d-ac96-774b-bcce-b302099a8061"
 BENS_FLAT_MEMBER_ID = "01890a5d-ac96-774b-bcce-b302099a8062"
 
@@ -290,6 +298,52 @@ def created_transaction(item: dict[str, object]) -> httpx.Response:
     return response
 
 
+def group(
+    name: str,
+    *,
+    placeholders: Sequence[str] = (),
+    chat_title: str | None = None,
+    group_id: str = FLAT_GROUP_ID,
+) -> dict[str, object]:
+    """Build a Group of Ben, who is its Group owner, and Ana, as `getGroup` answers it."""
+    return {
+        "id": group_id,
+        "name": name,
+        "is_personal": False,
+        "owner_member_id": BENS_FLAT_MEMBER_ID,
+        "members": [
+            {"id": ANAS_FLAT_MEMBER_ID, "name": "Ana", "is_placeholder": False},
+            {"id": BENS_FLAT_MEMBER_ID, "name": "Ben", "is_placeholder": False},
+            *(
+                {"id": str(uuid5(NAMESPACE_OID, member)), "name": member, "is_placeholder": True}
+                for member in placeholders
+            ),
+        ],
+        "chat": {"chat_id": CHAT_ID, "title": chat_title} if chat_title else None,
+    }
+
+
+def new_group(name: str) -> dict[str, object]:
+    """Build a Group that Ana just made. She is its Group owner and its only Member."""
+    ana = {"id": ANAS_FLAT_MEMBER_ID, "name": "Ana", "is_placeholder": False}
+    return group(name) | {"owner_member_id": ANAS_FLAT_MEMBER_ID, "members": [ana]}
+
+
+def created_group(item: dict[str, object], *, name_from_fallback: bool = False) -> httpx.Response:
+    """Build the answer to `createGroup`. `new_group()` makes the item."""
+    return answer(201, item | {"name_from_fallback": name_from_fallback})
+
+
+def chat_link(group_name: str) -> httpx.Response:
+    """Build the answer to `getChat` for a chat that is linked to this Group."""
+    return answer(200, {"chat_id": CHAT_ID, "group": {"id": FLAT_GROUP_ID, "name": group_name}})
+
+
+def invite_code(code: str) -> httpx.Response:
+    """Build the answer to `getInviteCode`."""
+    return answer(200, {"code": code})
+
+
 def problem(
     status: int,
     code: str,
@@ -313,6 +367,19 @@ def problem(
         status,
         headers={"Kitty-API-Version": "1.2.0", "Content-Type": "application/problem+json"},
         json=body,
+    )
+
+
+def joined(group_name: str, member_name: str, *, warnings: Sequence[str] = ()) -> httpx.Response:
+    """Build the answer to `joinGroup`, for a sender who gets this name in this Group."""
+    return answer(
+        201,
+        {
+            "group": {"id": FLAT_GROUP_ID, "name": group_name},
+            "member": {"id": BENS_FLAT_MEMBER_ID, "name": member_name},
+            "claimed": False,
+            "warnings": list(warnings),
+        },
     )
 
 
@@ -347,6 +414,12 @@ class FakeBackend:
         self.answer_account_reopen(account("Bank", 0))
         self.answer_default_account(account("Bank", 15000, is_default=True))
         self.answer_transaction(income(account("Bank", 0)))
+        self._groups: dict[str, Group] = {}
+        self._group_error: Refusal | None = None
+        self.answer_chat(problem(404, "chat_not_linked"))
+        self.answer_new_group(new_group("Flat 3B"))
+        self.answer_invite_code("x7Kq_2-mPz")
+        self.answer_join("Flat 3B", "Ana")
         self.answer_health(document()["info"]["version"])
         self.answer_privacy_notice(1, "# Privacy")
 
@@ -446,6 +519,63 @@ class FakeBackend:
         check_response("getDirectory", response)
         self._directory = Directory.model_validate_json(response.content)
 
+    def answer_group(self, item: dict[str, object]) -> None:
+        """Answer `getGroup` for the id of this Group. `group()` makes the item."""
+        response = answer(200, item)
+        check_response("getGroup", response)
+        self._groups[str(item["id"])] = Group.model_validate_json(response.content)
+
+    def refuse_group(self, response: httpx.Response) -> None:
+        check_response("getGroup", response)
+        self._group_error = failure(response)
+
+    def answer_chat(self, *responses: httpx.Response) -> None:
+        """Answer `getChat` for the chat `CHAT_ID` with each of these in turn.
+
+        The last one is also the answer to every later call. `chat_link()` makes one.
+        """
+        for response in responses:
+            check_response("getChat", response)
+        self._chat_links: list[ChatLink | Refusal] = [
+            ChatLink.model_validate_json(response.content)
+            if response.is_success
+            else failure(response)
+            for response in responses
+        ]
+
+    def answer_new_group(
+        self, item: dict[str, object], *, name_from_fallback: bool = False
+    ) -> None:
+        response = created_group(item, name_from_fallback=name_from_fallback)
+        check_response("createGroup", response)
+        self._new_group: CreatedGroup | Refusal = CreatedGroup.model_validate_json(response.content)
+
+    def refuse_new_group(self, response: httpx.Response) -> None:
+        check_response("createGroup", response)
+        self._new_group = failure(response)
+
+    def answer_invite_code(self, code: str, group_id: str = FLAT_GROUP_ID) -> None:
+        """Answer `getInviteCode` for the id of this Group alone."""
+        response = invite_code(code)
+        check_response("getInviteCode", response)
+        parsed = InviteCode.model_validate_json(response.content)
+        self._invite_codes: dict[str, SecretStr] | Refusal = {group_id: SecretStr(parsed.code.root)}
+
+    def refuse_invite_code(self, response: httpx.Response) -> None:
+        check_response("getInviteCode", response)
+        self._invite_codes = failure(response)
+
+    def answer_join(
+        self, group_name: str, member_name: str, *, warnings: Sequence[str] = ()
+    ) -> None:
+        response = joined(group_name, member_name, warnings=warnings)
+        check_response("joinGroup", response)
+        self._membership: Membership | Refusal = Membership.model_validate_json(response.content)
+
+    def refuse_join(self, response: httpx.Response) -> None:
+        check_response("joinGroup", response)
+        self._membership = failure(response)
+
     def refuse_sign_up(self, response: httpx.Response) -> None:
         check_response("createUser", response)
         self._sign_up_error = failure(response)
@@ -469,7 +599,9 @@ class FakeBackend:
         self._closed_account = self._reopened_account = no_answer
         self._default_account = self._transaction = no_answer
         self._sign_up_error = self._acceptance_error = self._time_zone_error = no_answer
-        self._deletion_error = no_answer
+        self._deletion_error = self._membership = no_answer
+        self._new_group = self._group_error = self._invite_codes = no_answer
+        self._chat_links = [no_answer]
 
     async def get_health(self) -> Health:
         self.calls.append("getHealth")
@@ -588,3 +720,56 @@ class FakeBackend:
         if isinstance(self._transaction, Exception):
             raise self._transaction
         return self._transaction
+
+    async def get_chat(self, actor: Actor, chat_id: str) -> ChatLink:
+        self.calls.append("getChat")
+        assert chat_id == CHAT_ID
+        link = self._chat_links[0] if len(self._chat_links) == 1 else self._chat_links.pop(0)
+        if isinstance(link, Exception):
+            raise link
+        return link
+
+    async def create_group(
+        self, actor: Actor, request: CreateGroupRequest, *, idempotency_key: str
+    ) -> CreatedGroup:
+        self.calls.append("createGroup")
+        self.writes.append(Write(request.model_dump(mode="json"), idempotency_key))
+        if isinstance(self._new_group, Exception):
+            raise self._new_group
+        return self._new_group
+
+    async def get_group(self, actor: Actor, group_id: Id) -> Group:
+        self.calls.append("getGroup")
+        if self._group_error is not None:
+            raise self._group_error
+        if str(group_id.root) not in self._groups:
+            raise failure(problem(404, "not_found"))
+        return self._groups[str(group_id.root)]
+
+    async def get_invite_code(self, actor: Actor, group_id: Id) -> SecretStr:
+        self.calls.append("getInviteCode")
+        if isinstance(self._invite_codes, Exception):
+            raise self._invite_codes
+        if str(group_id.root) not in self._invite_codes:
+            raise failure(problem(404, "not_found"))
+        return self._invite_codes[str(group_id.root)]
+
+    async def join_group(
+        self,
+        actor: Actor,
+        *,
+        invite_code: SecretStr,
+        first_name: str,
+        last_initial: str | None,
+        idempotency_key: str,
+    ) -> Membership:
+        self.calls.append("joinGroup")
+        body: dict[str, object] = {
+            "invite_code": invite_code.get_secret_value(),
+            "first_name": first_name,
+            "last_initial": last_initial,
+        }
+        self.writes.append(Write(body, idempotency_key))
+        if isinstance(self._membership, Exception):
+            raise self._membership
+        return self._membership

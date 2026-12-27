@@ -52,6 +52,7 @@ def reply_to(text: str) -> str:
         ("/account close", "/account close <name>", "/account close revolut"),
         ("/account reopen", "/account reopen <name>", "/account reopen revolut"),
         ("/account delete", "/account delete <name>", "/account delete credit-card"),
+        ("/group new", "/group new <name>", "/group new Lisbon trip"),
     ],
 )
 def test_the_reply_ends_with_the_usage_line_and_an_example_that_works(
@@ -64,14 +65,14 @@ def test_the_reply_ends_with_the_usage_line_and_an_example_that_works(
     assert draft.problems == ()
 
 
-@pytest.mark.parametrize("command", ["/expense", "/transfer", "/income", "/timezone"])
+@pytest.mark.parametrize("command", ["/expense", "/transfer", "/income", "/group", "/timezone"])
 def test_the_usage_line_names_every_option_of_the_command(command: str) -> None:
     text = f"{command} x:1"
     draft = parse_command(text)
     assert draft is not None
     [options] = [problem.candidates for problem in draft.problems if problem.input == "x:"]
 
-    [usage] = re.findall(r"^Usage: (.*)$", usage_reply(text), re.MULTILINE)
+    _, _, usage = usage_reply(text).partition("\n\nUsage:")
 
     assert tuple(re.findall(r"\[(\w+:)\]", usage)) == options
 
@@ -130,6 +131,7 @@ Example: /account new bank 150"""
             '"from:" is not an option of this command. Its options are on: and note:.',
         ),
         ("/timezone lisbon on:today", '"on:" is not an option. This command has none.'),
+        ("/group on:today", '"on:" is not an option of this command. Its option is in:.'),
         ("/expense 12 rent at:a At:b", '"At:" is there more than once.'),
         ("/expense 12 rent from:", '"from:" has nothing after it.'),
         (
@@ -261,6 +263,17 @@ def reply_about(*problems: DraftProblem) -> str:
         ),
         (
             DraftProblem(
+                kind=NameProblemKind.SEVERAL_GROUPS, input="", candidates=("Flat 3B", "Lisbon trip")
+            ),
+            "You are in more than one Group: Flat 3B and Lisbon trip."
+            " Name one with in:, such as in:flat-3b.",
+        ),
+        (
+            DraftProblem(kind=NameProblemKind.ONLY_PERSONAL_GROUP, input=""),
+            "You have no Group besides your Personal Group. Make one with /group new <name>.",
+        ),
+        (
+            DraftProblem(
                 kind=NameProblemKind.UNKNOWN_TIME_ZONE,
                 input="lisboa",
                 candidates=("Europe/Lisbon", "Africa/Lagos"),
@@ -312,6 +325,13 @@ def test_the_reply_says_what_is_wrong_with_a_date(text: str, explanation: str) -
                 candidates=("Flat", "flat"),
             ),
             '"@ben" fits more than one Group: Flat and flat.'
+            " Their names match, so one of them needs a new name.",
+        ),
+        (
+            DraftProblem(
+                kind=NameProblemKind.SEVERAL_GROUPS, input="", candidates=("Flat", "flat")
+            ),
+            "You are in more than one Group: Flat and flat."
             " Their names match, so one of them needs a new name.",
         ),
         # `in:flat` still fits two Groups, but `in:lisbon-trip` fits one.

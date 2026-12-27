@@ -8,6 +8,7 @@ from aiogram import Bot
 from aiogram.types import InlineKeyboardMarkup, Message
 
 from kitty_bot.backend import Actor, BackendClient
+from kitty_bot.commands import command_key_of
 from kitty_bot.drafts import CommandDraft, DraftProblem
 from kitty_bot.usage import CommandUsage
 
@@ -42,7 +43,7 @@ class CommandCall[D: CommandDraft]:
     @property
     def idempotency_key(self) -> str:
         """Make the key that the contract asks for on a command."""
-        return f"tg:{self.message.chat.id}:{self.message.message_id}"
+        return command_key_of(self.message)
 
     def usage_reply(self, *problems: DraftProblem) -> str:
         """Say what is wrong with the command, and how to type it.

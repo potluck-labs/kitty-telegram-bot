@@ -21,7 +21,8 @@ from kitty_bot.match_key import as_one_word, match_key
 from kitty_bot.utf16 import cut
 
 # A Telegram message can be 4096 UTF-16 code units, and a reply that repeats all of one wouldn't
-# fit. The 20 Accounts that a User can have do fit, because that list comes only once.
+# fit. Two lists show every name, and fit because each comes only once: the 20 Accounts of a User,
+# and the 49 Groups besides the Personal Group, which are in a reply with no other problem.
 _MOST_PROBLEMS = 5
 _MOST_UNITS = 40
 _MOST_NAMES = 10
@@ -108,8 +109,9 @@ def _explain(problem: DraftProblem, usage: CommandUsage) -> str:
                 " Type a name with hyphens instead of spaces, such as eating-out."
             )
         case CommandProblemKind.UNKNOWN_OPTION if problem.candidates:
+            verb = "option is" if len(problem.candidates) == 1 else "options are"
             options = _list(problem.candidates)
-            return f"{typed} is not an option of this command. Its options are {options}."
+            return f"{typed} is not an option of this command. Its {verb} {options}."
         case CommandProblemKind.UNKNOWN_OPTION:
             return f"{typed} is not an option. This command has none."
         case CommandProblemKind.REPEATED_OPTION:
@@ -173,13 +175,20 @@ def _explain(problem: DraftProblem, usage: CommandUsage) -> str:
             return f"No Group has all of {typed}. Some of them are in {groups}."
         case NameProblemKind.SEVERAL_GROUPS_HAVE_ALL:
             names = problem.candidates
-            usable = _name_with_its_own_key(names)
-            instead = (
-                f"Name one with in:, such as in:{as_one_word(usable)}." if usable else _RENAME_ONE
-            )
-            return f"{typed} fits more than one Group: {_list(names)}. {instead}"
+            return f"{typed} fits more than one Group: {_list(names)}. {_name_one(names)}"
+        case NameProblemKind.SEVERAL_GROUPS:
+            names = problem.candidates
+            return f"You are in more than one Group: {_list_all(names, 'and')}. {_name_one(names)}"
+        case NameProblemKind.ONLY_PERSONAL_GROUP:
+            return "You have no Group besides your Personal Group. Make one with /group new <name>."
         case _:
             assert_never(problem.kind)
+
+
+def _name_one(groups: Sequence[str]) -> str:
+    """Say how to choose one of several Groups with `in:`."""
+    usable = _name_with_its_own_key(groups)
+    return f"Name one with in:, such as in:{as_one_word(usable)}." if usable else _RENAME_ONE
 
 
 def _name_with_its_own_key(names: Sequence[str]) -> str | None:

@@ -1,11 +1,14 @@
 """The privacy notice: how the bot shows it, and how a User accepts a new version.
 
 A command needs no code for this. When the backend refuses any call with `notice_not_accepted`,
-the client raises NoticeNotAccepted, and the error handler here shows the notice.
+the client raises NoticeNotAccepted, and the error handler here shows the notice. In a group chat,
+group_chats.py answers instead. Only a Join link has its own button (see joining.py), because there
+the User taps the link again.
 """
 
 import logging
 from collections.abc import Callable
+from typing import ClassVar
 
 from aiogram import Bot, Router
 from aiogram.filters import ExceptionTypeFilter
@@ -31,6 +34,9 @@ ACCEPTED = "Thanks! Please send your command again."
 
 class AgreeToNewNotice(CallbackData, prefix="accept_notice"):
     """The data of a User's "I agree" button. It holds the notice version that they were shown."""
+
+    on_success: ClassVar[str] = ACCEPTED
+    on_failure: ClassVar[str] = BACKEND_FAILED
 
     notice_version: int
 
@@ -81,18 +87,20 @@ async def show_new_notice(
     _: ErrorEvent, event_from_user: User, bot: Bot, backend: BackendClient
 ) -> None:
     """Show the notice to the sender of the update that the backend refused."""
-    await _send_new_notice(bot, event_from_user, backend)
+    await send_new_notice(bot, event_from_user, backend, AgreeToNewNotice)
 
 
-async def _send_new_notice(bot: Bot, sender: User, backend: BackendClient) -> None:
-    # A private chat has the same id as the person. The command can come from a group, but the
-    # button is for the sender alone.
+async def send_new_notice(
+    bot: Bot, sender: User, backend: BackendClient, button: type[AgreeToNewNotice]
+) -> None:
+    """Show the notice to a User who must accept it before the backend answers them."""
+    # A private chat has the same id as the person. The button is for the sender alone.
     await send_notice(
         bot,
         sender.id,
         backend,
-        agree_to=lambda version: AgreeToNewNotice(notice_version=version),
-        on_failure=BACKEND_FAILED,
+        agree_to=lambda version: button(notice_version=version),
+        on_failure=button.on_failure,
     )
 
 
@@ -110,12 +118,12 @@ async def accept_notice(
         )
     except BackendError as error:
         if "notice_version_outdated" in error.field_codes:
-            await _send_new_notice(bot, sender, backend)
+            await send_new_notice(bot, sender, backend, type(callback_data))
             return
         logger.warning(
             "A notice acceptance failed", exc_info=True, extra={"backend_code": error.code}
         )
-        reply = BACKEND_FAILED
+        reply = callback_data.on_failure
     else:
-        reply = ACCEPTED
+        reply = callback_data.on_success
     await bot.send_message(sender.id, reply)

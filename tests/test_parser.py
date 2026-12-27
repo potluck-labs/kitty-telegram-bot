@@ -13,6 +13,8 @@ from kitty_bot.drafts import (
     CommandProblemKind,
     DraftProblem,
     ExpenseDraft,
+    GroupAction,
+    GroupDraft,
     IncomeDraft,
     SplitDraft,
     SplitKind,
@@ -158,6 +160,16 @@ def test_a_wrong_expense_has_one_problem(text: str, problem: DraftProblem) -> No
         ("/account close bank", AccountDraft(action=AccountAction.CLOSE, account="bank")),
         ("/account reopen bank", AccountDraft(action=AccountAction.REOPEN, account="bank")),
         ("/account delete bank", AccountDraft(action=AccountAction.DELETE, account="bank")),
+        ("/group", GroupDraft()),
+        ("/group in:Lisbon trip", GroupDraft(group="Lisbon trip")),
+        (
+            "/group new Lisbon  trip",
+            GroupDraft(action=GroupAction.NEW, new_name="Lisbon trip"),
+        ),
+        (
+            "/group new Trip in:flat",
+            GroupDraft(action=GroupAction.NEW, new_name="Trip in:flat"),
+        ),
     ],
 )
 def test_every_command_becomes_a_draft_without_problems(text: str, draft: CommandDraft) -> None:
@@ -378,7 +390,7 @@ def test_other_texts_give_no_draft(text: str) -> None:
 
 # The field `command` says which draft to load.
 type AnyDraft = Annotated[
-    ExpenseDraft | TransferDraft | IncomeDraft | AccountDraft | TimezoneDraft,
+    ExpenseDraft | TransferDraft | IncomeDraft | AccountDraft | GroupDraft | TimezoneDraft,
     Field(discriminator="command"),
 ]
 
@@ -394,6 +406,7 @@ type AnyDraft = Annotated[
         "/account",
         "/account new visa -320",
         "/account bank",
+        "/group new Lisbon trip",
         "/timezone lisbon",
     ],
 )

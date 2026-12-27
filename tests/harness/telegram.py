@@ -94,6 +94,14 @@ def buttons(call: SendMessage) -> list[tuple[str, str | None]]:
     return [(b.text, b.callback_data) for row in call.reply_markup.inline_keyboard for b in row]
 
 
+def links(call: SendMessage) -> list[tuple[str, str | None]]:
+    """The buttons of a message that open a URL. `buttons` gives those that send data."""
+    if call.reply_markup is None:
+        return []
+    assert isinstance(call.reply_markup, InlineKeyboardMarkup)
+    return [(b.text, b.url) for row in call.reply_markup.inline_keyboard for b in row]
+
+
 def bot_user(*, can_read_all_group_messages: bool) -> BotFullInfo:
     return BotFullInfo(
         id=4200000042,

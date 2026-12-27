@@ -7,15 +7,23 @@ from dataclasses import dataclass, field
 from typing import NamedTuple, Protocol, Self
 
 import httpx
-from pydantic import BaseModel, TypeAdapter, ValidationError
+from pydantic import BaseModel, SecretStr, TypeAdapter, ValidationError
 
 from kitty_bot.channel_api.models import (
     AcceptNoticeRequest,
     Account,
+    ChatLink,
     CreateAccountRequest,
+    CreatedGroup,
+    CreateGroupRequest,
     CreateUserRequest,
     Directory,
+    Group,
     Id,
+    InviteCode,
+    JoinGroupRequest,
+    LimitName,
+    Membership,
     NoticeVersion,
     PrivacyNotice,
     Problem,
@@ -41,7 +49,8 @@ _UNCONFIRMED_CODES = ("request_in_progress", "idempotency_key_reused")
 class BackendError(Exception):
     """The backend didn't answer, refused, or answered something the contract doesn't allow.
 
-    A refusal has the `code` of its Problem Details, and the codes of the fields that failed.
+    A refusal has the `code` of its Problem Details, and the codes of the fields that failed. With
+    `limit_reached`, `limit` names the limit.
     `is_unconfirmed` says that a write may have worked, or may still work.
     """
 
@@ -50,6 +59,7 @@ class BackendError(Exception):
     ) -> None:
         super().__init__(message)
         self.code = problem.code if problem else None
+        self.limit: LimitName | None = problem.limit if problem else None
         self.field_codes = {error.code for error in (problem and problem.errors) or []}
         self.is_unconfirmed = (
             is_server_error or self.code is None or self.code in _UNCONFIRMED_CODES
@@ -65,7 +75,8 @@ class NoticeNotAccepted(Exception):
     """The User must accept the current privacy notice before the backend answers this call.
 
     It isn't a BackendError, so a handler that catches those lets this one through. The
-    dispatcher then shows the notice, for every handler (see privacy_notice.py).
+    dispatcher then shows the notice, for every handler (see privacy_notice.py). In a group chat,
+    it points to the private chat instead (see group_chats.py).
     """
 
 
@@ -73,7 +84,8 @@ class ActorNotRegistered(Exception):
     """The sender must sign up before the backend answers this call.
 
     Like NoticeNotAccepted, it isn't a BackendError. The dispatcher then shows the notice with
-    the button that signs the sender up (see sign_up.py).
+    the button that signs the sender up (see sign_up.py), or points to the private chat from a
+    group chat (see group_chats.py).
     """
 
 
@@ -168,6 +180,26 @@ class BackendClient(Protocol):
     async def create_transaction(
         self, actor: Actor, request: TransactionRequest, *, idempotency_key: str
     ) -> Transaction: ...
+
+    async def get_chat(self, actor: Actor, chat_id: str) -> ChatLink: ...
+
+    async def create_group(
+        self, actor: Actor, request: CreateGroupRequest, *, idempotency_key: str
+    ) -> CreatedGroup: ...
+
+    async def get_group(self, actor: Actor, group_id: Id) -> Group: ...
+
+    async def get_invite_code(self, actor: Actor, group_id: Id) -> SecretStr: ...
+
+    async def join_group(
+        self,
+        actor: Actor,
+        *,
+        invite_code: SecretStr,
+        first_name: str,
+        last_initial: str | None,
+        idempotency_key: str,
+    ) -> Membership: ...
 
 
 class _ChannelApiKey(httpx.Auth):
@@ -343,6 +375,56 @@ class HttpBackendClient:
         )
         return _parse(Transaction, response)
 
+    async def get_chat(self, actor: Actor, chat_id: str) -> ChatLink:
+        """Read which Group a chat is linked to. The User may not be a Member of it."""
+        return await self._read(ChatLink, f"/v1/chats/{chat_id}", headers=_actor_headers(actor))
+
+    async def create_group(
+        self, actor: Actor, request: CreateGroupRequest, *, idempotency_key: str
+    ) -> CreatedGroup:
+        """Make a Group with a name, or one for a chat. The sender is its only Member."""
+        response = await self._write(
+            "POST", "/v1/groups", request, actor, idempotency_key, expected_status=201
+        )
+        return _parse(CreatedGroup, response)
+
+    async def get_group(self, actor: Actor, group_id: Id) -> Group:
+        """Read a Group of the User with its current Members and its linked chat."""
+        return await self._read(Group, f"/v1/groups/{group_id.root}", headers=_actor_headers(actor))
+
+    async def get_invite_code(self, actor: Actor, group_id: Id) -> SecretStr:
+        """Read the Invite code of a Group. It lets anyone in, so its `repr` hides it."""
+        answer = await self._read(
+            InviteCode, f"/v1/groups/{group_id.root}/invite-code", headers=_actor_headers(actor)
+        )
+        return SecretStr(answer.code.root)
+
+    async def join_group(
+        self,
+        actor: Actor,
+        *,
+        invite_code: SecretStr,
+        first_name: str,
+        last_initial: str | None,
+        idempotency_key: str,
+    ) -> Membership:
+        """Make the User a Member of the Group that the Invite code belongs to."""
+        body = JoinGroupRequest(
+            invite_code=invite_code.get_secret_value(),
+            first_name=first_name,
+            last_initial=last_initial,
+        )
+        response = await self._write(
+            "POST",
+            "/v1/memberships",
+            body,
+            actor,
+            idempotency_key,
+            expected_status=201,
+            send_nulls=True,
+        )
+        return _parse(Membership, response)
+
     async def _read[T](
         self,
         answer_type: type[T],
@@ -365,13 +447,19 @@ class HttpBackendClient:
         idempotency_key: str,
         *,
         expected_status: int,
+        send_nulls: bool = False,
     ) -> httpx.Response:
-        """Send a change for a User. A body, or a field of it, that is `None` isn't sent."""
+        """Send a change for a User. A body that is `None` isn't sent.
+
+        A field of it that is `None` isn't sent either, unless `send_nulls` is set.
+        """
         response = await self._send(
             method,
             path,
             headers=_actor_headers(actor) | {"Idempotency-Key": idempotency_key},
-            json=None if body is None else body.model_dump(mode="json", exclude_none=True),
+            json=None
+            if body is None
+            else body.model_dump(mode="json", exclude_none=not send_nulls),
         )
         if response.status_code != expected_status:
             raise failure(response)
