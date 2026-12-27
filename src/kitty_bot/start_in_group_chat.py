@@ -26,6 +26,7 @@ from kitty_bot.groups import (
     read_new_join_link,
 )
 from kitty_bot.privacy_notice import BACKEND_FAILED
+from kitty_bot.resolver import own_group
 
 logger = logging.getLogger(__name__)
 
@@ -104,8 +105,7 @@ async def _make_group_for_chat(
 
 async def _invite_to(group: GroupRef, actor: Actor, bot: Bot, backend: BackendClient) -> Reply:
     """Give the Join button to a Member. Nobody else can read the Invite code."""
-    directory = await backend.get_directory(actor)
-    if all(own.id != group.id for own in directory.groups):
+    if own_group(await backend.get_directory(actor), group) is None:
         return Reply(NOT_A_MEMBER)
     link = await read_join_link(backend, actor, bot, group.id)
     return Reply(f"To join {group.name}, tap the button.", join_button(link))
