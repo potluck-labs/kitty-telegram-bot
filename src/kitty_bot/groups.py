@@ -33,6 +33,7 @@ logger = logging.getLogger(__name__)
 
 NAME_RESERVED = "The name Personal is reserved for your Personal Group. Choose another name."
 NAME_INVALID = "A Group name needs a letter or digit, and at most 64 characters."
+PERSONAL_NOT_RENAMED = "A Personal Group can't be renamed."
 LIMIT_REACHED = "You can be in at most 50 Groups, so this one wasn't made."
 NOT_CONFIRMED = (
     "I couldn't confirm that this Group was made. Check /group before you send it again."
@@ -49,6 +50,38 @@ async def show_group(call: CommandCall[GroupDraft]) -> str:
     if isinstance(chosen, str):
         return chosen
     return describe_group(await call.backend.get_group(call.actor, chosen.id))
+
+
+async def rename_group(call: CommandCall[GroupDraft]) -> str | None:
+    """Give a Group a new name. In its own chat, a rename that worked gets no reply.
+
+    The backend tells that chat with a Notification, which is the confirmation.
+    """
+    chosen = await find_group_to_manage(call, call.draft.group)
+    if isinstance(chosen, str):
+        return chosen
+    try:
+        renamed = await call.backend.rename_group(
+            call.actor,
+            chosen.id,
+            name=required(call.draft.new_name),
+            idempotency_key=call.idempotency_key,
+        )
+    except BackendError as error:
+        replies_by_code = {
+            "name_reserved": NAME_RESERVED,
+            "name_invalid": NAME_INVALID,
+            "personal_group_restricted": PERSONAL_NOT_RENAMED,
+        }
+        if reply := error.pick_reply(replies_by_code):
+            return reply
+        raise
+    # The backend tells nobody about a rename that changed nothing.
+    if renamed.name == chosen.name:
+        return f"This Group already has the name {renamed.name}."
+    if is_in_group_chat(call.message):
+        return None
+    return f"{chosen.name} is now {renamed.name}."
 
 
 async def find_group_to_manage(call: CommandCall[Any], name: str | None) -> DirectoryGroup | str:
