@@ -12,6 +12,7 @@ from pydantic import BaseModel, SecretStr, TypeAdapter, ValidationError
 from kitty_bot.channel_api.models import (
     AcceptNoticeRequest,
     Account,
+    ChatLink,
     CreateAccountRequest,
     CreatedGroup,
     CreateGroupRequest,
@@ -177,6 +178,8 @@ class BackendClient(Protocol):
     async def create_transaction(
         self, actor: Actor, request: TransactionRequest, *, idempotency_key: str
     ) -> Transaction: ...
+
+    async def get_chat(self, actor: Actor, chat_id: str) -> ChatLink: ...
 
     async def create_group(
         self, actor: Actor, request: CreateGroupRequest, *, idempotency_key: str
@@ -369,6 +372,10 @@ class HttpBackendClient:
             "POST", "/v1/transactions", request, actor, idempotency_key, expected_status=201
         )
         return _parse(Transaction, response)
+
+    async def get_chat(self, actor: Actor, chat_id: str) -> ChatLink:
+        """Read which Group a chat is linked to. The User may not be a Member of it."""
+        return await self._read(ChatLink, f"/v1/chats/{chat_id}", headers=_actor_headers(actor))
 
     async def create_group(
         self, actor: Actor, request: CreateGroupRequest, *, idempotency_key: str
