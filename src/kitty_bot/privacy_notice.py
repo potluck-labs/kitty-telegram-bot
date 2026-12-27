@@ -1,8 +1,9 @@
 """The privacy notice: how the bot shows it, and how a User accepts a new version.
 
 A command needs no code for this. When the backend refuses any call with `notice_not_accepted`,
-the client raises NoticeNotAccepted, and the error handler here shows the notice. Only a join link
-has its own button, because there the User taps the link again.
+the client raises NoticeNotAccepted, and the error handler here shows the notice. In a group chat,
+group_chats.py answers instead. Only a join link has its own button, because there the User taps
+the link again.
 """
 
 import logging
@@ -103,8 +104,7 @@ async def send_new_notice(
     bot: Bot, sender: User, backend: BackendClient, button: type[AgreeToNewNotice]
 ) -> None:
     """Show the notice to a User who must accept it before the backend answers them."""
-    # A private chat has the same id as the person. The command can come from a group, but the
-    # button is for the sender alone.
+    # A private chat has the same id as the person. The button is for the sender alone.
     await send_notice(
         bot,
         sender.id,

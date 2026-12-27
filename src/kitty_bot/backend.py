@@ -12,6 +12,7 @@ from pydantic import BaseModel, SecretStr, TypeAdapter, ValidationError
 from kitty_bot.channel_api.models import (
     AcceptNoticeRequest,
     Account,
+    ChatLink,
     CreateAccountRequest,
     CreatedGroup,
     CreateGroupRequest,
@@ -74,7 +75,8 @@ class NoticeNotAccepted(Exception):
     """The User must accept the current privacy notice before the backend answers this call.
 
     It isn't a BackendError, so a handler that catches those lets this one through. The
-    dispatcher then shows the notice, for every handler (see privacy_notice.py).
+    dispatcher then shows the notice, for every handler (see privacy_notice.py). In a group chat,
+    it points to the private chat instead (see group_chats.py).
     """
 
 
@@ -82,7 +84,8 @@ class ActorNotRegistered(Exception):
     """The sender must sign up before the backend answers this call.
 
     Like NoticeNotAccepted, it isn't a BackendError. The dispatcher then shows the notice with
-    the button that signs the sender up (see sign_up.py).
+    the button that signs the sender up (see sign_up.py), or points to the private chat from a
+    group chat (see group_chats.py).
     """
 
 
@@ -177,6 +180,8 @@ class BackendClient(Protocol):
     async def create_transaction(
         self, actor: Actor, request: TransactionRequest, *, idempotency_key: str
     ) -> Transaction: ...
+
+    async def get_chat(self, actor: Actor, chat_id: str) -> ChatLink: ...
 
     async def create_group(
         self, actor: Actor, request: CreateGroupRequest, *, idempotency_key: str
@@ -369,6 +374,10 @@ class HttpBackendClient:
             "POST", "/v1/transactions", request, actor, idempotency_key, expected_status=201
         )
         return _parse(Transaction, response)
+
+    async def get_chat(self, actor: Actor, chat_id: str) -> ChatLink:
+        """Read which Group a chat is linked to. The User may not be a Member of it."""
+        return await self._read(ChatLink, f"/v1/chats/{chat_id}", headers=_actor_headers(actor))
 
     async def create_group(
         self, actor: Actor, request: CreateGroupRequest, *, idempotency_key: str

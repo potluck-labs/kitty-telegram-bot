@@ -18,7 +18,7 @@ from kitty_bot.backend import (
     NoticeNotAccepted,
 )
 from kitty_bot.channel_api.models import LimitName, Membership
-from kitty_bot.commands import match_command
+from kitty_bot.commands import text_after_command
 from kitty_bot.match_key import as_one_word
 
 logger = logging.getLogger(__name__)
@@ -39,9 +39,7 @@ def read_invite_code(message: Message) -> dict[str, SecretStr]:
 
     No text there gives an empty dict, which aiogram takes as "not for this handler".
     """
-    text = message.text or ""
-    command = match_command(text)
-    invite_code = text[command.end() :].strip() if command else ""
+    invite_code = text_after_command(message)
     return {"invite_code": SecretStr(invite_code)} if invite_code else {}
 
 

@@ -3,6 +3,7 @@
 import logging
 
 from aiogram import Bot
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from aiogram.utils.formatting import sizeof
 
 from kitty_bot.backend import Actor, BackendClient, BackendError
@@ -11,6 +12,7 @@ from kitty_bot.channel_api.models import (
     CreateGroupRequest,
     Group,
     GroupMember,
+    GroupRef,
     Id,
 )
 from kitty_bot.command_call import CommandCall
@@ -26,6 +28,7 @@ LIMIT_REACHED = "You can be in at most 50 Groups, so this one wasn't made."
 NOT_CONFIRMED = (
     "I couldn't confirm that this Group was made. Check /group before you send it again."
 )
+NOT_A_MEMBER = "You aren't a Member of this Group. Ask a Member for the Join button."
 
 # With 50 Members, longer names than this can make a message too long.
 _MOST_NAME_UNITS = 40
@@ -72,6 +75,39 @@ async def read_join_link(backend: BackendClient, actor: Actor, bot: Bot, group_i
     return f"https://t.me/{(await bot.me()).username}?start={code.get_secret_value()}"
 
 
+async def read_new_join_link(
+    backend: BackendClient, actor: Actor, bot: Bot, group_id: Id
+) -> str | None:
+    """Read the join link of a Group that was just made, or give `None` if it doesn't load.
+
+    The Group is there either way, so the reply must say so.
+    """
+    try:
+        return await read_join_link(backend, actor, bot, group_id)
+    except BackendError as error:
+        logger.warning(
+            "The Invite code of a new Group didn't load",
+            exc_info=True,
+            extra={"backend_code": error.code},
+        )
+        return None
+
+
+def join_button(link: str) -> InlineKeyboardMarkup:
+    """Build the Join button of a Group, which a group chat gets instead of the link as text."""
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Join", url=link)]])
+
+
+async def find_linked_group(backend: BackendClient, actor: Actor, chat_id: int) -> GroupRef | None:
+    """Find the Group that a group chat is linked to. The sender may not be a Member of it."""
+    try:
+        return (await backend.get_chat(actor, str(chat_id))).group
+    except BackendError as error:
+        if error.code == "chat_not_linked":
+            return None
+        raise
+
+
 async def make_group(call: CommandCall[GroupDraft]) -> str:
     """Make a Group with only the sender in it, and give the link that invites others."""
     request = CreateGroupRequest(CreateGroupByName(name=required(call.draft.new_name)))
@@ -93,14 +129,8 @@ async def make_group(call: CommandCall[GroupDraft]) -> str:
         if reply := error.pick_reply(replies_by_code):
             return reply
         raise
-    try:
-        link = await read_join_link(call.backend, call.actor, call.bot, created.id)
-    except BackendError as error:
-        logger.warning(
-            "The Invite code of a new Group didn't load",
-            exc_info=True,
-            extra={"backend_code": error.code},
-        )
+    link = await read_new_join_link(call.backend, call.actor, call.bot, created.id)
+    if link is None:
         return (
             f"{created.name} is ready, but its join link didn't load. Send /group invite to see it."
         )

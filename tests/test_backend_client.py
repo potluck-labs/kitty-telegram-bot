@@ -22,7 +22,10 @@ from kitty_bot.backend import (
 )
 from kitty_bot.channel_api.models import (
     Account,
+    ChannelId,
+    Chat,
     CreateGroupByName,
+    CreateGroupForChat,
     CreateGroupRequest,
     Id,
     NoticeVersion,
@@ -34,6 +37,7 @@ from tests.harness.backend import (
     ACCEPTED_NOTICE,
     BACKEND_URL,
     CHANGED_TIME_ZONE,
+    CHAT_ID,
     CREATED_USER,
     DELETED_ACCOUNT,
     DIRECTORY,
@@ -41,6 +45,7 @@ from tests.harness.backend import (
     account,
     accounts,
     answer,
+    chat_link,
     created_account,
     created_group,
     created_transaction,
@@ -913,9 +918,62 @@ async def test_a_new_group_sends_the_actor_the_key_and_the_name(
     assert created.model_dump(mode="json") == response.json()
 
 
+@pytest.mark.parametrize("name_from_fallback", [False, True])
+async def test_a_new_group_for_a_chat_sends_the_id_and_the_title_of_the_chat(
+    name_from_fallback: bool, respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    item = new_group("Flat 3B") | {"chat": {"chat_id": CHAT_ID, "title": "Flat 3B"}}
+    response = created_group(item, name_from_fallback=name_from_fallback)
+    check_response("createGroup", response)
+    route = respx_mock.post(f"{BACKEND_URL}/v1/groups").mock(return_value=response)
+    chat = Chat(chat_id=ChannelId("-1001234567890"), title="Flat 3B")
+    for_chat = CreateGroupRequest(CreateGroupForChat(chat=chat))
+
+    created = await http_backend.create_group(ANA, for_chat, idempotency_key="tg:-1001234567890:7")
+
+    request = route.calls.last.request
+    check_request("createGroup", request)
+    assert_sent_for_ana(request, idempotency_key="tg:-1001234567890:7")
+    assert json.loads(request.content) == {
+        "chat": {"chat_id": "-1001234567890", "title": "Flat 3B"}
+    }
+    assert created.name_from_fallback is name_from_fallback
+
+
+async def test_the_link_of_a_chat_is_read_for_the_actor(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    response = chat_link("Flat 3B")
+    check_response("getChat", response)
+    route = respx_mock.get(f"{BACKEND_URL}/v1/chats/-1001234567890").mock(return_value=response)
+
+    link = await http_backend.get_chat(ANA, "-1001234567890")
+
+    request = route.calls.last.request
+    check_request("getChat", request)
+    assert_sent_for_ana(request)
+    assert link.model_dump(mode="json") == response.json()
+
+
+async def test_a_chat_with_no_link_says_so(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    response = problem(404, "chat_not_linked")
+    check_response("getChat", response)
+    respx_mock.get(f"{BACKEND_URL}/v1/chats/-1001234567890").mock(return_value=response)
+
+    with pytest.raises(BackendError) as refusal:
+        await http_backend.get_chat(ANA, "-1001234567890")
+
+    assert refusal.value.code == "chat_not_linked"
+
+
 @pytest.mark.parametrize(
     ("response", "code", "field_codes"),
     [
+        pytest.param(
+            problem(409, "chat_already_linked"), "chat_already_linked", set(), id="linked chat"
+        ),
         pytest.param(
             problem(409, "limit_reached", limit="user_groups"), "limit_reached", set(), id="limit"
         ),

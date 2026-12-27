@@ -20,6 +20,7 @@ from kitty_bot.backend import (
 )
 from kitty_bot.channel_api.models import (
     Account,
+    ChatLink,
     CreatedGroup,
     CreateGroupRequest,
     Directory,
@@ -60,6 +61,8 @@ ANAS_MEMBER_ID = "01890a5d-ac96-774b-bcce-b302099a8059"
 
 
 FLAT_GROUP_ID = "01890a5d-ac96-774b-bcce-b302099a8060"
+# The Telegram chat of the Group, as the backend knows it.
+CHAT_ID = "-1001234567890"
 ANAS_FLAT_MEMBER_ID = "01890a5d-ac96-774b-bcce-b302099a8061"
 BENS_FLAT_MEMBER_ID = "01890a5d-ac96-774b-bcce-b302099a8062"
 
@@ -316,7 +319,7 @@ def group(
                 for member in placeholders
             ),
         ],
-        "chat": {"chat_id": "-1001234567890", "title": chat_title} if chat_title else None,
+        "chat": {"chat_id": CHAT_ID, "title": chat_title} if chat_title else None,
     }
 
 
@@ -326,9 +329,14 @@ def new_group(name: str) -> dict[str, object]:
     return group(name) | {"owner_member_id": ANAS_FLAT_MEMBER_ID, "members": [ana]}
 
 
-def created_group(item: dict[str, object]) -> httpx.Response:
+def created_group(item: dict[str, object], *, name_from_fallback: bool = False) -> httpx.Response:
     """Build the answer to `createGroup`. `new_group()` makes the item."""
-    return answer(201, item | {"name_from_fallback": False})
+    return answer(201, item | {"name_from_fallback": name_from_fallback})
+
+
+def chat_link(group_name: str) -> httpx.Response:
+    """Build the answer to `getChat` for a chat that is linked to this Group."""
+    return answer(200, {"chat_id": CHAT_ID, "group": {"id": FLAT_GROUP_ID, "name": group_name}})
 
 
 def invite_code(code: str) -> httpx.Response:
@@ -408,6 +416,7 @@ class FakeBackend:
         self.answer_transaction(income(account("Bank", 0)))
         self._groups: dict[str, Group] = {}
         self._group_error: Refusal | None = None
+        self.answer_chat(problem(404, "chat_not_linked"))
         self.answer_new_group(new_group("Flat 3B"))
         self.answer_invite_code("x7Kq_2-mPz")
         self.answer_join("Flat 3B", "Ana")
@@ -520,8 +529,24 @@ class FakeBackend:
         check_response("getGroup", response)
         self._group_error = failure(response)
 
-    def answer_new_group(self, item: dict[str, object]) -> None:
-        response = created_group(item)
+    def answer_chat(self, *responses: httpx.Response) -> None:
+        """Answer `getChat` for the chat `CHAT_ID` with each of these in turn.
+
+        The last one is also the answer to every later call. `chat_link()` makes one.
+        """
+        for response in responses:
+            check_response("getChat", response)
+        self._chat_links: list[ChatLink | Refusal] = [
+            ChatLink.model_validate_json(response.content)
+            if response.is_success
+            else failure(response)
+            for response in responses
+        ]
+
+    def answer_new_group(
+        self, item: dict[str, object], *, name_from_fallback: bool = False
+    ) -> None:
+        response = created_group(item, name_from_fallback=name_from_fallback)
         check_response("createGroup", response)
         self._new_group: CreatedGroup | Refusal = CreatedGroup.model_validate_json(response.content)
 
@@ -576,6 +601,7 @@ class FakeBackend:
         self._sign_up_error = self._acceptance_error = self._time_zone_error = no_answer
         self._deletion_error = self._membership = no_answer
         self._new_group = self._group_error = self._invite_codes = no_answer
+        self._chat_links = [no_answer]
 
     async def get_health(self) -> Health:
         self.calls.append("getHealth")
@@ -694,6 +720,14 @@ class FakeBackend:
         if isinstance(self._transaction, Exception):
             raise self._transaction
         return self._transaction
+
+    async def get_chat(self, actor: Actor, chat_id: str) -> ChatLink:
+        self.calls.append("getChat")
+        assert chat_id == CHAT_ID
+        link = self._chat_links[0] if len(self._chat_links) == 1 else self._chat_links.pop(0)
+        if isinstance(link, Exception):
+            raise link
+        return link
 
     async def create_group(
         self, actor: Actor, request: CreateGroupRequest, *, idempotency_key: str
