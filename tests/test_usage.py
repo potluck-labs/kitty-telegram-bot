@@ -54,6 +54,7 @@ def reply_to(text: str) -> str:
         ("/account delete", "/account delete <name>", "/account delete credit-card"),
         ("/group new", "/group new <name>", "/group new Lisbon trip"),
         ("/group invite new", "/group invite [in:]", "/group invite in:flat-3b"),
+        ("/group rename", "/group rename <name> [in:]", "/group rename Flat 3C"),
     ],
 )
 def test_the_reply_ends_with_the_usage_line_and_an_example_that_works(

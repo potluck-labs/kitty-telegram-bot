@@ -1026,6 +1026,60 @@ async def test_a_group_is_read_for_the_actor(
     assert found.model_dump(mode="json") == response.json()
 
 
+async def test_a_renamed_group_sends_the_actor_the_key_and_the_name(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    response = answer(200, group("Flat 3C", chat_title="Flat 3B"))
+    check_response("renameGroup", response)
+    route = respx_mock.patch(FLAT_URL).mock(return_value=response)
+
+    renamed = await http_backend.rename_group(
+        ANA, FLAT_ID, name="Flat 3C", idempotency_key="tg:-1001234567890:7"
+    )
+
+    request = route.calls.last.request
+    check_request("renameGroup", request)
+    assert_sent_for_ana(request, idempotency_key="tg:-1001234567890:7")
+    assert json.loads(request.content) == {"name": "Flat 3C"}
+    assert renamed.model_dump(mode="json") == response.json()
+
+
+@pytest.mark.parametrize(
+    ("response", "code", "field_codes"),
+    [
+        pytest.param(
+            problem(409, "personal_group_restricted"),
+            "personal_group_restricted",
+            set(),
+            id="Personal Group",
+        ),
+        pytest.param(
+            problem(422, "validation_failed", {"name": "name_invalid"}),
+            "validation_failed",
+            {"name_invalid"},
+            id="invalid",
+        ),
+    ],
+)
+async def test_a_refused_group_rename_says_why(
+    respx_mock: respx.MockRouter,
+    http_backend: HttpBackendClient,
+    response: httpx.Response,
+    code: str,
+    field_codes: set[str],
+) -> None:
+    check_response("renameGroup", response)
+    respx_mock.patch(FLAT_URL).mock(return_value=response)
+
+    with pytest.raises(BackendError) as refusal:
+        await http_backend.rename_group(
+            ANA, FLAT_ID, name="Flat 3C", idempotency_key="tg:5550001:7"
+        )
+
+    assert refusal.value.code == code
+    assert refusal.value.field_codes == field_codes
+
+
 async def test_an_invite_code_is_read_for_the_actor_and_its_repr_hides_it(
     respx_mock: respx.MockRouter, http_backend: HttpBackendClient
 ) -> None:

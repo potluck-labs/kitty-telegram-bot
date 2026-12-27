@@ -8,6 +8,7 @@ from aiogram.utils.formatting import sizeof
 from tests.harness.backend import (
     CASH,
     FLAT_GROUP,
+    FLAT_GROUP_ID,
     PERSONAL_GROUP_ID,
     FakeBackend,
     Write,
@@ -345,6 +346,108 @@ async def test_group_invite_new_gets_the_usage_reply_without_an_invite_code(
     assert reply.text.endswith("\n\nUsage: /group invite [in:]\nExample: /group invite in:flat-3b")
 
 
+@pytest.mark.parametrize(
+    ("text", "more_groups"),
+    [
+        pytest.param("/group rename Flat 3C", [FLAT_GROUP], id="only Group"),
+        pytest.param("/group rename Flat 3C in:flat", [FLAT_GROUP, LISBON_GROUP], id="in:"),
+    ],
+)
+async def test_a_rename_in_the_private_chat_is_confirmed_there(
+    text: str,
+    more_groups: list[dict[str, object]],
+    bot: Bot,
+    telegram: FakeTelegram,
+    backend: FakeBackend,
+    logs: LogOutput,
+) -> None:
+    backend.answer_directory(more_groups=more_groups)
+    # The Group has a chat too, which hears about it through a Notification.
+    backend.answer_group_rename(group("Flat 3C", chat_title="Flatmates"))
+
+    await send(text, bot, backend)
+
+    assert backend.calls == ["getDirectory", "renameGroup"]
+    assert backend.writes == [Write({"name": "Flat 3C"}, "tg:5550001:7", group_id=FLAT_GROUP_ID)]
+    [reply] = sent(telegram)
+    assert reply.text == "Flat 3B is now Flat 3C."
+    assert logs.getvalue() == ""
+
+
+async def test_a_rename_to_the_name_that_the_group_has_says_so(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    backend.answer_directory(more_groups=[FLAT_GROUP])
+    backend.answer_group_rename(group("Flat 3B"))
+
+    await send("/group rename Flat 3B", bot, backend)
+
+    [reply] = sent(telegram)
+    assert reply.text == "This Group already has the name Flat 3B."
+
+
+@pytest.mark.parametrize(
+    ("text", "group_id", "refusal", "reply_text"),
+    [
+        pytest.param(
+            "/group rename Home in:personal",
+            PERSONAL_GROUP_ID,
+            problem(409, "personal_group_restricted"),
+            "A Personal Group can't be renamed.",
+            id="Personal Group",
+        ),
+        pytest.param(
+            "/group rename Personal",
+            FLAT_GROUP_ID,
+            problem(422, "validation_failed", {"name": "name_reserved"}),
+            "The name Personal is reserved for your Personal Group. Choose another name.",
+            id="reserved",
+        ),
+        pytest.param(
+            "/group rename 🏠🏠",
+            FLAT_GROUP_ID,
+            problem(422, "validation_failed", {"name": "name_invalid"}),
+            "A Group name needs a letter or digit, and at most 64 characters.",
+            id="invalid",
+        ),
+    ],
+)
+async def test_a_rename_that_the_backend_refuses_says_what_went_wrong(
+    text: str,
+    group_id: str,
+    refusal: httpx.Response,
+    reply_text: str,
+    bot: Bot,
+    telegram: FakeTelegram,
+    backend: FakeBackend,
+    logs: LogOutput,
+) -> None:
+    backend.answer_directory(more_groups=[FLAT_GROUP])
+    backend.refuse_group_rename(refusal)
+
+    await send(text, bot, backend)
+
+    assert [write.group_id for write in backend.writes] == [group_id]
+    [reply] = sent(telegram)
+    assert reply.text == reply_text
+    assert logs.getvalue() == ""
+
+
+# `in:` starts an option, so it can't be the name.
+@pytest.mark.parametrize("text", ["/group rename", "/group rename in:flat"])
+async def test_a_rename_without_a_name_gets_the_usage_reply(
+    text: str, bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    await send(text, bot, backend)
+
+    assert backend.calls == []
+    [reply] = sent(telegram)
+    assert reply.text == (
+        "Something is missing from the command.\n\n"
+        "Usage: /group rename <name> [in:]\nExample: /group rename Flat 3C"
+    )
+
+
 async def test_an_action_that_does_not_work_yet_gets_the_usage_reply(
     bot: Bot, telegram: FakeTelegram, backend: FakeBackend
 ) -> None:
@@ -353,8 +456,9 @@ async def test_an_action_that_does_not_work_yet_gets_the_usage_reply(
     assert backend.calls == []
     [reply] = sent(telegram)
     assert reply.text == (
-        '"leave" is not something /group does. Its actions are new and invite.\n\n'
+        '"leave" is not something /group does. Its actions are new, invite, and rename.\n\n'
         "Usage:\n/group [in:]\n/group new <name>\n/group invite [in:]\n"
+        "/group rename <name> [in:]\n"
         "Example: /group new Lisbon trip"
     )
 

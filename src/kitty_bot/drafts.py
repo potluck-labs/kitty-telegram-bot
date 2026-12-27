@@ -200,6 +200,7 @@ class TimezoneDraft(CommandDraft):
 class GroupAction(StrEnum):
     NEW = "new"
     INVITE = "invite"
+    RENAME = "rename"
 
 
 class GroupDraft(CommandDraft):

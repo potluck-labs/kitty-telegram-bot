@@ -102,13 +102,15 @@ def parse_account(text: str, actions: Sequence[str]) -> AccountDraft:
 
 
 def parse_group(text: str, actions: Sequence[str]) -> GroupDraft:
-    makes_one = Arguments(text).action(actions) == GroupAction.NEW
+    action = Arguments(text).action(actions)
+    makes_one = action == GroupAction.NEW
+    gives_name = action in (GroupAction.NEW, GroupAction.RENAME)
     # The name of a new Group runs to the end of the line, also when it has `in:` in it.
     arguments = Arguments(text, keys=None if makes_one else ("in",))
     return GroupDraft(
         action=arguments.action(actions),
         group=None if makes_one else arguments.option("in"),
-        new_name=arguments.rest() if makes_one else None,
+        new_name=arguments.rest() if gives_name else None,
         problems=arguments.problems(),
     )
 
