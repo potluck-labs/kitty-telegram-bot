@@ -181,6 +181,12 @@ def _explain(problem: DraftProblem, usage: CommandUsage) -> str:
             return f"You are in more than one Group: {_list_all(names, 'and')}. {_name_one(names)}"
         case NameProblemKind.ONLY_PERSONAL_GROUP:
             return "You have no Group besides your Personal Group. Make one with /group new <name>."
+        case NameProblemKind.NOT_THE_LINKED_GROUP:
+            linked = _list(problem.candidates)
+            return (
+                f"{typed} is not the Group of this chat. Here you can manage only {linked}."
+                " For another Group, send the command in our private chat."
+            )
         case _:
             assert_never(problem.kind)
 

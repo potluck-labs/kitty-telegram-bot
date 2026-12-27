@@ -15,6 +15,7 @@ from kitty_bot.channel_api.models import (
     DirectoryAccount,
     DirectoryGroup,
     DirectoryMember,
+    GroupRef,
 )
 from kitty_bot.drafts import DraftProblem, NameProblemKind
 from kitty_bot.match_key import match_key, username_key
@@ -81,6 +82,11 @@ def default_account(directory: Directory) -> DirectoryAccount | None:
 def own_member(group: DirectoryGroup) -> DirectoryMember:
     """Give the sender's Member. The directory has only Groups that the sender is in."""
     return next(member for member in group.members if member.is_me)
+
+
+def own_group(directory: Directory, linked: GroupRef) -> DirectoryGroup | None:
+    """Give the Group that a chat is linked to, or `None` if the sender isn't a Member of it."""
+    return next((group for group in directory.groups if group.id == linked.id), None)
 
 
 def find_member(group: DirectoryGroup, name: str) -> DirectoryMember | DraftProblem:
@@ -152,6 +158,21 @@ def choose_group_to_manage(directory: Directory, name: str | None) -> DirectoryG
             kind=NameProblemKind.SEVERAL_GROUPS, input="", candidates=_names(groups)
         )
     return groups[0]
+
+
+def check_linked_group(
+    directory: Directory, linked: DirectoryGroup, name: str | None
+) -> DirectoryGroup | DraftProblem:
+    """Give the Group of a group chat, or a problem if `in:` names another one.
+
+    `name` is what `in:` names. If it fits several Groups, the chat says which one it means. The
+    problem doesn't say if the sender has a Group with that name, because the chat reads it.
+    """
+    if name is None or linked in _by_key_or_prefix(name, directory.groups):
+        return linked
+    return DraftProblem(
+        kind=NameProblemKind.NOT_THE_LINKED_GROUP, input=name, candidates=_names([linked])
+    )
 
 
 def _find_group(directory: Directory, name: str) -> DirectoryGroup | DraftProblem:

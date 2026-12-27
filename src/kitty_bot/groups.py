@@ -1,6 +1,7 @@
 """The actions of `/group`, and what any command needs to make a Group and invite people to it."""
 
 import logging
+from typing import Any
 
 from aiogram import Bot
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
@@ -16,6 +17,7 @@ from kitty_bot.backend import (
 from kitty_bot.channel_api.models import (
     CreateGroupByName,
     CreateGroupRequest,
+    DirectoryGroup,
     Group,
     GroupMember,
     GroupRef,
@@ -23,8 +25,8 @@ from kitty_bot.channel_api.models import (
 )
 from kitty_bot.command_call import CommandCall
 from kitty_bot.drafts import DraftProblem, GroupDraft, required
-from kitty_bot.group_chats import private_chat_link
-from kitty_bot.resolver import choose_group_to_manage
+from kitty_bot.group_chats import is_in_group_chat, private_chat_link
+from kitty_bot.resolver import check_linked_group, choose_group_to_manage, own_group
 from kitty_bot.utf16 import MOST_MESSAGE_UNITS, cut
 
 logger = logging.getLogger(__name__)
@@ -43,11 +45,34 @@ _MOST_NAME_UNITS = 40
 
 async def show_group(call: CommandCall[GroupDraft]) -> str:
     """Show the Members and the linked chat of a Group."""
-    directory = await call.backend.get_directory(call.actor)
-    chosen = choose_group_to_manage(directory, call.draft.group)
-    if isinstance(chosen, DraftProblem):
-        return call.usage_reply(chosen)
+    chosen = await find_group_to_manage(call, call.draft.group)
+    if isinstance(chosen, str):
+        return chosen
     return describe_group(await call.backend.get_group(call.actor, chosen.id))
+
+
+async def find_group_to_manage(call: CommandCall[Any], name: str | None) -> DirectoryGroup | str:
+    """Find the Group that `/group` or `/member` is about, or give the reply that says why not.
+
+    `name` is what `in:` names. A group chat manages only the Group that it is linked to. Everyone
+    in the chat reads the reply, so it never names another Group of the sender.
+    """
+    if is_in_group_chat(call.message):
+        linked = await find_linked_group(call.backend, call.actor, call.message.chat.id)
+        if linked is None:
+            return (
+                f"This chat has no Group yet. Send /start@{(await call.bot.me()).username} to make"
+                " a new one. To use a Group that you have, send /group link in our private chat."
+            )
+        directory = await call.backend.get_directory(call.actor)
+        group = own_group(directory, linked)
+        if group is None:
+            return NOT_A_MEMBER
+        chosen = check_linked_group(directory, group, name)
+    else:
+        directory = await call.backend.get_directory(call.actor)
+        chosen = choose_group_to_manage(directory, name)
+    return call.usage_reply(chosen) if isinstance(chosen, DraftProblem) else chosen
 
 
 def describe_group(group: Group) -> str:
