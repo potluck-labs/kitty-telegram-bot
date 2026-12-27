@@ -382,6 +382,23 @@ def member_joined(
     )
 
 
+def group_renamed(
+    old_name: str, new_name: str, *, user: str | None = None, chat: str | None = None
+) -> dict[str, object]:
+    """Build a `group_renamed` Notification of a rename by Ana, as `member_joined()` does."""
+    return notification(
+        "group_renamed",
+        {
+            "group": {"id": FLAT_GROUP_ID, "name": new_name},
+            "old_name": old_name,
+            "new_name": new_name,
+            "renamed_by": {"id": ANAS_FLAT_MEMBER_ID, "name": "Ana"},
+        },
+        user=user,
+        chat=chat,
+    )
+
+
 def chat_linked(
     member_name: str, group_name: str, *, chat_title: str = "Flat 3B", chat: str
 ) -> dict[str, object]:
@@ -471,6 +488,8 @@ class Write(NamedTuple):
     idempotency_key: str
     # The id in the path, if the request names an Account there.
     account_id: str | None = None
+    # The same for a Group.
+    group_id: str | None = None
 
 
 class FakeBackend:
@@ -506,6 +525,7 @@ class FakeBackend:
         self.answer_transaction(income(account("Bank", 0)))
         self._groups: dict[str, Group] = {}
         self._group_error: Refusal | None = None
+        self.answer_group_rename(group("Flat 3C"))
         self.answer_chat(problem(404, "chat_not_linked"))
         self.answer_new_group(new_group("Flat 3B"))
         self.answer_invite_code("x7Kq_2-mPz")
@@ -620,6 +640,16 @@ class FakeBackend:
     def refuse_group(self, response: httpx.Response) -> None:
         check_response("getGroup", response)
         self._group_error = failure(response)
+
+    def answer_group_rename(self, item: dict[str, object]) -> None:
+        """Answer `renameGroup`. `group()` makes the item, with the new name."""
+        response = answer(200, item)
+        check_response("renameGroup", response)
+        self._renamed_group: Group | Refusal = Group.model_validate_json(response.content)
+
+    def refuse_group_rename(self, response: httpx.Response) -> None:
+        check_response("renameGroup", response)
+        self._renamed_group = failure(response)
 
     def answer_chat(self, *responses: httpx.Response) -> None:
         """Answer `getChat` for the chat `CHAT_ID` with each of these in turn.
@@ -751,6 +781,7 @@ class FakeBackend:
         self._sign_up_error = self._acceptance_error = self._time_zone_error = no_answer
         self._deletion_error = self._membership = no_answer
         self._new_group = self._group_error = self._invite_codes = no_answer
+        self._renamed_group = no_answer
         self._link_codes = self._link_error = no_answer
         self._chat_links = [no_answer]
         self._pull_errors = [no_answer] * 1000
@@ -917,6 +948,15 @@ class FakeBackend:
         if str(group_id.root) not in self._groups:
             raise failure(problem(404, "not_found"))
         return self._groups[str(group_id.root)]
+
+    async def rename_group(
+        self, actor: Actor, group_id: Id, *, name: str, idempotency_key: str
+    ) -> Group:
+        self.calls.append("renameGroup")
+        self.writes.append(Write({"name": name}, idempotency_key, group_id=str(group_id.root)))
+        if isinstance(self._renamed_group, Exception):
+            raise self._renamed_group
+        return self._renamed_group
 
     async def get_invite_code(self, actor: Actor, group_id: Id) -> SecretStr:
         self.calls.append("getInviteCode")

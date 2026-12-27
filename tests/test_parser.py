@@ -176,6 +176,10 @@ def test_a_wrong_expense_has_one_problem(text: str, problem: DraftProblem) -> No
             "/group new Trip in:flat",
             GroupDraft(action=GroupAction.NEW, new_name="Trip in:flat"),
         ),
+        (
+            "/group rename Lisbon  trip in:flat 3b",
+            GroupDraft(action=GroupAction.RENAME, group="flat 3b", new_name="Lisbon trip"),
+        ),
     ],
 )
 def test_every_command_becomes_a_draft_without_problems(text: str, draft: CommandDraft) -> None:

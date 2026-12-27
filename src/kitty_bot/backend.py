@@ -31,6 +31,7 @@ from kitty_bot.channel_api.models import (
     LimitName,
     LinkChatRequest,
     Membership,
+    NameRequest,
     NoticeVersion,
     Notification,
     NotificationRecipient,
@@ -224,6 +225,10 @@ class BackendClient(Protocol):
     ) -> CreatedGroup: ...
 
     async def get_group(self, actor: Actor, group_id: Id) -> Group: ...
+
+    async def rename_group(
+        self, actor: Actor, group_id: Id, *, name: str, idempotency_key: str
+    ) -> Group: ...
 
     async def get_invite_code(self, actor: Actor, group_id: Id) -> SecretStr: ...
 
@@ -450,6 +455,20 @@ class HttpBackendClient:
     async def get_group(self, actor: Actor, group_id: Id) -> Group:
         """Read a Group of the User with its current Members and its linked chat."""
         return await self._read(Group, f"/v1/groups/{group_id.root}", headers=_actor_headers(actor))
+
+    async def rename_group(
+        self, actor: Actor, group_id: Id, *, name: str, idempotency_key: str
+    ) -> Group:
+        """Give a Group a new name. The same name again changes nothing and tells no one."""
+        response = await self._write(
+            "PATCH",
+            f"/v1/groups/{group_id.root}",
+            NameRequest(name=name),
+            actor,
+            idempotency_key,
+            expected_status=200,
+        )
+        return _parse(Group, response)
 
     async def get_invite_code(self, actor: Actor, group_id: Id) -> SecretStr:
         """Read the Invite code of a Group. It lets anyone in, so its `repr` hides it."""

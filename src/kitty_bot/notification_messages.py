@@ -3,6 +3,7 @@
 from kitty_bot.channel_api.models import (
     Notification,
     NotificationChatLinked,
+    NotificationGroupRenamed,
     NotificationMemberJoined,
 )
 
@@ -14,6 +15,8 @@ def write_message(content: Notification) -> str | None:
     match content.root:
         case NotificationMemberJoined(data=data):
             return f"{data.member.name} joined {data.group.name}"
+        case NotificationGroupRenamed(data=data):
+            return f"{data.renamed_by.name} renamed {data.old_name} to {data.new_name}."
         case NotificationChatLinked(data=data):
             return f"{data.linked_by.name} linked this chat to {data.group.name}."
         case _:
