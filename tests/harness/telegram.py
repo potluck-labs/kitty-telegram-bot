@@ -18,6 +18,8 @@ class FakeTelegram(BaseSession):
     def __init__(self) -> None:
         super().__init__()
         self.calls: list[TelegramMethod[Any]] = []
+        # How many seconds the bot gives each message. With `None`, aiogram waits 60.
+        self.send_timeouts: list[int | None] = []
         self.polled = asyncio.Event()
         # Set when a poll has nothing to return, so every poll before it was answered.
         self.idle = asyncio.Event()
@@ -78,6 +80,7 @@ class FakeTelegram(BaseSession):
         if isinstance(method, GetUpdates):
             return cast(T, await self._long_poll())
         if isinstance(method, SendMessage):
+            self.send_timeouts.append(timeout)
             await self._takes_messages.wait()
             if errors := self._send_errors.get(str(method.chat_id)):
                 raise errors.pop(0)

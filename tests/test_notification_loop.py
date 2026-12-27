@@ -454,6 +454,17 @@ async def test_shutdown_finishes_the_current_send_acks_it_and_pulls_no_more(
     assert backend.calls == ["leaseNotifications", "ackNotifications"]
 
 
+async def test_a_send_gets_10_seconds(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, hand_time: TimeByHand
+) -> None:
+    backend.queue_notifications(member_joined(user=ANA))
+
+    async with running_loop(bot, backend, hand_time):
+        pass
+
+    assert telegram.send_timeouts == [10]
+
+
 async def test_shutdown_does_not_wait_to_send_again(
     bot: Bot, telegram: FakeTelegram, backend: FakeBackend, hand_time: TimeByHand
 ) -> None:

@@ -53,6 +53,9 @@ _MOST_LEASED = 1000
 # acks to get there.
 _MOST_ACKS = 10_000
 
+# aiogram waits 60 seconds by default, and a stop waits for the current message. The bot's
+# `stop_grace_period` in deploy/compose.yaml covers this and the last ack.
+SEND_SECONDS = 10
 _FIRST_PAUSE_SECONDS = 1.0
 _LONGEST_PAUSE_SECONDS = 30.0
 
@@ -222,7 +225,9 @@ class NotificationLoop:
         pause = _FIRST_PAUSE_SECONDS
         while True:
             try:
-                await self._bot.send_message(held.notification.chat_id, text)
+                await self._bot.send_message(
+                    held.notification.chat_id, text, request_timeout=SEND_SECONDS
+                )
             except _REFUSED:
                 logger.warning(
                     "Telegram refuses a Notification for good",
