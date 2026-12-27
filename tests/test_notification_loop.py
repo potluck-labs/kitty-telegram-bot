@@ -60,9 +60,9 @@ MIGRATED = TelegramMigrateToChat(TO_ZELDA, "Bad Request: upgraded", migrate_to_c
 WRONG_TOKEN = TelegramUnauthorizedError(TO_ZELDA, "Unauthorized")
 
 
-def no_answers(count: int) -> list[BackendError]:
+def no_answers(calls: int) -> list[BackendError]:
     """What the client raises when the backend doesn't answer, for this many calls."""
-    return [BackendError("the backend gave no readable answer") for _ in range(count)]
+    return [BackendError("the backend gave no readable answer") for _ in range(calls)]
 
 
 def too_fast(seconds: int) -> TelegramRetryAfter:

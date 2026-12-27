@@ -106,6 +106,8 @@ FLAT_GROUP: dict[str, object] = {
     "members": FLAT_GROUP_MEMBERS,
     "categories": [category("Rent"), category("Groceries")],
 }
+# Another Group of the same two.
+LISBON_GROUP = FLAT_GROUP | {"id": "01890a5d-ac96-774b-bcce-b302099a8070", "name": "Lisbon trip"}
 
 
 DIRECTORY = httpx.Response(
@@ -1021,7 +1023,7 @@ class FakeBackend:
         self, actor: Actor, group_id: Id, *, idempotency_key: str
     ) -> SecretStr:
         self.calls.append("createChatLinkCode")
-        self.writes.append(Write(None, idempotency_key))
+        self.writes.append(Write(None, idempotency_key, group_id=str(group_id.root)))
         if isinstance(self._link_codes, Exception):
             raise self._link_codes
         if str(group_id.root) not in self._link_codes:
