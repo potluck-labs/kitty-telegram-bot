@@ -1,4 +1,4 @@
-"""Whole updates with `/start <code>`, which a join link sends, go into the dispatcher."""
+"""Whole updates with `/start <code>`, which a Join link sends, go into the dispatcher."""
 
 import asyncio
 import traceback
@@ -39,7 +39,7 @@ BEN_NOVAK: dict[str, Any] = BEN | {"last_name": "Novak"}
 
 
 def link_tap(sender: dict[str, Any]) -> Update:
-    """Build the update that Telegram sends when someone taps a join link and then "Start"."""
+    """Build the update that Telegram sends when someone taps a Join link and then "Start"."""
     raw = message(sender, {"id": sender["id"], "type": "private"}, "/start Zk3_9-qWx")
     return Update.model_validate({"update_id": 1, "message": raw})
 

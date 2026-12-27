@@ -1,4 +1,4 @@
-"""Joining a Group with an Invite code, which a join link sends as `/start <code>`.
+"""Joining a Group with an Invite code, which a Join link sends as `/start <code>`.
 
 The code lets people into the Group, so it is a secret. It goes to the backend and nowhere else:
 no log line, exception, or reply holds it.

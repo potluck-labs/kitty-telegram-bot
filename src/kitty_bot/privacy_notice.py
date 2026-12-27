@@ -2,7 +2,7 @@
 
 A command needs no code for this. When the backend refuses any call with `notice_not_accepted`,
 the client raises NoticeNotAccepted, and the error handler here shows the notice. In a group chat,
-group_chats.py answers instead. Only a join link has its own button, because there the User taps
+group_chats.py answers instead. Only a Join link has its own button, because there the User taps
 the link again.
 """
 
@@ -44,7 +44,7 @@ class AgreeToNewNotice(CallbackData, prefix="accept_notice"):
 
 
 class AgreeToNewNoticeForLink(AgreeToNewNotice, prefix="accept_notice_link"):
-    """The data of the same button when a join link, and not a command, showed the notice."""
+    """The data of the same button when a Join link, and not a command, showed the notice."""
 
     on_success: ClassVar[str] = ACCEPTED_FOR_LINK
     on_failure: ClassVar[str] = JOIN_FAILED

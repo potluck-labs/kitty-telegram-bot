@@ -106,7 +106,7 @@ async def test_a_new_group_without_its_invite_code_is_ready_all_the_same(
 
     [reply] = sent(telegram)
     assert reply.text == (
-        "Lisbon trip is ready, but its join link didn't load. Send /group invite to see it."
+        "Lisbon trip is ready, but its Join link didn't load. Send /group invite to see it."
     )
     assert logs.messages("WARNING") == ["The Invite code of a new Group didn't load"]
     assert '"backend_code": "not_found"' in logs.getvalue()
@@ -135,7 +135,7 @@ async def test_a_new_group_is_ready_even_if_the_notice_blocks_its_invite_code(
     assert backend.calls == ["createGroup", "getInviteCode"]
     [reply] = sent(telegram)
     assert reply.text == (
-        "Lisbon trip is ready, but its join link didn't load. Send /group invite to see it."
+        "Lisbon trip is ready, but its Join link didn't load. Send /group invite to see it."
     )
     assert buttons(reply) == []
     assert logs.messages("WARNING") == ["The Invite code of a new Group didn't load"]

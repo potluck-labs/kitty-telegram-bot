@@ -84,7 +84,7 @@ async def read_join_link(backend: BackendClient, actor: Actor, bot: Bot, group_i
 async def read_new_join_link(
     backend: BackendClient, actor: Actor, bot: Bot, group_id: Id
 ) -> str | None:
-    """Read the join link of a Group that was just made, or give `None` if it doesn't load.
+    """Read the Join link of a Group that was just made, or give `None` if it doesn't load.
 
     The Group is there either way, so the reply must say so. That is why this also catches the
     refusals that ask for the privacy notice. The next command of the sender gets the notice.
@@ -140,6 +140,6 @@ async def make_group(call: CommandCall[GroupDraft]) -> str:
     link = await read_new_join_link(call.backend, call.actor, call.bot, created.id)
     if link is None:
         return (
-            f"{created.name} is ready, but its join link didn't load. Send /group invite to see it."
+            f"{created.name} is ready, but its Join link didn't load. Send /group invite to see it."
         )
     return f"{created.name} is ready. Share this link to invite people: {link}"

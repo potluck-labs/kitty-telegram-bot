@@ -4,7 +4,7 @@
 backend refuses any call with `actor_not_registered`, the client raises ActorNotRegistered, and
 the error handler here shows the notice. In a group chat, group_chats.py answers instead.
 
-A join link opens the private chat with `/start <code>`, and a User who taps it joins the Group.
+A Join link opens the private chat with `/start <code>`, and a User who taps it joins the Group.
 """
 
 import logging
