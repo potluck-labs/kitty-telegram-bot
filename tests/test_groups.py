@@ -315,6 +315,82 @@ async def test_group_shows_a_user_with_no_group_how_to_make_one(
     )
 
 
+async def test_group_invite_shows_the_join_link_of_the_only_group(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
+) -> None:
+    backend.answer_directory(CASH, more_groups=[FLAT_GROUP])
+    backend.answer_invite_code("Zx9_q-Flat")
+
+    await send("/group invite", bot, backend)
+
+    assert backend.calls == ["getDirectory", "getInviteCode"]
+    [reply] = sent(telegram)
+    assert reply.text == (
+        "Share this link to invite people to Flat 3B: https://t.me/kitty_test_bot?start=Zx9_q-Flat"
+    )
+    assert reply.reply_markup is None
+    assert logs.getvalue() == ""
+
+
+async def test_group_invite_asks_a_user_with_several_groups_which_one(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    backend.answer_directory(CASH, more_groups=[FLAT_GROUP, LISBON_GROUP])
+
+    await send("/group invite", bot, backend)
+
+    assert backend.calls == ["getDirectory"]
+    [reply] = sent(telegram)
+    assert reply.text == (
+        "You are in more than one Group: Flat 3B and Lisbon trip."
+        " Name one with in:, such as in:flat-3b.\n\n"
+        "Usage: /group invite [in:]\nExample: /group invite in:flat-3b"
+    )
+
+
+async def test_group_invite_shows_the_join_link_of_the_group_that_in_names(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    backend.answer_directory(CASH, more_groups=[FLAT_GROUP, LISBON_GROUP])
+    backend.answer_invite_code("Zx9_q-Trip", group_id=str(LISBON_GROUP["id"]))
+
+    await send("/group invite in:lisbon", bot, backend)
+
+    [reply] = sent(telegram)
+    assert reply.text == (
+        "Share this link to invite people to Lisbon trip:"
+        " https://t.me/kitty_test_bot?start=Zx9_q-Trip"
+    )
+
+
+async def test_group_invite_says_that_no_one_can_join_a_personal_group(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
+) -> None:
+    backend.answer_directory(CASH, more_groups=[FLAT_GROUP])
+    backend.refuse_invite_code(problem(409, "personal_group_restricted"))
+
+    await send("/group invite in:personal", bot, backend)
+
+    assert backend.calls == ["getDirectory", "getInviteCode"]
+    [reply] = sent(telegram)
+    assert reply.text == "No one can join a Personal Group."
+    assert logs.getvalue() == ""
+
+
+# Until `new` works, the reply must not look as if it gave the Group a new code.
+async def test_group_invite_new_gets_the_usage_reply_without_an_invite_code(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    backend.answer_directory(CASH, more_groups=[FLAT_GROUP])
+
+    await send("/group invite new", bot, backend)
+
+    assert backend.calls == []
+    [reply] = sent(telegram)
+    assert reply.text.startswith('The command has no place for "new".')
+    assert reply.text.endswith("\n\nUsage: /group invite [in:]\nExample: /group invite in:flat-3b")
+
+
 async def test_an_action_that_does_not_work_yet_gets_the_usage_reply(
     bot: Bot, telegram: FakeTelegram, backend: FakeBackend
 ) -> None:
@@ -323,8 +399,8 @@ async def test_an_action_that_does_not_work_yet_gets_the_usage_reply(
     assert backend.calls == []
     [reply] = sent(telegram)
     assert reply.text == (
-        '"leave" is not something /group does. Its actions are new and link.\n\n'
-        "Usage:\n/group [in:]\n/group new <name>\n/group link [in:]\n"
+        '"leave" is not something /group does. Its actions are new, invite, and link.\n\n'
+        "Usage:\n/group [in:]\n/group new <name>\n/group invite [in:]\n/group link [in:]\n"
         "Example: /group new Lisbon trip"
     )
 

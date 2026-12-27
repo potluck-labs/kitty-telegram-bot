@@ -38,8 +38,9 @@ LIMIT_REACHED = "You can be in at most 50 Groups, so this one wasn't made."
 NOT_CONFIRMED = (
     "I couldn't confirm that this Group was made. Check /group before you send it again."
 )
-PERSONAL_GROUP_HAS_NO_CHAT = "A Personal Group can't have a chat."
 NOT_A_MEMBER = "You aren't a Member of this Group. Ask a Member for the Join button."
+NO_ONE_CAN_JOIN = "No one can join a Personal Group."
+PERSONAL_GROUP_HAS_NO_CHAT = "A Personal Group can't have a chat."
 _BUTTON_WORKS_ONCE = "The button works once, for 1 hour."
 
 # With 50 Members, longer names than this can make a message too long.
@@ -101,6 +102,22 @@ def _describe(group: Group, most_name_units: int) -> str:
     return "\n".join([cut(group.name, most_name_units), "", *members, "", chat])
 
 
+async def invite_to_group(call: CommandCall[GroupDraft]) -> str | Reply:
+    """Post the Join button of a Group, or show its Join link as text in the private chat."""
+    chosen = await find_group_to_manage(call, call.draft.group)
+    if isinstance(chosen, str):
+        return chosen
+    try:
+        link = await read_join_link(call.backend, call.actor, call.bot, chosen.id)
+    except BackendError as error:
+        if reply := error.pick_reply({"personal_group_restricted": NO_ONE_CAN_JOIN}):
+            return reply
+        raise
+    if is_in_group_chat(call.message):
+        return Reply(f"To join {chosen.name}, tap the button.", join_button(link))
+    return f"Share this link to invite people to {chosen.name}: {link}"
+
+
 async def read_join_link(backend: BackendClient, actor: Actor, bot: Bot, group_id: Id) -> str:
     """Read the Invite code of a Group, and give the link that opens the private chat with it.
 
@@ -147,7 +164,7 @@ async def make_link_button(call: CommandCall[GroupDraft]) -> str | Reply:
     except BackendError as error:
         replies_by_code = {
             "personal_group_restricted": PERSONAL_GROUP_HAS_NO_CHAT,
-            "group_already_linked": (f"{group.name} already has a chat. Send /group unlink first."),
+            "group_already_linked": f"{group.name} already has a chat. Send /group unlink first.",
         }
         if reply := error.pick_reply(replies_by_code):
             return reply
