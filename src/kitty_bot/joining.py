@@ -1,14 +1,15 @@
 """Joining a Group with an Invite code, which a Join link sends as `/start <code>`.
 
-The code lets people into the Group, so it is a secret. It goes to the backend and nowhere else:
-no log line, exception, or reply holds it.
+The code lets people into the Group, so it is a secret. It goes to the backend, and into the data of
+the button that signs a new person up (see sign_up.py). No log line, exception, or text of a reply
+holds it.
 """
 
 import logging
 from typing import ClassVar
 
 from aiogram.types import Message, User
-from pydantic import SecretStr
+from pydantic import SecretStr, ValidationError
 
 from kitty_bot.actors import actor_of
 from kitty_bot.backend import (
@@ -18,7 +19,7 @@ from kitty_bot.backend import (
     BackendError,
     NoticeNotAccepted,
 )
-from kitty_bot.channel_api.models import LimitName, Membership
+from kitty_bot.channel_api.models import Code, LimitName, Membership
 from kitty_bot.commands import text_after_command
 from kitty_bot.match_key import as_one_word
 from kitty_bot.privacy_notice import AgreeToNewNotice
@@ -59,7 +60,10 @@ async def join_group(
     """Make the sender a Member of the Group, and say what came of it.
 
     It raises ActorNotRegistered and NoticeNotAccepted, and answers every other refusal.
+    Both also mean that the text is a well-formed code, so it fits in the data of a button.
     """
+    if not _is_well_formed(invite_code):
+        return LINK_UNKNOWN
     actor = actor_of(sender)
     try:
         membership = await backend.join_group(
@@ -78,6 +82,15 @@ async def join_group(
             reply = JOIN_FAILED
         return reply
     return _welcome(membership, names_group=await _may_have_several_groups(backend, actor))
+
+
+def _is_well_formed(invite_code: SecretStr) -> bool:
+    """Say if Kitty could have issued this code. People can type any text after `/start`."""
+    try:
+        Code(invite_code.get_secret_value())
+    except ValidationError:
+        return False
+    return True
 
 
 def _last_initial(sender: User) -> str | None:

@@ -187,7 +187,7 @@ COMMANDS: tuple[Command, ...] = (
         "See a Group, or make one",
         parse_group,
         {
-            None: Action(show_group, Usage("[in:]", "in:flat-3b")),
+            None: Action(show_group, Usage("[in:]", "in:flat-3b"), works_in=Chats.BOTH),
             GroupAction.NEW: Action(make_group, Usage("<name>", "Lisbon trip")),
         },
     ),
