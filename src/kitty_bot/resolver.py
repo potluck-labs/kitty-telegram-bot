@@ -1,8 +1,10 @@
 """Finds what the names in a draft mean, in the directory of the User who sent it.
 
 Each function that takes a name gives the one item that it means, or a problem with every
-candidate. It never picks one of several. `default_account` and `own_member` give what a command
-means when it names nothing. The functions that end in `_problem` only build a problem.
+candidate. It never picks one of several. The one exception is `check_linked_group`: the group chat
+already says which Group it means, so it takes that one, or gives a problem with that one alone.
+`default_account` and `own_member` give what a command means when it names nothing. The functions
+that end in `_problem` only build a problem.
 """
 
 from collections.abc import Callable, Iterable, Sequence
