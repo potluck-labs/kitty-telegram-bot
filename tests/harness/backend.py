@@ -1,10 +1,10 @@
 """An in-memory backend client. Its canned answers are checked against the YAML."""
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import datetime
 from typing import NamedTuple
-from uuid import NAMESPACE_OID, uuid4, uuid5
+from uuid import NAMESPACE_OID, UUID, uuid4, uuid5
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -43,6 +43,9 @@ BACKEND_URL = "http://backend:3000"
 # When `message()` was sent. It is 17:00 on 24 Nov 2025 in the time zone of `DIRECTORY`.
 SENT_AT = "2025-11-24T16:00:00Z"
 TIME_ZONE = "Europe/Berlin"
+
+# From the contract. A Notification that isn't acked by then is handed out again.
+LEASE_SECONDS = 300
 
 
 def answer(status: int, body: object = None) -> httpx.Response:
@@ -452,9 +455,15 @@ class FakeBackend:
         self.writes: list[Write] = []
         # The id and the result of each ack, in the order they came.
         self.acks: list[tuple[str, str]] = []
+        # The clock of the leases. Without a test that moves one, no lease runs out.
+        self.clock: Callable[[], float] = lambda: 0.0
+        # What isn't acked, the oldest first, and when each lease ends.
         self._outbox: list[LeasedNotification] = []
+        self._lease_ends: dict[UUID, float] = {}
         self._pull_errors: list[Exception] = []
         self._ack_errors: list[Exception] = []
+        self._refused_ack: object = None
+        self._holds_next_ack = False
         self._answers_pulls = asyncio.Event()
         self._answers_pulls.set()
         self._sign_up_error: Refusal | None = None
@@ -632,7 +641,7 @@ class FakeBackend:
         self._membership = failure(response)
 
     def queue_notifications(self, *items: dict[str, object], is_in_contract: bool = True) -> None:
-        """Put Notifications in the outbox. `member_joined()` makes one. No lease of it runs out.
+        """Put Notifications in the outbox. `member_joined()` makes one.
 
         One of a type that only a newer backend knows isn't in the contract.
         """
@@ -641,6 +650,15 @@ class FakeBackend:
             check_response("leaseNotifications", response)
         self._outbox += read_notifications(response)
 
+    def forget_notification(self, item: dict[str, object]) -> None:
+        """Take a Notification out of the outbox, as when its User is erased."""
+        self._outbox = [waiting for waiting in self._outbox if str(waiting.id.root) != item["id"]]
+
+    @property
+    def leased(self) -> int:
+        """How many Notifications are under a lease now."""
+        return sum(end > self.clock() for end in self._lease_ends.values())
+
     def fail_pulls(self, *errors: Exception) -> None:
         """Fail one pull with each of these, and then answer again."""
         self._pull_errors += errors
@@ -648,6 +666,18 @@ class FakeBackend:
     def fail_acks(self, *errors: Exception) -> None:
         """Fail one ack call with each of these, and then answer again."""
         self._ack_errors += errors
+
+    def refuse_acks_of(self, item: dict[str, object]) -> None:
+        """Refuse every ack call that has the ack of this Notification."""
+        self._refused_ack = item["id"]
+
+    def answer_acks(self) -> None:
+        """Take the acks again after `fail_acks`."""
+        self._ack_errors.clear()
+
+    def hold_next_ack(self) -> None:
+        """Leave the next ack call without an answer, and then answer again."""
+        self._holds_next_ack = True
 
     def hold_pulls(self) -> None:
         """Leave every pull from now on without an answer."""
@@ -858,11 +888,22 @@ class FakeBackend:
         await self._answers_pulls.wait()
         if self._pull_errors:
             raise self._pull_errors.pop(0)
-        pulled, self._outbox = self._outbox[:limit], self._outbox[limit:]
-        return pulled
+        now = self.clock()
+        due = [item for item in self._outbox if self._lease_ends.get(item.id.root, now) <= now]
+        self._lease_ends |= {item.id.root: now + LEASE_SECONDS for item in due[:limit]}
+        return due[:limit]
 
     async def ack_notifications(self, acks: Sequence[Ack]) -> None:
         self.calls.append("ackNotifications")
+        if self._holds_next_ack:
+            self._holds_next_ack = False
+            await asyncio.Event().wait()
         if self._ack_errors:
             raise self._ack_errors.pop(0)
+        if self._refused_ack in {str(ack.id.root) for ack in acks}:
+            raise BackendError("the backend answered 400")
         self.acks += [(str(ack.id.root), ack.result.value) for ack in acks]
+        acked = {ack.id.root for ack in acks}
+        self._outbox = [item for item in self._outbox if item.id.root not in acked]
+        for done in acked:
+            self._lease_ends.pop(done, None)

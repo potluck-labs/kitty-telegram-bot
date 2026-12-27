@@ -1,14 +1,26 @@
 """Pulls Notifications from the backend, sends them, and acks them (ADR 0005).
 
-A Notification that gets no ack comes back in a later pull, when its lease runs out. So delivery
-is at least once, and a crash between a message and its ack repeats the message.
+One loop acks, pulls, and waits. Each recipient has a sender of their own, so one whom Telegram
+keeps failing for holds up nobody else.
+
+The loop holds every Notification that isn't delivered yet, in the order the backend gave them. A
+sender only ever sends the oldest one of its recipient. If the lease of that one runs out, the
+sender waits until a later pull brings it back, so a newer one never overtakes it. The loop also
+holds every ack until the backend takes it, so a Notification that was sent and comes back is
+acked again, and not sent again.
+
+Delivery is still at least once, because a crash between a message and its ack repeats the
+message.
 
 `data` and the chat are personal, so a log line here says only the type of a Notification.
 """
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from itertools import islice
+from uuid import UUID
 
 from aiogram import Bot
 from aiogram.exceptions import (
@@ -27,14 +39,21 @@ from kitty_bot.notification_messages import GENERIC_MESSAGE, write_message
 
 logger = logging.getLogger(__name__)
 
-# The most that the contract allows.
+# The most that the contract allows for a pull.
 _PULL_LIMIT = 50
+_MOST_ACKS_PER_CALL = 50
 _PULL_PAUSE_SECONDS = 2.0
+# From the contract.
+_LEASE_SECONDS = 300.0
 
-# The loop pulls again only when every recipient is done, so one of them can't take long.
-_RETRY_SECONDS = 30.0
+# These two keep the memory of the bot small. At the first one, the bot pulls nothing new.
+_MOST_LEASED = 1000
+# Past this one, it forgets an ack, and may send that Notification again. It takes days of refused
+# acks to get there.
+_MOST_ACKS = 10_000
+
 _FIRST_PAUSE_SECONDS = 1.0
-_LONGEST_PAUSE_SECONDS = 8.0
+_LONGEST_PAUSE_SECONDS = 30.0
 
 # Telegram won't take the message later either: the User blocked the bot or never opened the
 # private chat, or the chat is gone.
@@ -46,6 +65,17 @@ _CAN_SUCCEED_LATER = (
     TelegramRetryAfter,
     ClientDecodeError,
 )
+
+
+@dataclass
+class _Held:
+    """A Notification that isn't delivered yet."""
+
+    notification: LeasedNotification
+    # By the bot's own clock, from before the pull. So it is never later than the backend's.
+    leased_until: float
+    # The bot doesn't try it again under this lease.
+    has_failed: bool = False
 
 
 class NotificationLoop:
@@ -64,8 +94,13 @@ class NotificationLoop:
         self._clock = clock
         self._wait = wait
         self._stopping = asyncio.Event()
-        # What the backend doesn't know yet.
-        self._acks: list[Ack] = []
+        # By id, the oldest first. One that comes back keeps its place.
+        self._held: dict[UUID, _Held] = {}
+        # What the backend doesn't know yet. An id is never in both.
+        self._acks: dict[UUID, Ack] = {}
+        self._acks_per_call = _MOST_ACKS_PER_CALL
+        # The chats that have a sender now.
+        self._sending_to: set[str] = set()
 
     def stop(self) -> None:
         """Let `run` finish the messages that are on their way, ack them, and return."""
@@ -73,73 +108,129 @@ class NotificationLoop:
 
     async def run(self) -> None:
         """Deliver until `stop`. An error is logged, and the loop goes on."""
-        while not self._stopping.is_set():
-            try:
-                may_have_more = await self._deliver_next()
-            except Exception as error:
-                _log_failure("The bot couldn't pull or ack Notifications", error)
-                may_have_more = False
-            if not may_have_more:
-                await self._pause(_PULL_PAUSE_SECONDS)
-        try:
-            await self._send_acks()
-        except Exception as error:
-            _log_failure("The bot stopped before it could ack Notifications", error)
-
-    async def _deliver_next(self) -> bool:
-        """Pull once and deliver what came. Say if the backend may have more right now."""
-        # Without its ack, a Notification that was sent would come back and be sent again.
+        # The end of the group waits for the senders, and each finishes its current message.
+        async with asyncio.TaskGroup() as senders:
+            while not self._stopping.is_set():
+                try:
+                    await self._until_stopped(self._send_acks())
+                    may_have_more = await self._pull()
+                except Exception as error:
+                    _log_failure("The bot couldn't pull Notifications", error)
+                    may_have_more = False
+                for chat_id in {held.notification.chat_id: None for held in self._held.values()}:
+                    if chat_id not in self._sending_to:
+                        self._sending_to.add(chat_id)
+                        senders.create_task(self._send_in_order(chat_id))
+                if not may_have_more:
+                    await self._pause(_PULL_PAUSE_SECONDS)
         await self._send_acks()
-        pulled = await self._until_stopped(self._backend.lease_notifications(limit=_PULL_LIMIT))
-        if not pulled:
-            return False
-        by_chat: dict[str, list[LeasedNotification]] = {}
-        for notification in pulled:
-            by_chat.setdefault(notification.chat_id, []).append(notification)
-        # The recipients don't wait for each other.
-        await asyncio.gather(*(self._send_in_order(queue) for queue in by_chat.values()))
-        await self._send_acks()
-        return len(pulled) == _PULL_LIMIT
 
     async def _send_acks(self) -> None:
-        if self._acks:
-            await self._backend.ack_notifications(self._acks)
-            self._acks = []
+        """Ack until the backend knows everything, or until one call fails.
 
-    async def _send_in_order(self, queue: Iterable[LeasedNotification]) -> None:
-        """Send the Notifications of one recipient, up to the first that can't be sent now.
-
-        That one and the rest get no ack, so they come back in the same order.
+        After a failure, each ack goes out alone, so one that the backend always refuses can't hold
+        up the others. No pull runs next to this, so none can bring back what was just acked.
         """
-        for notification in queue:
-            if self._stopping.is_set():
-                return
+        while self._acks:
+            batch = dict(islice(self._acks.items(), self._acks_per_call))
             try:
-                result = await self._send(notification)
+                await self._backend.ack_notifications(list(batch.values()))
             except Exception as error:
-                _log_failure("A Notification wasn't sent", error, notification)
+                _log_failure("The bot couldn't ack Notifications", error)
+                self._acks_per_call = 1
+                for id_ in batch:
+                    self._acks[id_] = self._acks.pop(id_)  # Now they are the last ones.
+                while len(self._acks) > _MOST_ACKS:
+                    del self._acks[next(iter(self._acks))]
                 return
-            self._acks.append(Ack(id=notification.id, result=result))
+            for id_ in batch:
+                del self._acks[id_]
+        self._acks_per_call = _MOST_ACKS_PER_CALL
 
-    async def _send(self, notification: LeasedNotification) -> Result:
-        """Send one Notification, and send it again while Telegram can't take it."""
-        text = _message_of(notification)
-        deadline: float | None = None
+    async def _pull(self) -> bool:
+        """Pull once, and say if the backend may have more right now."""
+        now = self._clock()
+        leased = sum(held.leased_until > now for held in self._held.values())
+        # What the bot holds without a lease comes back first, because the backend gives the oldest.
+        limit = min(_PULL_LIMIT, _MOST_LEASED - leased)
+        if limit <= 0:
+            return False
+        pulled = await self._until_stopped(self._backend.lease_notifications(limit=limit))
+        if pulled is None:
+            return False
+        new = 0
+        for notification in pulled:
+            id_ = notification.id.root
+            if held := self._held.get(id_):
+                held.notification = notification
+                held.leased_until = now + _LEASE_SECONDS
+                held.has_failed = False
+            elif id_ not in self._acks:
+                self._held[id_] = _Held(notification, now + _LEASE_SECONDS)
+                new += 1
+        if new or len(pulled) < limit:
+            self._forget_lost(now)
+        return len(pulled) == limit
+
+    def _forget_lost(self, now: float) -> None:
+        """Forget what the backend no longer has, such as one for a User who was erased.
+
+        A pull gives the oldest first. So one that is due isn't there if a pull brings a new one,
+        or has room left, and doesn't bring it back. The answer to an earlier pull can have got
+        lost on its way, so the bot waits for one more lease before it gives up on it.
+        """
+        for id_, held in list(self._held.items()):
+            if now >= held.leased_until + _LEASE_SECONDS:
+                logger.warning(
+                    "A Notification never came back, so the bot goes on without it",
+                    extra={"notification_type": held.notification.type},
+                )
+                del self._held[id_]
+
+    async def _send_in_order(self, chat_id: str) -> None:
+        """Send what is held for one recipient, up to the first that can't be sent now."""
+        try:
+            while (held := self._next_for(chat_id)) and not self._stopping.is_set():
+                try:
+                    result = await self._send(held)
+                except Exception as error:
+                    _log_failure("A Notification wasn't sent", error, held.notification)
+                    held.has_failed = True
+                    return
+                id_ = held.notification.id
+                self._held.pop(id_.root, None)
+                self._acks[id_.root] = Ack(id=id_, result=result)
+        finally:
+            self._sending_to.remove(chat_id)
+
+    def _next_for(self, chat_id: str) -> _Held | None:
+        """Give the oldest Notification for a chat, or `None` if it has to come back first."""
+        for held in self._held.values():
+            if held.notification.chat_id == chat_id:
+                can_go = not held.has_failed and self._clock() < held.leased_until
+                return held if can_go else None
+        return None
+
+    async def _send(self, held: _Held) -> Result:
+        """Send one Notification, and send it again while Telegram can't take it.
+
+        Raise the last error when the lease runs out or the loop stops.
+        """
+        text = _message_of(held.notification)
         pause = _FIRST_PAUSE_SECONDS
         while True:
             try:
-                await self._bot.send_message(notification.chat_id, text)
+                await self._bot.send_message(held.notification.chat_id, text)
             except _REFUSED:
                 logger.warning(
                     "Telegram refuses a Notification for good",
                     exc_info=True,
-                    extra={"notification_type": notification.type},
+                    extra={"notification_type": held.notification.type},
                 )
                 return Result.unreachable
             except _CAN_SUCCEED_LATER:
-                # One request can take longer than all the retries, so they start to count here.
-                deadline = deadline or self._clock() + _RETRY_SECONDS
-                if self._clock() + pause >= deadline or not await self._pause(pause):
+                # A pull can renew the lease during the pause.
+                if not await self._pause(pause) or self._clock() >= held.leased_until:
                     raise
                 pause = min(pause * 2, _LONGEST_PAUSE_SECONDS)
             else:

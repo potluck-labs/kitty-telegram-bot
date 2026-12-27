@@ -24,7 +24,13 @@ from kitty_bot.backend import BackendError
 from kitty_bot.dispatcher import build_dispatcher
 from kitty_bot.error_tracker import start_error_tracker
 from kitty_bot.notification_loop import NotificationLoop
-from tests.harness.backend import CHAT_ID, FakeBackend, member_joined, notification
+from tests.harness.backend import (
+    CHAT_ID,
+    LEASE_SECONDS,
+    FakeBackend,
+    member_joined,
+    notification,
+)
 from tests.harness.error_tracker import EU_DSN, FakeSentry
 from tests.harness.logs import LogOutput
 from tests.harness.private_values import ZELDAS_VALUES, assert_holds_no_private_value
@@ -60,6 +66,7 @@ async def running_loop(
     bot: Bot, backend: FakeBackend, hand_time: TimeByHand
 ) -> AsyncIterator[NotificationLoop]:
     """Run the loop until it only waits, and stop it after the test."""
+    backend.clock = hand_time.clock
     loop = NotificationLoop(bot, backend, clock=hand_time.clock, wait=hand_time.wait)
     running = asyncio.create_task(loop.run())
     try:
@@ -105,7 +112,7 @@ async def test_an_empty_pull_waits_2_seconds_before_the_next_one(
         assert backend.calls == ["leaseNotifications"]
 
         await hand_time.move(0.1)
-        assert backend.calls == ["leaseNotifications", "leaseNotifications", "ackNotifications"]
+        assert backend.calls == ["leaseNotifications", "leaseNotifications"]
         assert len(sent(telegram)) == 1
 
 
@@ -116,11 +123,10 @@ async def test_a_full_pull_is_followed_by_another_at_once(
     backend.queue_notifications(member_joined("Cara", user=ANA))
 
     async with running_loop(bot, backend, hand_time):
-        assert backend.calls == ["leaseNotifications", "ackNotifications"] * 2
+        assert backend.calls.count("leaseNotifications") == 2
         assert hand_time.now == 0
         assert hand_time.waits == [2]
-
-    assert len(sent(telegram)) == 51
+        assert len(sent(telegram)) == 51
 
 
 async def test_one_recipient_gets_their_notifications_in_order(
@@ -204,14 +210,17 @@ async def test_a_message_that_telegram_does_not_take_now_is_sent_again(
     telegram.fail_sends(ANA, error, error)
 
     async with running_loop(bot, backend, hand_time):
-        assert hand_time.waits == [1]
-        await hand_time.move(1)
-        assert hand_time.waits == [2]
+        await hand_time.move(0.9)
+        assert len(sent(telegram)) == 1
+        await hand_time.move(0.1)
+        assert len(sent(telegram)) == 2
+        await hand_time.move(1.9)
+        assert len(sent(telegram)) == 2
         assert backend.acks == []
-        await hand_time.move(2)
-        assert backend.acks == [(to_ana["id"], "delivered")]
+        await hand_time.move(0.1)
 
     assert sent(telegram) == [(ANA, "Ben joined Flat 3B")] * 3
+    assert backend.acks == [(to_ana["id"], "delivered")]
 
 
 async def test_a_message_that_keeps_failing_is_not_acked_and_the_loop_goes_on(
@@ -228,17 +237,18 @@ async def test_a_message_that_keeps_failing_is_not_acked_and_the_loop_goes_on(
     telegram.fail_sends(ZELDA, *[SERVER_ERROR] * 100)
 
     async with running_loop(bot, backend, hand_time):
-        for _ in range(30):
-            await hand_time.move(1)
-        # The backend hands both out again when their leases run out. Emil's keeps its place.
-        assert backend.acks == [(to_ben["id"], "delivered")]
+        # Past the end of the first lease, and into the second one.
+        for _ in range(LEASE_SECONDS // 10 + 4):
+            await hand_time.move(10)
+        assert len(logs.messages("WARNING")) == 1
         later = member_joined(user=ANA)
         backend.queue_notifications(later)
         await hand_time.move(2)
 
     assert backend.acks == [(to_ben["id"], "delivered"), (later["id"], "delivered")]
     assert (ZELDA, "Emil joined Flat 3B") not in sent(telegram)
-    assert len(logs.messages("WARNING")) == 1
+    # One for each lease.
+    assert len(logs.messages("WARNING")) == 2
     assert logs.messages("ERROR") == []
     assert_holds_no_private_value(logs.getvalue(), ZELDAS_VALUES)
 
@@ -309,7 +319,7 @@ async def test_a_bug_in_the_loop_is_reported_without_personal_data_and_the_loop_
     assert_holds_no_private_value(sentry.sent(), ZELDAS_VALUES)
 
 
-async def test_acks_that_fail_go_out_before_the_next_pull(
+async def test_an_ack_that_fails_goes_out_again_before_a_later_pull(
     bot: Bot, telegram: FakeTelegram, backend: FakeBackend, hand_time: TimeByHand
 ) -> None:
     to_ana = member_joined(user=ANA)
@@ -317,12 +327,14 @@ async def test_acks_that_fail_go_out_before_the_next_pull(
     backend.fail_acks(BackendError("the backend gave no readable answer"))
 
     async with running_loop(bot, backend, hand_time):
+        await hand_time.move(2)
         assert backend.acks == []
         await hand_time.move(2)
         assert backend.acks == [(to_ana["id"], "delivered")]
         assert backend.calls == [
             "leaseNotifications",
             "ackNotifications",
+            "leaseNotifications",
             "ackNotifications",
             "leaseNotifications",
         ]
@@ -394,7 +406,7 @@ async def test_shutdown_does_not_wait_to_send_again(
     telegram.fail_sends(ANA, SERVER_ERROR)
 
     async with running_loop(bot, backend, hand_time):
-        assert hand_time.waits == [1]
+        assert sorted(hand_time.waits) == [1, 2]
 
     assert len(sent(telegram)) == 2
     assert backend.acks == [(to_ben["id"], "delivered")]
@@ -408,10 +420,11 @@ async def test_shutdown_tries_acks_that_failed_once_more(
     backend.fail_acks(BackendError("the backend gave no readable answer"))
 
     async with running_loop(bot, backend, hand_time):
+        await hand_time.move(2)
+        assert backend.calls.count("ackNotifications") == 1
         assert backend.acks == []
 
     assert backend.acks == [(to_ana["id"], "delivered")]
-    assert backend.calls.count("leaseNotifications") == 1
 
 
 async def test_shutdown_does_not_wait_for_a_pull(
@@ -425,9 +438,187 @@ async def test_shutdown_does_not_wait_for_a_pull(
     assert backend.calls == ["leaseNotifications"]
 
 
+async def test_a_newer_notification_waits_for_an_older_one_whose_lease_ran_out(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, hand_time: TimeByHand
+) -> None:
+    backend.queue_notifications(member_joined("Ben", user=ANA), member_joined("Cara", user=ANA))
+    # A bug, so the bot doesn't try Ben's again under the same lease.
+    telegram.fail_sends(ANA, KeyError("a bug"))
+
+    async with running_loop(bot, backend, hand_time):
+        await hand_time.move(LEASE_SECONDS - 4)
+        backend.queue_notifications(member_joined("Dora", user=ANA))
+        await hand_time.move(2)
+        assert sent(telegram) == [(ANA, "Ben joined Flat 3B")]
+
+        await hand_time.move(2)
+
+    assert [text for _, text in sent(telegram)] == [
+        "Ben joined Flat 3B",
+        "Ben joined Flat 3B",
+        "Cara joined Flat 3B",
+        "Dora joined Flat 3B",
+    ]
+    assert len(backend.acks) == 3
+
+
+async def test_a_notification_is_not_sent_after_its_lease(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, hand_time: TimeByHand
+) -> None:
+    first, second = member_joined("Ben", user=ANA), member_joined("Cara", user=ANA)
+    backend.queue_notifications(first, second)
+    telegram.hold_messages()
+
+    async with running_loop(bot, backend, hand_time):
+        backend.fail_pulls(*[BackendError("no answer")] * 2)
+        await hand_time.move(LEASE_SECONDS)
+        telegram.take_messages()
+        await let_the_bot_act()
+        # Telegram took Ben's, but by then the lease of Cara's had run out too.
+        assert sent(telegram) == [(ANA, "Ben joined Flat 3B")]
+
+        await hand_time.move(2)
+        await hand_time.move(2)
+        assert sent(telegram) == [(ANA, "Ben joined Flat 3B"), (ANA, "Cara joined Flat 3B")]
+
+    assert backend.acks == [(first["id"], "delivered"), (second["id"], "delivered")]
+
+
+async def test_a_notification_that_comes_back_while_it_is_sent_is_not_sent_twice(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, hand_time: TimeByHand
+) -> None:
+    to_ana = member_joined(user=ANA)
+    backend.queue_notifications(to_ana)
+    telegram.hold_messages()
+
+    async with running_loop(bot, backend, hand_time):
+        await hand_time.move(LEASE_SECONDS)
+        assert backend.calls == ["leaseNotifications"] * 2
+        telegram.take_messages()
+        await hand_time.move(2)
+
+    assert len(sent(telegram)) == 1
+    assert backend.acks == [(to_ana["id"], "delivered")]
+
+
+async def test_a_notification_that_never_comes_back_does_not_block_its_recipient_forever(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, hand_time: TimeByHand
+) -> None:
+    lost, later = member_joined("Ben", user=ANA), member_joined("Cara", user=ANA)
+    backend.queue_notifications(lost)
+    telegram.fail_sends(ANA, KeyError("a bug"))
+
+    async with running_loop(bot, backend, hand_time):
+        backend.forget_notification(lost)
+        backend.queue_notifications(later)
+        await hand_time.move(LEASE_SECONDS)
+        assert len(sent(telegram)) == 1
+        # The answer to a pull can get lost, so it may be under one more lease.
+        await hand_time.move(LEASE_SECONDS)
+
+    assert sent(telegram) == [(ANA, "Ben joined Flat 3B"), (ANA, "Cara joined Flat 3B")]
+    assert backend.acks == [(later["id"], "delivered")]
+
+
+async def test_a_recipient_that_keeps_failing_does_not_hold_up_the_others(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, hand_time: TimeByHand
+) -> None:
+    to_ben, to_cara = member_joined(user=BEN), member_joined(user=CARA)
+    backend.queue_notifications(member_joined(user=ANA), to_ben)
+    telegram.fail_sends(ANA, *[SERVER_ERROR] * 100)
+
+    async with running_loop(bot, backend, hand_time):
+        backend.queue_notifications(to_cara)
+        await hand_time.move(2)
+        assert backend.acks == [(to_ben["id"], "delivered")]
+        await hand_time.move(2)
+        assert backend.acks == [(to_ben["id"], "delivered"), (to_cara["id"], "delivered")]
+
+
+async def test_the_bot_leases_no_more_than_1000_and_still_delivers_all_in_order(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, hand_time: TimeByHand
+) -> None:
+    names = [f"Ben {number}" for number in range(1100)]
+    # The contract allows 50 in one answer, and the fake checks each answer.
+    for start in range(0, 1100, 50):
+        some = names[start : start + 50]
+        backend.queue_notifications(*(member_joined(name, user=ANA) for name in some))
+    telegram.fail_sends(ANA, KeyError("a bug"))
+
+    async with running_loop(bot, backend, hand_time):
+        for _ in range(3):
+            await hand_time.move(2)
+        assert backend.leased == 1000
+        assert len(sent(telegram)) == 1
+
+        # Now all the leases run out, and Telegram takes the messages.
+        await hand_time.move(LEASE_SECONDS)
+        for _ in range(5):
+            await hand_time.move(2)
+
+    assert [text for _, text in sent(telegram)[1:]] == [f"{name} joined Flat 3B" for name in names]
+    assert len(backend.acks) == 1100
+
+
+async def test_acks_that_the_backend_refuses_do_not_stop_pulls_and_cause_no_second_message(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, hand_time: TimeByHand
+) -> None:
+    to_ana, to_ben = member_joined(user=ANA), member_joined(user=BEN)
+    backend.queue_notifications(to_ana)
+    backend.fail_acks(*[BackendError("the backend answered 400")] * 200)
+
+    async with running_loop(bot, backend, hand_time):
+        await hand_time.move(2)
+        backend.queue_notifications(to_ben)
+        await hand_time.move(2)
+        assert sent(telegram) == [(ANA, "Ben joined Flat 3B"), (BEN, "Ben joined Flat 3B")]
+
+        # Both come back. They were sent, so they only get their acks again.
+        await hand_time.move(LEASE_SECONDS)
+        assert backend.leased == 2
+        backend.answer_acks()
+        await hand_time.move(2)
+
+    assert len(sent(telegram)) == 2
+    assert sorted(backend.acks) == sorted(
+        [(to_ana["id"], "delivered"), (to_ben["id"], "delivered")]
+    )
+
+
+async def test_an_ack_that_is_always_refused_does_not_hold_up_the_later_ones(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, hand_time: TimeByHand
+) -> None:
+    refused, *others = [member_joined(user=ANA) for _ in range(51)]
+    last = others.pop()
+    backend.queue_notifications(refused, *others)
+    backend.queue_notifications(last)
+    backend.refuse_acks_of(refused)
+
+    async with running_loop(bot, backend, hand_time):
+        await hand_time.move(2)
+        await hand_time.move(2)
+        assert {ack_id for ack_id, _ in backend.acks} == {item["id"] for item in (*others, last)}
+
+
+async def test_shutdown_does_not_wait_for_an_ack_that_hangs(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, hand_time: TimeByHand
+) -> None:
+    to_ana = member_joined(user=ANA)
+    backend.queue_notifications(to_ana)
+    backend.hold_next_ack()
+
+    async with running_loop(bot, backend, hand_time):
+        await hand_time.move(2)
+        assert backend.calls == ["leaseNotifications", "ackNotifications"]
+
+    # The bot sends it again, because it doesn't know if the backend took it.
+    assert backend.acks == [(to_ana["id"], "delivered")]
+
+
 @asynccontextmanager
 async def running_bot(bot: Bot, backend: FakeBackend, hand_time: TimeByHand) -> AsyncIterator[None]:
     """Run the whole bot until it only waits, and stop it after the test as a signal would."""
+    backend.clock = hand_time.clock
     dispatcher = build_dispatcher(frozenset({int(ANA)}), backend)
     running = asyncio.create_task(
         run(bot, dispatcher, backend, clock=hand_time.clock, wait=hand_time.wait)
