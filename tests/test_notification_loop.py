@@ -30,6 +30,7 @@ from tests.harness.backend import (
     LEASE_SECONDS,
     FakeBackend,
     chat_linked,
+    chat_unlinked,
     group_renamed,
     member_joined,
     notification,
@@ -158,6 +159,72 @@ async def test_chat_linked_goes_to_the_chat(
 
     assert sent(telegram) == [(CHAT_ID, "Ana linked this chat to Lisbon trip.")]
     assert backend.acks == [(linked["id"], "delivered")]
+
+
+async def test_an_unlink_by_a_member_goes_to_the_chat(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, hand_time: TimeByHand
+) -> None:
+    unlinked = chat_unlinked("Flat 3B", unlinked_by="Ana", chat=CHAT_ID)
+    backend.queue_notifications(unlinked)
+
+    async with running_loop(bot, backend, hand_time):
+        pass
+
+    assert sent(telegram) == [
+        (
+            CHAT_ID,
+            "Ana unlinked this chat from Flat 3B. The Group and its Transactions stay.",
+        )
+    ]
+    assert backend.acks == [(unlinked["id"], "delivered")]
+
+
+async def test_a_removal_of_the_bot_from_the_chat_goes_to_each_user_member(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, hand_time: TimeByHand
+) -> None:
+    to_ana, to_ben = (
+        chat_unlinked("Flat 3B", chat_title="Flatmates 🏠", unlinked_by=None, user=user)
+        for user in (ANA, BEN)
+    )
+    backend.queue_notifications(to_ana, to_ben)
+
+    async with running_loop(bot, backend, hand_time):
+        pass
+
+    # `/start` in the chat would make a second Group, so the message must not name it.
+    text = (
+        "Kitty was removed from the chat Flatmates 🏠, so it no longer records for Flat 3B."
+        " The Group stays. To link it to a chat again, send /group link."
+    )
+    assert sent(telegram) == [(ANA, text), (BEN, text)]
+    assert backend.acks == [(to_ana["id"], "delivered"), (to_ben["id"], "delivered")]
+
+
+# The contract doesn't say who `unlinked_by` is when the Group ends.
+@pytest.mark.parametrize("unlinked_by", ["Ana", None])
+async def test_the_end_of_a_group_goes_to_its_chat(
+    unlinked_by: str | None,
+    bot: Bot,
+    telegram: FakeTelegram,
+    backend: FakeBackend,
+    hand_time: TimeByHand,
+) -> None:
+    ended = chat_unlinked(
+        "Flat 3B", unlinked_by=unlinked_by, reason="last_member_left", chat=CHAT_ID
+    )
+    backend.queue_notifications(ended)
+
+    async with running_loop(bot, backend, hand_time):
+        pass
+
+    assert sent(telegram) == [
+        (
+            CHAT_ID,
+            "The last User left Flat 3B, so the Group has ended."
+            " This chat is no longer linked to it.",
+        )
+    ]
+    assert backend.acks == [(ended["id"], "delivered")]
 
 
 async def test_an_empty_pull_waits_2_seconds_before_the_next_one(

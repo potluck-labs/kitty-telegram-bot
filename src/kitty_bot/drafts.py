@@ -202,6 +202,7 @@ class GroupAction(StrEnum):
     INVITE = "invite"
     RENAME = "rename"
     LINK = "link"
+    UNLINK = "unlink"
 
 
 class GroupDraft(CommandDraft):

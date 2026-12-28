@@ -182,6 +182,7 @@ DIRECTORY = httpx.Response(
 ACCEPTED_NOTICE = httpx.Response(204, headers={"Kitty-API-Version": "1.2.0"})
 CHANGED_TIME_ZONE = answer(204)
 DELETED_ACCOUNT = answer(204)
+UNLINKED_CHAT = answer(204)
 ACKED = answer(204)
 
 
@@ -451,6 +452,30 @@ def chat_linked(
     )
 
 
+def chat_unlinked(
+    group_name: str,
+    *,
+    chat_title: str = "Flat 3B",
+    unlinked_by: str | None,
+    reason: str | None = None,
+    user: str | None = None,
+    chat: str | None = None,
+) -> dict[str, object]:
+    """Build a `chat_unlinked` Notification. `unlinked_by` is the name of a Member."""
+    member = {"id": ANAS_FLAT_MEMBER_ID, "name": unlinked_by}
+    return notification(
+        "chat_unlinked",
+        {
+            "group": {"id": FLAT_GROUP_ID, "name": group_name},
+            "chat_title": chat_title,
+            "unlinked_by": member if unlinked_by is not None else None,
+            "reason": reason,
+        },
+        user=user,
+        chat=chat,
+    )
+
+
 def notification(
     type_name: str, data: dict[str, object], *, user: str | None = None, chat: str | None = None
 ) -> dict[str, object]:
@@ -534,6 +559,8 @@ class Write(NamedTuple):
     group_id: str | None = None
     # The same for a Member.
     member_id: str | None = None
+    # The same for a chat.
+    chat_id: str | None = None
 
 
 class FakeBackend:
@@ -586,6 +613,7 @@ class FakeBackend:
         self.answer_invite_code("x7Kq_2-mPz")
         self.answer_link_code("Lk7_t-9Zp")
         self._link_error: Refusal | None = None
+        self._unlink_error: Refusal | None = None
         self.answer_join("Flat 3B", "Ana")
         self.answer_health(document()["info"]["version"])
         self.answer_privacy_notice(1, "# Privacy")
@@ -781,6 +809,10 @@ class FakeBackend:
         check_response("linkChat", response)
         self._link_error = failure(response)
 
+    def refuse_unlink(self, response: httpx.Response) -> None:
+        check_response("unlinkChat", response)
+        self._unlink_error = failure(response)
+
     def answer_join(
         self, group_name: str, member_name: str, *, warnings: Sequence[str] = ()
     ) -> None:
@@ -897,7 +929,7 @@ class FakeBackend:
         self._new_group = self._group_error = self._invite_codes = no_answer
         self._renamed_group = no_answer
         self._new_placeholder = self._renamed_member = no_answer
-        self._link_codes = self._link_error = no_answer
+        self._link_codes = self._link_error = self._unlink_error = no_answer
         self._chat_links = [no_answer]
         self._pull_errors = [no_answer] * 1000
         self._renewal_errors = [no_answer] * 1000
@@ -1047,6 +1079,12 @@ class FakeBackend:
         self.writes.append(Write(body, idempotency_key))
         if self._link_error is not None:
             raise self._link_error
+
+    async def unlink_chat(self, actor: Actor, chat_id: str, *, idempotency_key: str) -> None:
+        self.calls.append("unlinkChat")
+        self.writes.append(Write(None, idempotency_key, chat_id=chat_id))
+        if self._unlink_error is not None:
+            raise self._unlink_error
 
     async def create_group(
         self, actor: Actor, request: CreateGroupRequest, *, idempotency_key: str

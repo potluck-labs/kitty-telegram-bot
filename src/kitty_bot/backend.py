@@ -223,6 +223,8 @@ class BackendClient(Protocol):
         idempotency_key: str,
     ) -> None: ...
 
+    async def unlink_chat(self, actor: Actor, chat_id: str, *, idempotency_key: str) -> None: ...
+
     async def create_group(
         self, actor: Actor, request: CreateGroupRequest, *, idempotency_key: str
     ) -> CreatedGroup: ...
@@ -455,6 +457,12 @@ class HttpBackendClient:
             link_code=link_code.get_secret_value(), chat_id=ChannelId(chat_id), title=title
         )
         await self._write("POST", "/v1/chats", body, actor, idempotency_key, expected_status=201)
+
+    async def unlink_chat(self, actor: Actor, chat_id: str, *, idempotency_key: str) -> None:
+        """Remove the link between a chat and its Group. The Group and its Transactions stay."""
+        await self._write(
+            "DELETE", f"/v1/chats/{chat_id}", None, actor, idempotency_key, expected_status=204
+        )
 
     async def create_group(
         self, actor: Actor, request: CreateGroupRequest, *, idempotency_key: str

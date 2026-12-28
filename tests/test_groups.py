@@ -501,9 +501,9 @@ async def test_an_action_that_does_not_work_yet_gets_the_usage_reply(
     [reply] = sent(telegram)
     assert reply.text == (
         '"leave" is not something /group does.'
-        " Its actions are new, invite, rename, and link.\n\n"
+        " Its actions are new, invite, rename, link, and unlink.\n\n"
         "Usage:\n/group [in:]\n/group new <name>\n/group invite [in:]\n"
-        "/group rename <name> [in:]\n/group link [in:]\n"
+        "/group rename <name> [in:]\n/group link [in:]\n/group unlink [in:]\n"
         "Example: /group new Lisbon trip"
     )
 

@@ -48,6 +48,7 @@ NOT_A_MEMBER = "You aren't a Member of this Group. Ask a Member for the Join but
 NO_ONE_CAN_JOIN = "No one can join a Personal Group."
 PERSONAL_GROUP_HAS_NO_CHAT = "A Personal Group can't have a chat."
 PLACEHOLDER_MARK = " (Placeholder Member)"
+ONLY_MEMBERS_UNLINK = "Only a Member of the Group can unlink its chat."
 _BUTTON_WORKS_ONCE = "The button works once, for 1 hour."
 
 # With 50 Members, longer names than this can make a message too long.
@@ -235,6 +236,36 @@ async def _link_button(bot: Bot, link_code: SecretStr) -> InlineKeyboardMarkup:
     link = f"{await private_chat_link(bot)}?startgroup={link_code.get_secret_value()}"
     button = InlineKeyboardButton(text="Add to a group chat", url=link)
     return InlineKeyboardMarkup(inline_keyboard=[[button]])
+
+
+async def unlink_chat(call: CommandCall[GroupDraft]) -> str | None:
+    """Remove the link between a Group and its chat. In that chat, one that worked gets no reply.
+
+    The backend tells the chat with a Notification, which is the confirmation.
+    """
+    chosen = await find_group_to_manage(call, call.draft.group)
+    if isinstance(chosen, str):
+        return chosen
+    no_chat = f"{chosen.name} has no chat to unlink."
+    if is_in_group_chat(call.message):
+        chat_id, confirmation = str(call.message.chat.id), None
+    else:
+        chat = (await call.backend.get_group(call.actor, chosen.id)).chat
+        if chat is None:
+            return no_chat
+        chat_id = chat.chat_id.root
+        confirmation = (
+            f"The chat {chat.title} is no longer linked to {chosen.name}."
+            " The Group and its Transactions stay."
+        )
+    try:
+        await call.backend.unlink_chat(call.actor, chat_id, idempotency_key=call.idempotency_key)
+    except BackendError as error:
+        replies_by_code = {"not_permitted": ONLY_MEMBERS_UNLINK, "chat_not_linked": no_chat}
+        if reply := error.pick_reply(replies_by_code):
+            return reply
+        raise
+    return confirmation
 
 
 async def find_linked_group(backend: BackendClient, actor: Actor, chat_id: int) -> GroupRef | None:

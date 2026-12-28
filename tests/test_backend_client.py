@@ -46,6 +46,7 @@ from tests.harness.backend import (
     DELETED_ACCOUNT,
     DIRECTORY,
     FLAT_GROUP_ID,
+    UNLINKED_CHAT,
     account,
     accounts,
     answer,
@@ -1323,6 +1324,37 @@ async def test_a_refused_link_says_why(
 
     with pytest.raises(BackendError) as refusal:
         await link_the_flat_chat(http_backend)
+
+    assert refusal.value.code == code
+
+
+CHAT_URL = f"{BACKEND_URL}/v1/chats/{CHAT_ID}"
+
+
+async def test_unlinking_a_chat_sends_the_actor_and_the_key(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    check_response("unlinkChat", UNLINKED_CHAT)
+    route = respx_mock.delete(CHAT_URL).mock(return_value=UNLINKED_CHAT)
+
+    await http_backend.unlink_chat(ANA, CHAT_ID, idempotency_key="tg:-1001234567890:7")
+
+    request = route.calls.last.request
+    check_request("unlinkChat", request)
+    assert_sent_for_ana(request, idempotency_key="tg:-1001234567890:7")
+    assert request.content == b""
+
+
+@pytest.mark.parametrize(("status", "code"), [(403, "not_permitted"), (404, "chat_not_linked")])
+async def test_a_refused_unlink_says_why(
+    status: int, code: str, respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    response = problem(status, code)
+    check_response("unlinkChat", response)
+    respx_mock.delete(CHAT_URL).mock(return_value=response)
+
+    with pytest.raises(BackendError) as refusal:
+        await http_backend.unlink_chat(ANA, CHAT_ID, idempotency_key="tg:5550001:7")
 
     assert refusal.value.code == code
 

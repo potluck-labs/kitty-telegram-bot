@@ -165,6 +165,7 @@ def test_a_wrong_expense_has_one_problem(text: str, problem: DraftProblem) -> No
         ("/group", GroupDraft()),
         ("/group in:Lisbon trip", GroupDraft(group="Lisbon trip")),
         ("/group link in:lisbon", GroupDraft(action=GroupAction.LINK, group="lisbon")),
+        ("/group unlink in:lisbon", GroupDraft(action=GroupAction.UNLINK, group="lisbon")),
         (
             "/group new Lisbon  trip",
             GroupDraft(action=GroupAction.NEW, new_name="Lisbon trip"),

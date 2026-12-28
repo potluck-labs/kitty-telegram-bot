@@ -62,6 +62,7 @@ def reply_to(text: str) -> str:
             "/member rename <name> <new name> [in:]",
             "/member rename me Benny",
         ),
+        ("/group unlink x", "/group unlink [in:]", "/group unlink in:flat-3b"),
     ],
 )
 def test_the_reply_ends_with_the_usage_line_and_an_example_that_works(

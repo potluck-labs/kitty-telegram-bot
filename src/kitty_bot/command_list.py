@@ -40,6 +40,7 @@ from kitty_bot.groups import (
     make_link_button,
     rename_group,
     show_group,
+    unlink_chat,
 )
 from kitty_bot.income import record_income
 from kitty_bot.members import add_placeholder_member, rename_member, show_members
@@ -193,7 +194,7 @@ COMMANDS: tuple[Command, ...] = (
     ),
     Command(
         "group",
-        "See, make, or change a Group, or invite people to it",
+        "See, make, or change a Group, invite people to it, and link or unlink its chat",
         parse_group,
         {
             None: Action(show_group, Usage("[in:]", "in:flat-3b"), works_in=Chats.BOTH),
@@ -205,6 +206,9 @@ COMMANDS: tuple[Command, ...] = (
                 rename_group, Usage("<name> [in:]", "Flat 3C"), works_in=Chats.BOTH
             ),
             GroupAction.LINK: Action(make_link_button, Usage("[in:]", "in:flat-3b")),
+            GroupAction.UNLINK: Action(
+                unlink_chat, Usage("[in:]", "in:flat-3b"), works_in=Chats.BOTH
+            ),
         },
     ),
     Command(
