@@ -21,6 +21,7 @@ from kitty_bot.backend import (
 )
 from kitty_bot.channel_api.models import LimitName, Membership
 from kitty_bot.match_key import as_one_word
+from kitty_bot.member_list import MOST_MEMBERS
 from kitty_bot.privacy_notice import AgreeToNewNotice
 from kitty_bot.start_codes import is_well_formed
 
@@ -33,7 +34,9 @@ ALREADY_MEMBER = "You are already in this Group."
 LINK_UNKNOWN = "This link doesn't work. Ask a Member of the Group for a new one."
 _REPLIES_BY_CODE = {"already_member": ALREADY_MEMBER, "invite_code_unknown": LINK_UNKNOWN}
 _REPLIES_BY_LIMIT = {
-    LimitName.group_members: "This Group is full. A Group can have at most 50 Members.",
+    LimitName.group_members: (
+        f"This Group is full. A Group can have at most {MOST_MEMBERS} Members."
+    ),
     LimitName.user_groups: "You can be in at most 50 Groups, so you didn't join this one.",
 }
 
