@@ -16,6 +16,8 @@ from kitty_bot.drafts import (
     GroupAction,
     GroupDraft,
     IncomeDraft,
+    MemberAction,
+    MemberDraft,
     SplitDraft,
     SplitKind,
     SplitProblemKind,
@@ -179,6 +181,18 @@ def test_a_wrong_expense_has_one_problem(text: str, problem: DraftProblem) -> No
         (
             "/group rename Lisbon  trip in:flat 3b",
             GroupDraft(action=GroupAction.RENAME, group="flat 3b", new_name="Lisbon trip"),
+        ),
+        ("/member", MemberDraft()),
+        ("/member in:Lisbon trip", MemberDraft(group="Lisbon trip")),
+        (
+            "/member add Uncle  Tom in:flat 3b",
+            MemberDraft(action=MemberAction.ADD, group="flat 3b", new_name="Uncle Tom"),
+        ),
+        (
+            "/member rename ben-n Big  Ben in:flat 3b",
+            MemberDraft(
+                action=MemberAction.RENAME, group="flat 3b", member="ben-n", new_name="Big Ben"
+            ),
         ),
     ],
 )
@@ -400,7 +414,13 @@ def test_other_texts_give_no_draft(text: str) -> None:
 
 # The field `command` says which draft to load.
 type AnyDraft = Annotated[
-    ExpenseDraft | TransferDraft | IncomeDraft | AccountDraft | GroupDraft | TimezoneDraft,
+    ExpenseDraft
+    | TransferDraft
+    | IncomeDraft
+    | AccountDraft
+    | GroupDraft
+    | MemberDraft
+    | TimezoneDraft,
     Field(discriminator="command"),
 ]
 
@@ -417,6 +437,7 @@ type AnyDraft = Annotated[
         "/account new visa -320",
         "/account bank",
         "/group new Lisbon trip",
+        "/member rename dad Father",
         "/timezone lisbon",
     ],
 )
