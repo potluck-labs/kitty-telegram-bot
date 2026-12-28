@@ -23,10 +23,9 @@ from kitty_bot.channel_api.models import (
 from kitty_bot.command_call import Reply
 from kitty_bot.commands import command_key_of, command_name
 from kitty_bot.group_chats import is_in_group_chat
+from kitty_bot.group_to_manage import NOT_A_MEMBER, find_linked_group
 from kitty_bot.groups import (
     LIMIT_REACHED,
-    NOT_A_MEMBER,
-    find_linked_group,
     invite_with_button,
     join_button,
     read_join_link,
