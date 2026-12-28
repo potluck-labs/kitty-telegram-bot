@@ -56,6 +56,7 @@ def reply_to(text: str) -> str:
         ("/group invite new", "/group invite [in:]", "/group invite in:flat-3b"),
         ("/group rename", "/group rename <name> [in:]", "/group rename Flat 3C"),
         ("/group link x", "/group link [in:]", "/group link in:flat-3b"),
+        ("/group unlink x", "/group unlink [in:]", "/group unlink in:flat-3b"),
     ],
 )
 def test_the_reply_ends_with_the_usage_line_and_an_example_that_works(
