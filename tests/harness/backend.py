@@ -153,6 +153,7 @@ DIRECTORY = httpx.Response(
 ACCEPTED_NOTICE = httpx.Response(204, headers={"Kitty-API-Version": "1.2.0"})
 CHANGED_TIME_ZONE = answer(204)
 DELETED_ACCOUNT = answer(204)
+UNLINKED_CHAT = answer(204)
 ACKED = answer(204)
 
 
@@ -498,6 +499,8 @@ class Write(NamedTuple):
     account_id: str | None = None
     # The same for a Group.
     group_id: str | None = None
+    # The same for a chat.
+    chat_id: str | None = None
 
 
 class FakeBackend:
@@ -548,6 +551,7 @@ class FakeBackend:
         self.answer_invite_code("x7Kq_2-mPz")
         self.answer_link_code("Lk7_t-9Zp")
         self._link_error: Refusal | None = None
+        self._unlink_error: Refusal | None = None
         self.answer_join("Flat 3B", "Ana")
         self.answer_health(document()["info"]["version"])
         self.answer_privacy_notice(1, "# Privacy")
@@ -719,6 +723,10 @@ class FakeBackend:
         check_response("linkChat", response)
         self._link_error = failure(response)
 
+    def refuse_unlink(self, response: httpx.Response) -> None:
+        check_response("unlinkChat", response)
+        self._unlink_error = failure(response)
+
     def answer_join(
         self, group_name: str, member_name: str, *, warnings: Sequence[str] = ()
     ) -> None:
@@ -834,7 +842,7 @@ class FakeBackend:
         self._deletion_error = self._membership = no_answer
         self._new_group = self._group_error = self._invite_codes = no_answer
         self._renamed_group = no_answer
-        self._link_codes = self._link_error = no_answer
+        self._link_codes = self._link_error = self._unlink_error = no_answer
         self._chat_links = [no_answer]
         self._pull_errors = [no_answer] * 1000
         self._renewal_errors = [no_answer] * 1000
@@ -984,6 +992,12 @@ class FakeBackend:
         self.writes.append(Write(body, idempotency_key))
         if self._link_error is not None:
             raise self._link_error
+
+    async def unlink_chat(self, actor: Actor, chat_id: str, *, idempotency_key: str) -> None:
+        self.calls.append("unlinkChat")
+        self.writes.append(Write(None, idempotency_key, chat_id=chat_id))
+        if self._unlink_error is not None:
+            raise self._unlink_error
 
     async def create_group(
         self, actor: Actor, request: CreateGroupRequest, *, idempotency_key: str
