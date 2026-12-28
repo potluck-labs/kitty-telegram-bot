@@ -1,7 +1,9 @@
 """The Log rule. Every log line is JSON, and none of them holds personal data.
 
 The first tests check single lines. The others send Zelda's commands as whole updates, through the
-real backend client, and look for her values in everything that the bot logs.
+real backend client, and look for her values in everything that the bot logs. The last ones do the
+same for Groups, with the crash reports too: a flow that lets people or a chat into a Group, a pull
+of Notifications, or a failed call belongs there.
 """
 
 import json
@@ -15,21 +17,27 @@ import httpx
 import pytest
 import respx
 from aiogram import Bot
-from aiogram.methods import SendMessage
+from aiogram.exceptions import TelegramForbiddenError
+from aiogram.methods import AnswerCallbackQuery, SendMessage
 from aiogram.types import Message, Update
+from respx.models import Call
 
 from kitty_bot.backend import HttpBackendClient
 from kitty_bot.dispatcher import build_dispatcher
+from kitty_bot.error_tracker import start_error_tracker
 from tests.harness.backend import (
+    ACKED,
     ANAS_FLAT_MEMBER_ID,
     BACKEND_URL,
     BENS_FLAT_MEMBER_ID,
     CHANGED_TIME_ZONE,
+    CREATED_USER,
     FLAT_GROUP,
     FLAT_GROUP_ID,
     account,
     answer,
     category,
+    chat_linked,
     created_account,
     created_group,
     created_transaction,
@@ -37,7 +45,11 @@ from tests.harness.backend import (
     expense,
     income,
     invite_code,
+    joined,
+    leased,
     link_code,
+    linked_chat,
+    member_joined,
     new_group,
     problem,
     transfer,
@@ -45,16 +57,20 @@ from tests.harness.backend import (
 )
 from tests.harness.commands import parse_command
 from tests.harness.contract import check_request, check_response
-from tests.harness.error_tracker import FakeSentry, run_until_crash
+from tests.harness.error_tracker import EU_DSN, FakeSentry, run_until_crash
 from tests.harness.logs import LogOutput
 from tests.harness.private_values import (
     ZELDAS_VALUES,
+    assert_holds_no_backend_call,
     assert_holds_no_private_value,
     assert_refused_message_leaks_nothing,
+    fail_to_connect,
     private_values_in,
 )
+from tests.harness.running import running_bot
 from tests.harness.telegram import FakeTelegram
-from tests.harness.updates import ZELDA, ZELDA_ID, ZELDAS_CHAT, message
+from tests.harness.time import TimeByHand, let_the_bot_act
+from tests.harness.updates import ZELDA, ZELDA_ID, ZELDAS_CHAT, message, tap
 
 
 def test_a_line_from_the_bot_is_json_with_its_fields(logs: LogOutput) -> None:
@@ -262,7 +278,7 @@ def refuse(command: Command) -> httpx.Response:
     return refusal
 
 
-def fail_to_connect(command: Command) -> httpx.Response:
+def lose_connection(command: Command) -> httpx.Response:
     raise httpx.ConnectError(f"no connection for {command.text}")
 
 
@@ -277,7 +293,7 @@ def answer_outside_the_contract(command: Command) -> httpx.Response:
     [
         pytest.param(lambda command: command.done, [], id="recorded"),
         pytest.param(refuse, ["A command failed"], id="refusal without its own reply"),
-        pytest.param(fail_to_connect, ["A command failed"], id="failed call"),
+        pytest.param(lose_connection, ["A command failed"], id="failed call"),
         pytest.param(answer_outside_the_contract, ["A command failed"], id="unreadable answer"),
     ],
 )
@@ -318,6 +334,7 @@ async def test_no_log_line_about_recording_holds_a_private_value(
     )
     assert logs.messages("WARNING") == warnings_of_each * len(COMMANDS)
     assert_holds_no_private_value(logs.getvalue(), PRIVATE_VALUES)
+    assert_holds_no_backend_call(logs.getvalue(), backend_api.calls)
 
 
 @pytest.mark.parametrize(
@@ -407,9 +424,372 @@ async def test_a_crash_after_a_command_leaves_private_values_out_of_the_logs_and
     assert_refused_message_leaks_nothing(logs, sentry, PRIVATE_VALUES)
 
 
-@pytest.mark.parametrize("name", PRIVATE_VALUES)
+# A new person whose Telegram account has a last name, their group chat, and the name that they get
+# in the Group. The Group and the codes are the ones above.
+ZELDA_QUILL = ZELDA | {"last_name": "Quillfeather"}
+ZELDAS_GROUP_CHAT = {"id": -1007346660288, "type": "supergroup", "title": "Tulpenplatz"}
+MEMBER_NAME = "Rosalinde"
+AGREE_AND_JOIN = f"agree_join:3:{INVITE_CODE}"
+
+START_IN_CHAT = "/start@kitty_test_bot"
+JOIN = f"/start {INVITE_CODE}"
+LINK_TAP = f"/start@kitty_test_bot {LINK_CODE}"
+
+GROUP_VALUES = ZELDAS_VALUES | {
+    "last name": "Quillfeather",
+    "Member": MEMBER_NAME,
+    "Group": "Windmuehle",
+    "new Group": "Bootstour",
+    "chat title": "Tulpenplatz",
+    "chat id": "1007346660288",
+    "Invite code": INVITE_CODE,
+    "Link code": LINK_CODE,
+    "text of /start in a chat": START_IN_CHAT,
+    "text of the Join link": JOIN,
+    "text of the tap that links a chat": LINK_TAP,
+    "text of /group new": COMMANDS["/group new"].text,
+    "text of /group link": COMMANDS["/group link"].text,
+}
+ALL_PRIVATE_VALUES = PRIVATE_VALUES | GROUP_VALUES
+OF_ZELDA = {*ZELDAS_VALUES, "last name"}
+
+
+def in_private(text: str) -> Update:
+    raw = message(ZELDA_QUILL, ZELDAS_CHAT | {"last_name": "Quillfeather"}, text)
+    return Update.model_validate({"update_id": 1, "message": raw})
+
+
+def in_group_chat(text: str) -> Update:
+    raw = message(ZELDA_QUILL, ZELDAS_GROUP_CHAT, text)
+    return Update.model_validate({"update_id": 1, "message": raw})
+
+
+class Flow(NamedTuple):
+    updates: list[Update]
+    # What the bot asks the backend for when everything works, in order.
+    operations: list[str]
+    # How each message of the bot starts then.
+    replies: list[str]
+    # The names of the private values that go through the bot.
+    handled: set[str]
+    # How many of the updates crash when Telegram refuses every message, and the last button is used
+    # up. Then each of them has something to say.
+    crashes: int
+
+
+FLOWS = {
+    "/start in a group chat": Flow(
+        [in_group_chat(START_IN_CHAT)],
+        ["getChat", "createGroup", "getInviteCode"],
+        ["Windmuehle is ready."],
+        OF_ZELDA | {"Group", "chat title", "chat id", "Invite code", "text of /start in a chat"},
+        crashes=1,
+    ),
+    "a new person joins": Flow(
+        [in_private(JOIN), tap(AGREE_AND_JOIN, ZELDA_QUILL)],
+        ["joinGroup", "getPrivacyNotice", "createUser", "joinGroup", "getDirectory"],
+        [
+            "Kitty keeps",
+            f"You're signed up. Welcome to Kitty! You joined Windmuehle as {MEMBER_NAME}",
+        ],
+        OF_ZELDA | {"Group", "Member", "Invite code", "text of the Join link"},
+        crashes=2,
+    ),
+    "a Group gets its chat": Flow(
+        [
+            in_private(COMMANDS["/group new"].text),
+            in_private(COMMANDS["/group link"].text),
+            in_group_chat(LINK_TAP),
+        ],
+        [
+            *("createGroup", "getInviteCode", "createChatLinkCode"),
+            *("getDirectory", "createChatLinkCode"),
+            "linkChat",
+        ],
+        # The `chat_linked` Notification is the answer to the tap.
+        ["Bootstour is ready.", "To record for Windmuehle in a group chat, tap the button"],
+        set(GROUP_VALUES) - {"Member", "text of the Join link"},
+        crashes=3,
+    ),
+}
+
+
+@pytest.fixture
+def groups_api(backend_api: respx.MockRouter) -> respx.MockRouter:
+    """The same backend for the flows about Groups, where every call works.
+
+    Zelda isn't a User until she signs up, but only `joinGroup` says so.
+    """
+
+    def create_group(request: httpx.Request) -> httpx.Response:
+        is_for_chat = "chat" in json.loads(request.content)
+        return created_group(new_group("Windmuehle" if is_for_chat else "Bootstour"))
+
+    backend_api.get("/v1/notifications").mock(return_value=leased())
+    backend_api.get(f"/v1/chats/{ZELDAS_GROUP_CHAT['id']}").mock(
+        return_value=problem(404, "chat_not_linked")
+    )
+    backend_api.post("/v1/groups").mock(side_effect=create_group)
+    backend_api.post(LINK_CODE_PATH).mock(return_value=link_code(LINK_CODE))
+    backend_api.post("/v1/chats").mock(return_value=linked_chat("Windmuehle"))
+    backend_api.get("/v1/privacy-notice").mock(
+        return_value=answer(200, {"version": 3, "markdown": "Kitty keeps your name."})
+    )
+    backend_api.post("/v1/users").mock(return_value=CREATED_USER)
+    backend_api.post("/v1/memberships").mock(
+        side_effect=[problem(403, "actor_not_registered"), joined("Windmuehle", MEMBER_NAME)]
+    )
+    return backend_api
+
+
+def calls_for_updates(router: respx.MockRouter) -> list[Call]:
+    """The backend calls, without those that the bot makes by itself."""
+    own = ("/health", "/v1/notifications")
+    return [call for call in router.calls if call.request.url.path not in own]
+
+
+def content_of(calls: list[Call]) -> str:
+    """Everything that went over the network to the backend and back."""
+    parts = [
+        f"{call.request.url} {call.request.headers.multi_items()}"
+        f" {call.request.content.decode()} {call.response.text}"
+        for call in calls
+    ]
+    return "\n".join(parts)
+
+
+@pytest.mark.usefixtures("started_bot")
+@pytest.mark.parametrize("flow", FLOWS.values(), ids=FLOWS)
+async def test_no_log_line_about_a_group_holds_a_private_value(
+    flow: Flow,
+    groups_api: respx.MockRouter,
+    bot: Bot,
+    telegram: FakeTelegram,
+    http_backend: HttpBackendClient,
+    hand_time: TimeByHand,
+    sentry: FakeSentry,
+    logs: LogOutput,
+) -> None:
+    start_error_tracker(EU_DSN, sentry)
+    telegram.answer(AnswerCallbackQuery, True)
+
+    async with running_bot(bot, http_backend, hand_time, ZELDA_ID):
+        for update in flow.updates:
+            telegram.deliver(update)
+            await let_the_bot_act()
+
+    calls = calls_for_updates(groups_api)
+    for operation, call in zip(flow.operations, calls, strict=True):
+        check_request(operation, call.request)
+    messages = [call for call in telegram.calls if isinstance(call, SendMessage)]
+    for reply, start in zip(messages, flow.replies, strict=True):
+        assert reply.text.startswith(start)
+    updates = [update.model_dump_json(exclude_none=True) for update in flow.updates]
+    handled = "\n".join([*updates, content_of(calls)])
+    assert private_values_in(handled, GROUP_VALUES) == flow.handled
+    # A bot where all goes well has nothing else to say.
+    assert [line["message"] for line in logs.lines()] == ["The bot starts polling"]
+    assert_holds_no_private_value(logs.getvalue(), ALL_PRIVATE_VALUES)
+    assert_holds_no_backend_call(logs.getvalue(), groups_api.calls)
+    assert sentry.envelopes() == []
+
+
+@pytest.mark.usefixtures("started_bot")
+@pytest.mark.parametrize("flow", FLOWS.values(), ids=FLOWS)
+async def test_a_crash_about_a_group_leaves_private_values_out_of_the_logs_and_the_report(
+    flow: Flow,
+    groups_api: respx.MockRouter,
+    bot: Bot,
+    telegram: FakeTelegram,
+    http_backend: HttpBackendClient,
+    hand_time: TimeByHand,
+    sentry: FakeSentry,
+    logs: LogOutput,
+) -> None:
+    start_error_tracker(EU_DSN, sentry)
+    groups_api.post("/v1/chats").mock(
+        return_value=problem(409, "link_code_used", detail=f"no: {LINK_CODE}")
+    )
+    telegram.answer(AnswerCallbackQuery, True)
+    # The exception holds the call that failed, with its text, its buttons, and its chat.
+    telegram.refuse(SendMessage, f"Bad Request: no {' '.join(GROUP_VALUES.values())}")
+
+    async with running_bot(bot, http_backend, hand_time, ZELDA_ID):
+        for update in flow.updates:
+            telegram.deliver(update)
+            await let_the_bot_act()
+
+    crashes = [line for line in logs.lines() if line["level"] == "ERROR"]
+    assert [crash["exception"][0]["type"] for crash in crashes] == (
+        ["TelegramBadRequest"] * flow.crashes
+    )
+    reported = [event["exception"]["values"][-1]["type"] for event in sentry.events()]
+    assert reported == ["TelegramBadRequest"] * flow.crashes
+    for output in (logs.getvalue(), sentry.sent()):
+        assert_holds_no_private_value(output, ALL_PRIVATE_VALUES)
+        assert_holds_no_backend_call(output, groups_api.calls)
+
+
+@pytest.mark.usefixtures("started_bot")
+@pytest.mark.parametrize("refused", ["member_joined", "chat_linked"])
+async def test_no_log_line_about_a_pull_holds_a_private_value(
+    refused: str,
+    groups_api: respx.MockRouter,
+    bot: Bot,
+    telegram: FakeTelegram,
+    http_backend: HttpBackendClient,
+    hand_time: TimeByHand,
+    sentry: FakeSentry,
+    logs: LogOutput,
+) -> None:
+    start_error_tracker(EU_DSN, sentry)
+    chats = {"member_joined": str(ZELDA_ID), "chat_linked": str(ZELDAS_GROUP_CHAT["id"])}
+    pulled = [
+        member_joined(MEMBER_NAME, "Windmuehle", user=chats["member_joined"]),
+        chat_linked(MEMBER_NAME, "Windmuehle", chat_title="Tulpenplatz", chat=chats["chat_linked"]),
+    ]
+    first_pull = leased(*pulled)
+    check_response("leaseNotifications", first_pull)
+    pulls = iter([first_pull])
+    groups_api.get("/v1/notifications").mock(side_effect=lambda _: next(pulls, leased()))
+    ack = groups_api.post("/v1/notifications/acks").mock(return_value=ACKED)
+    text = f"{MEMBER_NAME} and Windmuehle"
+    telegram.fail_sends(
+        chats[refused],
+        TelegramForbiddenError(
+            SendMessage(chat_id=chats[refused], text=text),
+            f"Forbidden: bot was kicked from Tulpenplatz, no {text}",
+        ),
+    )
+
+    async with running_bot(bot, http_backend, hand_time, ZELDA_ID):
+        await hand_time.move(2)
+
+    messages = [call for call in telegram.calls if isinstance(call, SendMessage)]
+    assert [(call.chat_id, call.text) for call in messages] == [
+        (chats["member_joined"], f"{MEMBER_NAME} joined Windmuehle"),
+        (chats["chat_linked"], f"{MEMBER_NAME} linked this chat to Windmuehle."),
+    ]
+    acks = [item for call in ack.calls for item in json.loads(call.request.content)["acks"]]
+    assert {item["id"]: item["result"] for item in acks} == {
+        item["id"]: "unreachable" if item["type"] == refused else "delivered" for item in pulled
+    }
+    [line] = [line for line in logs.lines() if line["level"] == "WARNING"]
+    assert line["message"] == "Telegram refuses a Notification for good"
+    assert line["notification_type"] == refused
+    assert line["exception"][0]["type"] == "TelegramForbiddenError"
+    assert_holds_no_private_value(logs.getvalue(), ALL_PRIVATE_VALUES)
+    assert_holds_no_backend_call(logs.getvalue(), groups_api.calls)
+    assert sentry.envelopes() == []
+
+
+WITH_CHAT_ID = f"/v1/chats/{ZELDAS_GROUP_CHAT['id']}"
+CHAT_READS = {
+    START_IN_CHAT: "A /start in a group chat failed",
+    "/group@kitty_test_bot": "A command failed",
+    LINK_TAP: "A link of a chat failed",
+}
+
+
+@pytest.mark.usefixtures("started_bot")
+@pytest.mark.parametrize("text", CHAT_READS, ids=["/start", "/group", "tap that links"])
+@pytest.mark.parametrize(
+    ("answer_to", "cause"),
+    [
+        pytest.param(fail_to_connect, "ConnectError", id="failed call"),
+        pytest.param(
+            lambda request: answer(500, {"path": request.url.path}), None, id="server error"
+        ),
+        pytest.param(
+            lambda request: problem(422, "validation_failed", detail=f"no: {request.url}"),
+            None,
+            id="refusal",
+        ),
+        pytest.param(
+            lambda request: answer(200, {"chat_id": str(ZELDAS_GROUP_CHAT["id"])}),
+            "ValidationError",
+            id="unreadable answer",
+        ),
+    ],
+)
+async def test_no_log_line_about_a_failed_call_holds_the_chat_id_of_its_path(
+    answer_to: Callable[[httpx.Request], httpx.Response],
+    cause: str | None,
+    text: str,
+    groups_api: respx.MockRouter,
+    bot: Bot,
+    http_backend: HttpBackendClient,
+    sentry: FakeSentry,
+    logs: LogOutput,
+) -> None:
+    start_error_tracker(EU_DSN, sentry)
+    # After this refusal, the bot reads which Group the chat has.
+    groups_api.post("/v1/chats").mock(return_value=problem(409, "chat_already_linked"))
+    failing = groups_api.get(WITH_CHAT_ID).mock(side_effect=answer_to)
+    dispatcher = build_dispatcher(frozenset({ZELDA_ID}), http_backend)
+
+    await dispatcher.feed_update(bot, in_group_chat(text))
+
+    check_request("getChat", failing.calls.last.request)
+    [line] = logs.lines()
+    assert (line["level"], line["message"]) == ("WARNING", CHAT_READS[text])
+    error, *causes = [error["type"] for error in line["exception"]]
+    assert error == "BackendError"
+    assert cause is None or cause == causes[0]
+    assert_holds_no_private_value(logs.getvalue(), ALL_PRIVATE_VALUES)
+    assert_holds_no_backend_call(logs.getvalue(), groups_api.calls)
+    assert sentry.envelopes() == []
+
+
+@pytest.mark.usefixtures("started_bot")
+async def test_the_lines_of_the_http_client_hold_no_url_even_when_they_are_on(
+    groups_api: respx.MockRouter,
+    bot: Bot,
+    http_backend: HttpBackendClient,
+    logs: LogOutput,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # httpx writes the URL of each request in an INFO line, which production turns off.
+    caplog.set_level(logging.INFO, logger="httpx")
+    dispatcher = build_dispatcher(frozenset({ZELDA_ID}), http_backend)
+
+    await dispatcher.feed_update(bot, in_group_chat(START_IN_CHAT))
+
+    assert f"{BACKEND_URL}{WITH_CHAT_ID}" in caplog.text
+    assert [line["logger"] for line in logs.lines()] == ["httpx"] * len(groups_api.calls)
+    assert_holds_no_private_value(logs.getvalue(), ALL_PRIVATE_VALUES)
+    assert_holds_no_backend_call(logs.getvalue(), groups_api.calls)
+
+
+@pytest.mark.parametrize("name", ALL_PRIVATE_VALUES)
 def test_the_check_fails_when_a_log_line_holds_a_private_value(name: str, logs: LogOutput) -> None:
-    logging.getLogger("kitty_bot.x").info("recorded %s", PRIVATE_VALUES[name])
+    logging.getLogger("kitty_bot.x").info("recorded %s", ALL_PRIVATE_VALUES[name])
 
     with pytest.raises(AssertionError, match=re.escape(repr(name))):
-        assert_holds_no_private_value(logs.getvalue(), PRIVATE_VALUES)
+        assert_holds_no_private_value(logs.getvalue(), ALL_PRIVATE_VALUES)
+
+
+# The ids are internal, so no other check finds these bodies.
+A_CALL = Call(
+    httpx.Request("POST", f"{BACKEND_URL}/v1/x", json={"ids": [FLAT_GROUP_ID, None]}),
+    httpx.Response(200, json={"lost": [FLAT_GROUP_ID]}),
+)
+
+
+@pytest.mark.parametrize(
+    ("logged", "found"),
+    [
+        pytest.param(A_CALL.request.url, "URL", id="URL"),
+        pytest.param(A_CALL.request.url.path, "URL", id="path"),
+        pytest.param(A_CALL.request.content, "request body", id="request"),
+        pytest.param(A_CALL.response.text, "response body", id="response"),
+        pytest.param(A_CALL.response.json(), "response body", id="response as a dict"),
+    ],
+)
+def test_the_check_fails_when_a_log_line_holds_a_backend_call(
+    logged: object, found: str, logs: LogOutput
+) -> None:
+    logging.getLogger("kitty_bot.x").info("called %s", logged)
+
+    with pytest.raises(AssertionError, match=f"The output holds a {found}"):
+        assert_holds_no_backend_call(logs.getvalue(), [A_CALL])
