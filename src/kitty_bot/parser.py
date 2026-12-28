@@ -24,6 +24,8 @@ from kitty_bot.drafts import (
     GroupAction,
     GroupDraft,
     IncomeDraft,
+    MemberAction,
+    MemberDraft,
     SplitDraft,
     TimezoneDraft,
     TransferDraft,
@@ -111,6 +113,19 @@ def parse_group(text: str, actions: Sequence[str]) -> GroupDraft:
         action=arguments.action(actions),
         group=None if makes_one else arguments.option("in"),
         new_name=arguments.rest() if gives_name else None,
+        problems=arguments.problems(),
+    )
+
+
+def parse_member(text: str, actions: Sequence[str]) -> MemberDraft:
+    arguments = Arguments(text, keys=("in",))
+    action = arguments.action(actions)
+    member = arguments.word() if action == MemberAction.RENAME else None
+    return MemberDraft(
+        action=action,
+        group=arguments.option("in"),
+        member=member,
+        new_name=arguments.rest() if action else None,
         problems=arguments.problems(),
     )
 

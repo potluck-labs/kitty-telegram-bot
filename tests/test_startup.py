@@ -91,9 +91,13 @@ async def test_the_menu_of_group_chats_lists_only_the_commands_that_work_there(
             ("income", "Record money that enters an Account from outside"),
             ("account", "See your Accounts, add one, or change one"),
             ("group", "See, make, or change a Group, or invite people to it"),
+            ("member", "See the Members of a Group, add a Placeholder Member, or rename a Member"),
             ("timezone", "See or change your time zone"),
         ],
-        "all_group_chats": [("group", "See, make, or change a Group, or invite people to it")],
+        "all_group_chats": [
+            ("group", "See, make, or change a Group, or invite people to it"),
+            ("member", "See the Members of a Group, add a Placeholder Member, or rename a Member"),
+        ],
     }
 
 
