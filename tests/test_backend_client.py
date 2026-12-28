@@ -46,6 +46,7 @@ from tests.harness.backend import (
     DELETED_ACCOUNT,
     DIRECTORY,
     FLAT_GROUP_ID,
+    UNLINKED_CHAT,
     account,
     accounts,
     answer,
@@ -55,6 +56,7 @@ from tests.harness.backend import (
     created_transaction,
     expense,
     group,
+    group_member,
     income,
     invite_code,
     joined,
@@ -65,6 +67,7 @@ from tests.harness.backend import (
     member_joined,
     new_group,
     notification,
+    placeholder_id,
     problem,
     transfer,
     untracked_money,
@@ -1084,6 +1087,119 @@ async def test_a_refused_group_rename_says_why(
     assert refusal.value.field_codes == field_codes
 
 
+DAD = group_member(placeholder_id("Dad"), "Dad", is_placeholder=True)
+DAD_ID = Id(UUID(placeholder_id("Dad")))
+DAD_URL = f"{FLAT_URL}/members/{placeholder_id('Dad')}"
+
+
+async def test_a_new_placeholder_member_sends_the_actor_the_key_and_the_name(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    response = answer(201, DAD)
+    check_response("addPlaceholderMember", response)
+    route = respx_mock.post(f"{FLAT_URL}/members").mock(return_value=response)
+
+    added = await http_backend.add_placeholder_member(
+        ANA, FLAT_ID, name="Dad", idempotency_key="tg:-1001234567890:7"
+    )
+
+    request = route.calls.last.request
+    check_request("addPlaceholderMember", request)
+    assert_sent_for_ana(request, idempotency_key="tg:-1001234567890:7")
+    assert json.loads(request.content) == {"name": "Dad"}
+    assert added.model_dump(mode="json") == response.json()
+
+
+@pytest.mark.parametrize(
+    ("response", "code", "field_codes"),
+    [
+        pytest.param(problem(409, "name_taken"), "name_taken", set(), id="taken"),
+        pytest.param(
+            problem(409, "personal_group_restricted"),
+            "personal_group_restricted",
+            set(),
+            id="Personal Group",
+        ),
+        pytest.param(
+            problem(409, "limit_reached", limit="group_members"), "limit_reached", set(), id="limit"
+        ),
+        pytest.param(
+            problem(422, "validation_failed", {"name": "name_reserved"}),
+            "validation_failed",
+            {"name_reserved"},
+            id="reserved",
+        ),
+    ],
+)
+async def test_a_refused_placeholder_member_says_why(
+    respx_mock: respx.MockRouter,
+    http_backend: HttpBackendClient,
+    response: httpx.Response,
+    code: str,
+    field_codes: set[str],
+) -> None:
+    check_response("addPlaceholderMember", response)
+    respx_mock.post(f"{FLAT_URL}/members").mock(return_value=response)
+
+    with pytest.raises(BackendError) as refusal:
+        await http_backend.add_placeholder_member(
+            ANA, FLAT_ID, name="Dad", idempotency_key="tg:5550001:7"
+        )
+
+    assert refusal.value.code == code
+    assert refusal.value.field_codes == field_codes
+
+
+async def test_a_renamed_member_sends_the_actor_the_key_and_the_name(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    response = answer(200, DAD | {"name": "Father"})
+    check_response("renameMember", response)
+    route = respx_mock.patch(DAD_URL).mock(return_value=response)
+
+    renamed = await http_backend.rename_member(
+        ANA, FLAT_ID, DAD_ID, name="Father", idempotency_key="tg:-1001234567890:7"
+    )
+
+    request = route.calls.last.request
+    check_request("renameMember", request)
+    assert_sent_for_ana(request, idempotency_key="tg:-1001234567890:7")
+    assert json.loads(request.content) == {"name": "Father"}
+    assert renamed.model_dump(mode="json") == response.json()
+
+
+@pytest.mark.parametrize(
+    ("response", "code", "field_codes"),
+    [
+        pytest.param(problem(403, "not_permitted"), "not_permitted", set(), id="another User"),
+        pytest.param(problem(409, "name_taken"), "name_taken", set(), id="taken"),
+        pytest.param(
+            problem(422, "validation_failed", {"name": "name_invalid"}),
+            "validation_failed",
+            {"name_invalid"},
+            id="invalid",
+        ),
+    ],
+)
+async def test_a_refused_member_rename_says_why(
+    respx_mock: respx.MockRouter,
+    http_backend: HttpBackendClient,
+    response: httpx.Response,
+    code: str,
+    field_codes: set[str],
+) -> None:
+    check_response("renameMember", response)
+    respx_mock.patch(DAD_URL).mock(return_value=response)
+
+    with pytest.raises(BackendError) as refusal:
+        await http_backend.rename_member(
+            ANA, FLAT_ID, DAD_ID, name="Father", idempotency_key="tg:5550001:7"
+        )
+
+    assert refusal.value.code == code
+    assert refusal.value.field_codes == field_codes
+
+
 async def test_an_invite_code_is_read_for_the_actor_and_its_repr_hides_it(
     respx_mock: respx.MockRouter, http_backend: HttpBackendClient
 ) -> None:
@@ -1208,6 +1324,37 @@ async def test_a_refused_link_says_why(
 
     with pytest.raises(BackendError) as refusal:
         await link_the_flat_chat(http_backend)
+
+    assert refusal.value.code == code
+
+
+CHAT_URL = f"{BACKEND_URL}/v1/chats/{CHAT_ID}"
+
+
+async def test_unlinking_a_chat_sends_the_actor_and_the_key(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    check_response("unlinkChat", UNLINKED_CHAT)
+    route = respx_mock.delete(CHAT_URL).mock(return_value=UNLINKED_CHAT)
+
+    await http_backend.unlink_chat(ANA, CHAT_ID, idempotency_key="tg:-1001234567890:7")
+
+    request = route.calls.last.request
+    check_request("unlinkChat", request)
+    assert_sent_for_ana(request, idempotency_key="tg:-1001234567890:7")
+    assert request.content == b""
+
+
+@pytest.mark.parametrize(("status", "code"), [(403, "not_permitted"), (404, "chat_not_linked")])
+async def test_a_refused_unlink_says_why(
+    status: int, code: str, respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    response = problem(status, code)
+    check_response("unlinkChat", response)
+    respx_mock.delete(CHAT_URL).mock(return_value=response)
+
+    with pytest.raises(BackendError) as refusal:
+        await http_backend.unlink_chat(ANA, CHAT_ID, idempotency_key="tg:5550001:7")
 
     assert refusal.value.code == code
 

@@ -30,6 +30,7 @@ from kitty_bot.channel_api.models import (
     Directory,
     ExpiringCode,
     Group,
+    GroupMember,
     Id,
     InviteCode,
     LeaseRenewal,
@@ -74,6 +75,7 @@ FLAT_GROUP_ID = "01890a5d-ac96-774b-bcce-b302099a8060"
 CHAT_ID = "-1001234567890"
 ANAS_FLAT_MEMBER_ID = "01890a5d-ac96-774b-bcce-b302099a8061"
 BENS_FLAT_MEMBER_ID = "01890a5d-ac96-774b-bcce-b302099a8062"
+CARAS_FLAT_MEMBER_ID = "01890a5d-ac96-774b-bcce-b302099a8063"
 
 
 def category(name: str) -> dict[str, object]:
@@ -108,6 +110,33 @@ FLAT_GROUP: dict[str, object] = {
 }
 # Another Group of the same two.
 LISBON_GROUP = FLAT_GROUP | {"id": "01890a5d-ac96-774b-bcce-b302099a8070", "name": "Lisbon trip"}
+
+
+def placeholder_id(name: str) -> str:
+    """Give the id that the canned answers have for a Placeholder Member with this name."""
+    return str(uuid5(NAMESPACE_OID, name))
+
+
+def flat_group(*, me: str = "Ana", placeholders: Sequence[str] = ()) -> dict[str, object]:
+    """Build Flat 3B with Ana, Ben, and Cara, as `getDirectory` answers it to one of the three."""
+    cara = {
+        "id": CARAS_FLAT_MEMBER_ID,
+        "name": "Cara",
+        "username": "cara_porto",
+        "is_placeholder": False,
+    }
+    users = [member | {"is_me": member["name"] == me} for member in (*FLAT_GROUP_MEMBERS, cara)]
+    placeholder_members = [
+        {
+            "id": placeholder_id(name),
+            "name": name,
+            "username": None,
+            "is_me": False,
+            "is_placeholder": True,
+        }
+        for name in placeholders
+    ]
+    return FLAT_GROUP | {"members": [*users, *placeholder_members]}
 
 
 DIRECTORY = httpx.Response(
@@ -153,6 +182,7 @@ DIRECTORY = httpx.Response(
 ACCEPTED_NOTICE = httpx.Response(204, headers={"Kitty-API-Version": "1.2.0"})
 CHANGED_TIME_ZONE = answer(204)
 DELETED_ACCOUNT = answer(204)
+UNLINKED_CHAT = answer(204)
 ACKED = answer(204)
 
 
@@ -315,6 +345,7 @@ def group(
     *,
     placeholders: Sequence[str] = (),
     chat_title: str | None = None,
+    chat_id: str = CHAT_ID,
     group_id: str = FLAT_GROUP_ID,
 ) -> dict[str, object]:
     """Build a Group of Ben, who is its Group owner, and Ana, as `getGroup` answers it."""
@@ -327,12 +358,17 @@ def group(
             {"id": ANAS_FLAT_MEMBER_ID, "name": "Ana", "is_placeholder": False},
             {"id": BENS_FLAT_MEMBER_ID, "name": "Ben", "is_placeholder": False},
             *(
-                {"id": str(uuid5(NAMESPACE_OID, member)), "name": member, "is_placeholder": True}
+                {"id": placeholder_id(member), "name": member, "is_placeholder": True}
                 for member in placeholders
             ),
         ],
-        "chat": {"chat_id": CHAT_ID, "title": chat_title} if chat_title else None,
+        "chat": {"chat_id": chat_id, "title": chat_title} if chat_title else None,
     }
+
+
+def group_member(member_id: str, name: str, *, is_placeholder: bool = False) -> dict[str, object]:
+    """Build a Member as `addPlaceholderMember` and `renameMember` answer it."""
+    return {"id": member_id, "name": name, "is_placeholder": is_placeholder}
 
 
 def new_group(name: str) -> dict[str, object]:
@@ -346,9 +382,11 @@ def created_group(item: dict[str, object], *, name_from_fallback: bool = False) 
     return answer(201, item | {"name_from_fallback": name_from_fallback})
 
 
-def chat_link(group_name: str) -> httpx.Response:
+def chat_link(
+    group_name: str, group_id: str = FLAT_GROUP_ID, *, chat_id: str = CHAT_ID
+) -> httpx.Response:
     """Build the answer to `getChat` for a chat that is linked to this Group."""
-    return answer(200, {"chat_id": CHAT_ID, "group": {"id": FLAT_GROUP_ID, "name": group_name}})
+    return answer(200, {"chat_id": chat_id, "group": {"id": group_id, "name": group_name}})
 
 
 def invite_code(code: str) -> httpx.Response:
@@ -413,6 +451,30 @@ def chat_linked(
             "chat_title": chat_title,
             "linked_by": {"id": ANAS_FLAT_MEMBER_ID, "name": member_name},
         },
+        chat=chat,
+    )
+
+
+def chat_unlinked(
+    group_name: str,
+    *,
+    chat_title: str = "Flat 3B",
+    unlinked_by: str | None,
+    reason: str | None = None,
+    user: str | None = None,
+    chat: str | None = None,
+) -> dict[str, object]:
+    """Build a `chat_unlinked` Notification. `unlinked_by` is the name of a Member."""
+    member = {"id": ANAS_FLAT_MEMBER_ID, "name": unlinked_by}
+    return notification(
+        "chat_unlinked",
+        {
+            "group": {"id": FLAT_GROUP_ID, "name": group_name},
+            "chat_title": chat_title,
+            "unlinked_by": member if unlinked_by is not None else None,
+            "reason": reason,
+        },
+        user=user,
         chat=chat,
     )
 
@@ -498,6 +560,10 @@ class Write(NamedTuple):
     account_id: str | None = None
     # The same for a Group.
     group_id: str | None = None
+    # The same for a Member.
+    member_id: str | None = None
+    # The same for a chat.
+    chat_id: str | None = None
 
 
 class FakeBackend:
@@ -543,11 +609,14 @@ class FakeBackend:
         self._groups: dict[str, Group] = {}
         self._group_error: Refusal | None = None
         self.answer_group_rename(group("Flat 3C"))
+        self.answer_new_placeholder("Dad")
+        self.answer_member_rename(group_member(ANAS_FLAT_MEMBER_ID, "Ana"))
         self.answer_chat(problem(404, "chat_not_linked"))
         self.answer_new_group(new_group("Flat 3B"))
         self.answer_invite_code("x7Kq_2-mPz")
         self.answer_link_code("Lk7_t-9Zp")
         self._link_error: Refusal | None = None
+        self._unlink_error: Refusal | None = None
         self.answer_join("Flat 3B", "Ana")
         self.answer_health(document()["info"]["version"])
         self.answer_privacy_notice(1, "# Privacy")
@@ -668,6 +737,30 @@ class FakeBackend:
         check_response("renameGroup", response)
         self._renamed_group = failure(response)
 
+    def answer_new_placeholder(self, name: str) -> None:
+        """Answer `addPlaceholderMember` with a Placeholder Member of this name."""
+        response = answer(201, group_member(placeholder_id(name), name, is_placeholder=True))
+        check_response("addPlaceholderMember", response)
+        self._new_placeholder: GroupMember | Refusal = GroupMember.model_validate_json(
+            response.content
+        )
+
+    def refuse_new_placeholder(self, response: httpx.Response) -> None:
+        check_response("addPlaceholderMember", response)
+        self._new_placeholder = failure(response)
+
+    def answer_member_rename(self, item: dict[str, object]) -> None:
+        """Answer `renameMember`. `group_member()` makes the item, with the new name."""
+        response = answer(200, item)
+        check_response("renameMember", response)
+        self._renamed_member: GroupMember | Refusal = GroupMember.model_validate_json(
+            response.content
+        )
+
+    def refuse_member_rename(self, response: httpx.Response) -> None:
+        check_response("renameMember", response)
+        self._renamed_member = failure(response)
+
     def answer_chat(self, *responses: httpx.Response) -> None:
         """Answer `getChat` for the chat `CHAT_ID` with each of these in turn.
 
@@ -718,6 +811,10 @@ class FakeBackend:
     def refuse_link(self, response: httpx.Response) -> None:
         check_response("linkChat", response)
         self._link_error = failure(response)
+
+    def refuse_unlink(self, response: httpx.Response) -> None:
+        check_response("unlinkChat", response)
+        self._unlink_error = failure(response)
 
     def answer_join(
         self, group_name: str, member_name: str, *, warnings: Sequence[str] = ()
@@ -834,7 +931,8 @@ class FakeBackend:
         self._deletion_error = self._membership = no_answer
         self._new_group = self._group_error = self._invite_codes = no_answer
         self._renamed_group = no_answer
-        self._link_codes = self._link_error = no_answer
+        self._new_placeholder = self._renamed_member = no_answer
+        self._link_codes = self._link_error = self._unlink_error = no_answer
         self._chat_links = [no_answer]
         self._pull_errors = [no_answer] * 1000
         self._renewal_errors = [no_answer] * 1000
@@ -985,6 +1083,12 @@ class FakeBackend:
         if self._link_error is not None:
             raise self._link_error
 
+    async def unlink_chat(self, actor: Actor, chat_id: str, *, idempotency_key: str) -> None:
+        self.calls.append("unlinkChat")
+        self.writes.append(Write(None, idempotency_key, chat_id=chat_id))
+        if self._unlink_error is not None:
+            raise self._unlink_error
+
     async def create_group(
         self, actor: Actor, request: CreateGroupRequest, *, idempotency_key: str
     ) -> CreatedGroup:
@@ -1010,6 +1114,31 @@ class FakeBackend:
         if isinstance(self._renamed_group, Exception):
             raise self._renamed_group
         return self._renamed_group
+
+    async def add_placeholder_member(
+        self, actor: Actor, group_id: Id, *, name: str, idempotency_key: str
+    ) -> GroupMember:
+        self.calls.append("addPlaceholderMember")
+        self.writes.append(Write({"name": name}, idempotency_key, group_id=str(group_id.root)))
+        if isinstance(self._new_placeholder, Exception):
+            raise self._new_placeholder
+        return self._new_placeholder
+
+    async def rename_member(
+        self, actor: Actor, group_id: Id, member_id: Id, *, name: str, idempotency_key: str
+    ) -> GroupMember:
+        self.calls.append("renameMember")
+        self.writes.append(
+            Write(
+                {"name": name},
+                idempotency_key,
+                group_id=str(group_id.root),
+                member_id=str(member_id.root),
+            )
+        )
+        if isinstance(self._renamed_member, Exception):
+            raise self._renamed_member
+        return self._renamed_member
 
     async def get_invite_code(self, actor: Actor, group_id: Id) -> SecretStr:
         self.calls.append("getInviteCode")

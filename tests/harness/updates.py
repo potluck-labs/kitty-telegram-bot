@@ -17,6 +17,7 @@ from tests.harness.telegram import FakeTelegram
 
 ANA = {"id": 5550001, "is_bot": False, "first_name": "Ana", "username": "ana_berlin"}
 BEN = {"id": 5550002, "is_bot": False, "first_name": "Ben", "username": "ben_lisbon"}
+CARA = {"id": 5550003, "is_bot": False, "first_name": "Cara", "username": "cara_porto"}
 # Zelda's values are in no file name, function name, or fixed text, so a leaked one stands out.
 ZELDA_ID = 7345550199
 ZELDA = {"id": ZELDA_ID, "is_bot": False, "first_name": "Zeldamina", "username": "zelda_porto"}
@@ -58,13 +59,14 @@ async def send(
     clock: Callable[[], datetime] = utc_now,
     commands: Sequence[Command] = COMMANDS,
     sent_at: datetime | None = None,
+    allowed_users: frozenset[int] = frozenset({5550001}),
 ) -> None:
-    """Send a message to a bot with only Ana on the allowlist. `message()` has its send time."""
+    """Send a message to a bot that has Ana on its allowlist. `message()` has its send time."""
     raw = message(sender, chat, text)
     if sent_at is not None:
         raw["date"] = int(sent_at.timestamp())
     update = Update.model_validate({"update_id": 1, "message": raw})
-    dispatcher = build_dispatcher(frozenset({5550001}), backend, clock=clock, commands=commands)
+    dispatcher = build_dispatcher(allowed_users, backend, clock=clock, commands=commands)
     await dispatcher.feed_update(bot, update)
 
 

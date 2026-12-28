@@ -12,6 +12,7 @@ from kitty_bot.dispatcher import build_dispatcher
 from tests.harness.backend import (
     ANAS_FLAT_MEMBER_ID,
     BENS_FLAT_MEMBER_ID,
+    CARAS_FLAT_MEMBER_ID,
     FLAT_GROUP,
     FLAT_GROUP_ID,
     LISBON_GROUP,
@@ -35,7 +36,6 @@ from tests.harness.updates import (
 
 pytestmark = pytest.mark.usefixtures("started_bot")
 
-CARAS_FLAT_MEMBER_ID = "01890a5d-ac96-774b-bcce-b302099a8063"
 # Ana made this Group, and Ben and Cara joined it.
 ANAS_FLAT = group("Flat 3B", chat_title="Flat 3B") | {
     "owner_member_id": ANAS_FLAT_MEMBER_ID,
@@ -154,7 +154,7 @@ async def test_in_with_another_name_points_to_the_private_chat(
         f'"{typed}" is not the Group of this chat. Here you can manage only Flat 3B.'
         " For another Group, send the command in our private chat.\n\n"
         "Usage:\n/group@kitty_test_bot [in:]\n/group@kitty_test_bot invite [in:]\n"
-        "/group@kitty_test_bot rename <name> [in:]\n"
+        "/group@kitty_test_bot rename <name> [in:]\n/group@kitty_test_bot unlink [in:]\n"
         "Example: /group@kitty_test_bot invite in:flat-3b"
     )
     assert logs.getvalue() == ""
@@ -382,8 +382,8 @@ async def test_an_action_that_does_not_work_yet_gets_the_usage_reply(
     assert backend.calls == []
     assert sent_to_group(telegram).text == (
         '"leave" is not something /group@kitty_test_bot does.'
-        " Its actions are invite and rename.\n\n"
+        " Its actions are invite, rename, and unlink.\n\n"
         "Usage:\n/group@kitty_test_bot [in:]\n/group@kitty_test_bot invite [in:]\n"
-        "/group@kitty_test_bot rename <name> [in:]\n"
+        "/group@kitty_test_bot rename <name> [in:]\n/group@kitty_test_bot unlink [in:]\n"
         "Example: /group@kitty_test_bot invite in:flat-3b"
     )

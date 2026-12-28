@@ -2,11 +2,9 @@
 
 import logging
 from collections.abc import Awaitable
-from typing import Any
 
 from aiogram import Bot
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
-from aiogram.utils.formatting import sizeof
 from pydantic import SecretStr
 
 from kitty_bot.backend import (
@@ -19,17 +17,15 @@ from kitty_bot.backend import (
 from kitty_bot.channel_api.models import (
     CreateGroupByName,
     CreateGroupRequest,
-    DirectoryGroup,
     Group,
-    GroupMember,
-    GroupRef,
     Id,
 )
 from kitty_bot.command_call import CommandCall, Reply
-from kitty_bot.drafts import DraftProblem, GroupDraft, required
+from kitty_bot.drafts import GroupDraft, required
 from kitty_bot.group_chats import is_in_group_chat, private_chat_link
-from kitty_bot.resolver import check_linked_group, choose_group_to_manage, own_group
-from kitty_bot.utf16 import MOST_MESSAGE_UNITS, cut
+from kitty_bot.group_to_manage import find_group_to_manage
+from kitty_bot.member_list import fit_names_in_message, list_members
+from kitty_bot.utf16 import cut
 
 logger = logging.getLogger(__name__)
 
@@ -44,13 +40,10 @@ LIMIT_REACHED = "You can be in at most 50 Groups, so this one wasn't made."
 NOT_CONFIRMED = (
     "I couldn't confirm that this Group was made. Check /group before you send it again."
 )
-NOT_A_MEMBER = "You aren't a Member of this Group. Ask a Member for the Join button."
 NO_ONE_CAN_JOIN = "No one can join a Personal Group."
 PERSONAL_GROUP_HAS_NO_CHAT = "A Personal Group can't have a chat."
+ONLY_MEMBERS_UNLINK = "Only a Member of the Group can unlink its chat."
 _BUTTON_WORKS_ONCE = "The button works once, for 1 hour."
-
-# With 50 Members, longer names than this can make a message too long.
-_MOST_NAME_UNITS = 40
 
 
 async def show_group(call: CommandCall[GroupDraft]) -> str:
@@ -58,7 +51,18 @@ async def show_group(call: CommandCall[GroupDraft]) -> str:
     chosen = await find_group_to_manage(call, call.draft.group)
     if isinstance(chosen, str):
         return chosen
-    return describe_group(await call.backend.get_group(call.actor, chosen.id))
+    group = await call.backend.get_group(call.actor, chosen.id)
+    return fit_names_in_message(lambda most_name_units: _describe(group, most_name_units))
+
+
+def _describe(group: Group, most_name_units: int) -> str:
+    members = list_members(group, most_name_units, owner_id=group.owner_member_id)
+    chat = (
+        f"Linked chat: {cut(group.chat.title, most_name_units)}"
+        if group.chat
+        else "This Group has no linked chat."
+    )
+    return f"{members}\n\n{chat}"
 
 
 async def rename_group(call: CommandCall[GroupDraft]) -> str | None:
@@ -89,53 +93,6 @@ async def rename_group(call: CommandCall[GroupDraft]) -> str | None:
     if is_in_group_chat(call.message):
         return None
     return f"{chosen.name} is now {renamed.name}."
-
-
-async def find_group_to_manage(call: CommandCall[Any], name: str | None) -> DirectoryGroup | str:
-    """Find the Group that `/group` or `/member` is about, or give the reply that says why not.
-
-    `name` is what `in:` names. A group chat manages only the Group that it is linked to. Everyone
-    in the chat reads the reply, so it never names another Group of the sender.
-    """
-    if is_in_group_chat(call.message):
-        linked = await find_linked_group(call.backend, call.actor, call.message.chat.id)
-        if linked is None:
-            return (
-                f"This chat has no Group yet. Send /start@{(await call.bot.me()).username} to make"
-                " a new one. To use a Group that you have, send /group link in our private chat."
-            )
-        directory = await call.backend.get_directory(call.actor)
-        group = own_group(directory, linked)
-        if group is None:
-            return NOT_A_MEMBER
-        chosen = check_linked_group(directory, group, name)
-    else:
-        directory = await call.backend.get_directory(call.actor)
-        chosen = choose_group_to_manage(directory, name)
-    return call.usage_reply(chosen) if isinstance(chosen, DraftProblem) else chosen
-
-
-def describe_group(group: Group) -> str:
-    """Write a Group as one message. Names are cut only when it would be too long."""
-    text = _describe(group, MOST_MESSAGE_UNITS)
-    if sizeof(text) <= MOST_MESSAGE_UNITS:
-        return text
-    return _describe(group, _MOST_NAME_UNITS)
-
-
-def _describe(group: Group, most_name_units: int) -> str:
-    def mark(member: GroupMember) -> str:
-        if member.id == group.owner_member_id:
-            return " (Group owner)"
-        return " (Placeholder Member)" if member.is_placeholder else ""
-
-    members = [f"{cut(member.name, most_name_units)}{mark(member)}" for member in group.members]
-    chat = (
-        f"Linked chat: {cut(group.chat.title, most_name_units)}"
-        if group.chat
-        else "This Group has no linked chat."
-    )
-    return "\n".join([cut(group.name, most_name_units), "", *members, "", chat])
 
 
 async def invite_to_group(call: CommandCall[GroupDraft]) -> str | Reply:
@@ -230,14 +187,34 @@ async def _link_button(bot: Bot, link_code: SecretStr) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[[button]])
 
 
-async def find_linked_group(backend: BackendClient, actor: Actor, chat_id: int) -> GroupRef | None:
-    """Find the Group that a group chat is linked to. The sender may not be a Member of it."""
+async def unlink_chat(call: CommandCall[GroupDraft]) -> str | None:
+    """Remove the link between a Group and its chat. In that chat, one that worked gets no reply.
+
+    The backend tells the chat with a Notification, which is the confirmation.
+    """
+    chosen = await find_group_to_manage(call, call.draft.group)
+    if isinstance(chosen, str):
+        return chosen
+    no_chat = f"{chosen.name} has no chat to unlink."
+    if is_in_group_chat(call.message):
+        chat_id, confirmation = str(call.message.chat.id), None
+    else:
+        chat = (await call.backend.get_group(call.actor, chosen.id)).chat
+        if chat is None:
+            return no_chat
+        chat_id = chat.chat_id.root
+        confirmation = (
+            f"The chat {chat.title} is no longer linked to {chosen.name}."
+            " The Group and its Transactions stay."
+        )
     try:
-        return (await backend.get_chat(actor, str(chat_id))).group
+        await call.backend.unlink_chat(call.actor, chat_id, idempotency_key=call.idempotency_key)
     except BackendError as error:
-        if error.code == "chat_not_linked":
-            return None
+        replies_by_code = {"not_permitted": ONLY_MEMBERS_UNLINK, "chat_not_linked": no_chat}
+        if reply := error.pick_reply(replies_by_code):
+            return reply
         raise
+    return confirmation
 
 
 async def make_group(call: CommandCall[GroupDraft]) -> str | Reply:

@@ -202,6 +202,7 @@ class GroupAction(StrEnum):
     INVITE = "invite"
     RENAME = "rename"
     LINK = "link"
+    UNLINK = "unlink"
 
 
 class GroupDraft(CommandDraft):
@@ -211,6 +212,22 @@ class GroupDraft(CommandDraft):
     action: GroupAction | None = None
     # A Group that exists. `new_name` is a name to give, so nothing looks it up.
     group: str | None = None
+    new_name: str | None = None
+
+
+class MemberAction(StrEnum):
+    ADD = "add"
+    RENAME = "rename"
+
+
+class MemberDraft(CommandDraft):
+    """Without an action and without problems, the command asks to see the Members of a Group."""
+
+    command: Literal["member"] = "member"
+    action: MemberAction | None = None
+    group: str | None = None
+    # A Member that exists. `new_name` is a name to give, so nothing looks it up.
+    member: str | None = None
     new_name: str | None = None
 
 

@@ -24,6 +24,7 @@ from kitty_bot.channel_api.models import (
     Directory,
     ExpiringCode,
     Group,
+    GroupMember,
     GroupRecipient,
     Id,
     InviteCode,
@@ -222,6 +223,8 @@ class BackendClient(Protocol):
         idempotency_key: str,
     ) -> None: ...
 
+    async def unlink_chat(self, actor: Actor, chat_id: str, *, idempotency_key: str) -> None: ...
+
     async def create_group(
         self, actor: Actor, request: CreateGroupRequest, *, idempotency_key: str
     ) -> CreatedGroup: ...
@@ -231,6 +234,14 @@ class BackendClient(Protocol):
     async def rename_group(
         self, actor: Actor, group_id: Id, *, name: str, idempotency_key: str
     ) -> Group: ...
+
+    async def add_placeholder_member(
+        self, actor: Actor, group_id: Id, *, name: str, idempotency_key: str
+    ) -> GroupMember: ...
+
+    async def rename_member(
+        self, actor: Actor, group_id: Id, member_id: Id, *, name: str, idempotency_key: str
+    ) -> GroupMember: ...
 
     async def get_invite_code(self, actor: Actor, group_id: Id) -> SecretStr: ...
 
@@ -447,6 +458,12 @@ class HttpBackendClient:
         )
         await self._write("POST", "/v1/chats", body, actor, idempotency_key, expected_status=201)
 
+    async def unlink_chat(self, actor: Actor, chat_id: str, *, idempotency_key: str) -> None:
+        """Remove the link between a chat and its Group. The Group and its Transactions stay."""
+        await self._write(
+            "DELETE", f"/v1/chats/{chat_id}", None, actor, idempotency_key, expected_status=204
+        )
+
     async def create_group(
         self, actor: Actor, request: CreateGroupRequest, *, idempotency_key: str
     ) -> CreatedGroup:
@@ -473,6 +490,34 @@ class HttpBackendClient:
             expected_status=200,
         )
         return _parse(Group, response)
+
+    async def add_placeholder_member(
+        self, actor: Actor, group_id: Id, *, name: str, idempotency_key: str
+    ) -> GroupMember:
+        """Add a Placeholder Member to a Group. It tells no one."""
+        response = await self._write(
+            "POST",
+            f"/v1/groups/{group_id.root}/members",
+            NameRequest(name=name),
+            actor,
+            idempotency_key,
+            expected_status=201,
+        )
+        return _parse(GroupMember, response)
+
+    async def rename_member(
+        self, actor: Actor, group_id: Id, member_id: Id, *, name: str, idempotency_key: str
+    ) -> GroupMember:
+        """Give a Member a new name in this Group. It tells no one."""
+        response = await self._write(
+            "PATCH",
+            f"/v1/groups/{group_id.root}/members/{member_id.root}",
+            NameRequest(name=name),
+            actor,
+            idempotency_key,
+            expected_status=200,
+        )
+        return _parse(GroupMember, response)
 
     async def get_invite_code(self, actor: Actor, group_id: Id) -> SecretStr:
         """Read the Invite code of a Group. It lets anyone in, so its `repr` hides it."""

@@ -56,6 +56,13 @@ def reply_to(text: str) -> str:
         ("/group invite new", "/group invite [in:]", "/group invite in:flat-3b"),
         ("/group rename", "/group rename <name> [in:]", "/group rename Flat 3C"),
         ("/group link x", "/group link [in:]", "/group link in:flat-3b"),
+        ("/member add", "/member add <name> [in:]", "/member add Dad"),
+        (
+            "/member rename dad",
+            "/member rename <name> <new name> [in:]",
+            "/member rename me Benny",
+        ),
+        ("/group unlink x", "/group unlink [in:]", "/group unlink in:flat-3b"),
     ],
 )
 def test_the_reply_ends_with_the_usage_line_and_an_example_that_works(
@@ -68,7 +75,9 @@ def test_the_reply_ends_with_the_usage_line_and_an_example_that_works(
     assert draft.problems == ()
 
 
-@pytest.mark.parametrize("command", ["/expense", "/transfer", "/income", "/group", "/timezone"])
+@pytest.mark.parametrize(
+    "command", ["/expense", "/transfer", "/income", "/group", "/member", "/timezone"]
+)
 def test_the_usage_line_names_every_option_of_the_command(command: str) -> None:
     text = f"{command} x:1"
     draft = parse_command(text)

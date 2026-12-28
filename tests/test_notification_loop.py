@@ -20,9 +20,7 @@ from aiogram.exceptions import (
 from aiogram.methods import GetUpdates, SendMessage
 from aiogram.types import Update
 
-from kitty_bot.app import run
 from kitty_bot.backend import BackendError
-from kitty_bot.dispatcher import build_dispatcher
 from kitty_bot.error_tracker import start_error_tracker
 from kitty_bot.notification_loop import NotificationLoop
 from tests.harness.backend import (
@@ -30,6 +28,7 @@ from tests.harness.backend import (
     LEASE_SECONDS,
     FakeBackend,
     chat_linked,
+    chat_unlinked,
     group_renamed,
     member_joined,
     notification,
@@ -37,6 +36,7 @@ from tests.harness.backend import (
 from tests.harness.error_tracker import EU_DSN, FakeSentry
 from tests.harness.logs import LogOutput
 from tests.harness.private_values import ZELDAS_VALUES, assert_holds_no_private_value
+from tests.harness.running import running_bot
 from tests.harness.telegram import FakeTelegram
 from tests.harness.time import TimeByHand, let_the_bot_act
 from tests.harness.updates import ANA as ANA_ON_TELEGRAM
@@ -158,6 +158,72 @@ async def test_chat_linked_goes_to_the_chat(
 
     assert sent(telegram) == [(CHAT_ID, "Ana linked this chat to Lisbon trip.")]
     assert backend.acks == [(linked["id"], "delivered")]
+
+
+async def test_an_unlink_by_a_member_goes_to_the_chat(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, hand_time: TimeByHand
+) -> None:
+    unlinked = chat_unlinked("Flat 3B", unlinked_by="Ana", chat=CHAT_ID)
+    backend.queue_notifications(unlinked)
+
+    async with running_loop(bot, backend, hand_time):
+        pass
+
+    assert sent(telegram) == [
+        (
+            CHAT_ID,
+            "Ana unlinked this chat from Flat 3B. The Group and its Transactions stay.",
+        )
+    ]
+    assert backend.acks == [(unlinked["id"], "delivered")]
+
+
+async def test_a_removal_of_the_bot_from_the_chat_goes_to_each_user_member(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, hand_time: TimeByHand
+) -> None:
+    to_ana, to_ben = (
+        chat_unlinked("Flat 3B", chat_title="Flatmates 🏠", unlinked_by=None, user=user)
+        for user in (ANA, BEN)
+    )
+    backend.queue_notifications(to_ana, to_ben)
+
+    async with running_loop(bot, backend, hand_time):
+        pass
+
+    # `/start` in the chat would make a second Group, so the message must not name it.
+    text = (
+        "Kitty was removed from the chat Flatmates 🏠, so it no longer records for Flat 3B."
+        " The Group stays. To link it to a chat again, send /group link."
+    )
+    assert sent(telegram) == [(ANA, text), (BEN, text)]
+    assert backend.acks == [(to_ana["id"], "delivered"), (to_ben["id"], "delivered")]
+
+
+# The contract doesn't say who `unlinked_by` is when the Group ends.
+@pytest.mark.parametrize("unlinked_by", ["Ana", None])
+async def test_the_end_of_a_group_goes_to_its_chat(
+    unlinked_by: str | None,
+    bot: Bot,
+    telegram: FakeTelegram,
+    backend: FakeBackend,
+    hand_time: TimeByHand,
+) -> None:
+    ended = chat_unlinked(
+        "Flat 3B", unlinked_by=unlinked_by, reason="last_member_left", chat=CHAT_ID
+    )
+    backend.queue_notifications(ended)
+
+    async with running_loop(bot, backend, hand_time):
+        pass
+
+    assert sent(telegram) == [
+        (
+            CHAT_ID,
+            "The last User left Flat 3B, so the Group has ended."
+            " This chat is no longer linked to it.",
+        )
+    ]
+    assert backend.acks == [(ended["id"], "delivered")]
 
 
 async def test_an_empty_pull_waits_2_seconds_before_the_next_one(
@@ -1159,24 +1225,6 @@ async def test_shutdown_does_not_wait_for_an_ack_that_hangs(
     assert backend.acks == [(to_ana["id"], "delivered")]
 
 
-@asynccontextmanager
-async def running_bot(bot: Bot, backend: FakeBackend, hand_time: TimeByHand) -> AsyncIterator[None]:
-    """Run the whole bot until it only waits, and stop it after the test as a signal would."""
-    backend.clock = hand_time.clock
-    dispatcher = build_dispatcher(frozenset({int(ANA)}), backend)
-    running = asyncio.create_task(
-        run(bot, dispatcher, backend, clock=hand_time.clock, wait=hand_time.wait)
-    )
-    try:
-        await let_the_bot_act()
-        yield
-        async with asyncio.timeout(5):
-            await dispatcher.stop_polling()
-            assert await running == 0
-    finally:
-        running.cancel()
-
-
 async def test_an_error_in_the_loop_does_not_stop_polling(
     bot: Bot,
     telegram: FakeTelegram,
@@ -1187,7 +1235,7 @@ async def test_an_error_in_the_loop_does_not_stop_polling(
     backend.fail_pulls(KeyError("a bug"), BackendError("no answer"))
     start = {"update_id": 1, "message": message(ANA_ON_TELEGRAM, text="/start")}
 
-    async with running_bot(bot, backend, hand_time):
+    async with running_bot(bot, backend, hand_time, int(ANA)):
         await hand_time.move(2)
         assert (len(logs.messages("ERROR")), len(logs.messages("WARNING"))) == (1, 1)
         polls = [call for call in telegram.calls if isinstance(call, GetUpdates)]
@@ -1206,7 +1254,7 @@ async def test_the_bot_acks_what_it_sent_before_it_stops(
     backend.queue_notifications(to_ana)
     telegram.hold_messages()
 
-    async with running_bot(bot, backend, hand_time):
+    async with running_bot(bot, backend, hand_time, int(ANA)):
         assert backend.acks == []
         asyncio.get_running_loop().call_soon(telegram.take_messages)
 
