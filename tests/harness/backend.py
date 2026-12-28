@@ -345,6 +345,7 @@ def group(
     *,
     placeholders: Sequence[str] = (),
     chat_title: str | None = None,
+    chat_id: str = CHAT_ID,
     group_id: str = FLAT_GROUP_ID,
 ) -> dict[str, object]:
     """Build a Group of Ben, who is its Group owner, and Ana, as `getGroup` answers it."""
@@ -361,7 +362,7 @@ def group(
                 for member in placeholders
             ),
         ],
-        "chat": {"chat_id": CHAT_ID, "title": chat_title} if chat_title else None,
+        "chat": {"chat_id": chat_id, "title": chat_title} if chat_title else None,
     }
 
 
@@ -381,9 +382,11 @@ def created_group(item: dict[str, object], *, name_from_fallback: bool = False) 
     return answer(201, item | {"name_from_fallback": name_from_fallback})
 
 
-def chat_link(group_name: str, group_id: str = FLAT_GROUP_ID) -> httpx.Response:
+def chat_link(
+    group_name: str, group_id: str = FLAT_GROUP_ID, *, chat_id: str = CHAT_ID
+) -> httpx.Response:
     """Build the answer to `getChat` for a chat that is linked to this Group."""
-    return answer(200, {"chat_id": CHAT_ID, "group": {"id": group_id, "name": group_name}})
+    return answer(200, {"chat_id": chat_id, "group": {"id": group_id, "name": group_name}})
 
 
 def invite_code(code: str) -> httpx.Response:
