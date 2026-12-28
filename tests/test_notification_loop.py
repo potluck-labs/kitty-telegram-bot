@@ -1235,7 +1235,6 @@ async def test_an_error_in_the_loop_does_not_stop_polling(
     backend.fail_pulls(KeyError("a bug"), BackendError("no answer"))
     start = {"update_id": 1, "message": message(ANA_ON_TELEGRAM, text="/start")}
 
-    backend.clock = hand_time.clock
     async with running_bot(bot, backend, hand_time, int(ANA)):
         await hand_time.move(2)
         assert (len(logs.messages("ERROR")), len(logs.messages("WARNING"))) == (1, 1)
@@ -1255,7 +1254,6 @@ async def test_the_bot_acks_what_it_sent_before_it_stops(
     backend.queue_notifications(to_ana)
     telegram.hold_messages()
 
-    backend.clock = hand_time.clock
     async with running_bot(bot, backend, hand_time, int(ANA)):
         assert backend.acks == []
         asyncio.get_running_loop().call_soon(telegram.take_messages)

@@ -6,17 +6,14 @@ from kitty_bot.backend import BackendError
 from kitty_bot.channel_api.models import DirectoryGroup, DirectoryMember
 from kitty_bot.command_call import CommandCall
 from kitty_bot.drafts import DraftProblem, MemberDraft, required
-from kitty_bot.groups import PLACEHOLDER_MARK, find_group_to_manage, fit_names_in_message
+from kitty_bot.group_to_manage import find_group_to_manage
 from kitty_bot.match_key import match_key
+from kitty_bot.member_list import MOST_MEMBERS, fit_names_in_message, list_members
 from kitty_bot.resolver import find_member, is_me
-from kitty_bot.utf16 import cut
 
 NAME_RESERVED = "The name me and names that start with @ are reserved. Choose another name."
 NAME_INVALID = "A Member name needs a letter or digit, and at most 64 characters."
 NO_PLACEHOLDERS = "A Personal Group has no Placeholder Members."
-
-# From the contract, with the Placeholder Members.
-_MOST_MEMBERS = 50
 
 
 async def show_members(call: CommandCall[MemberDraft]) -> str:
@@ -24,7 +21,7 @@ async def show_members(call: CommandCall[MemberDraft]) -> str:
     group = await find_group_to_manage(call, call.draft.group)
     if isinstance(group, str):
         return group
-    return fit_names_in_message(lambda most_name_units: _list_members(group, most_name_units))
+    return fit_names_in_message(lambda most_name_units: list_members(group, most_name_units))
 
 
 async def add_placeholder_member(call: CommandCall[MemberDraft]) -> str:
@@ -37,7 +34,7 @@ async def add_placeholder_member(call: CommandCall[MemberDraft]) -> str:
         return NO_PLACEHOLDERS
     if reply := _reply_if_unusable(name, group, group.members):
         return reply
-    if len(group.members) >= _MOST_MEMBERS:
+    if len(group.members) >= MOST_MEMBERS:
         return _limit_reached(group)
     try:
         added = await call.backend.add_placeholder_member(
@@ -116,14 +113,6 @@ def _name_taken(name: str, group: DirectoryGroup) -> str:
 
 def _limit_reached(group: DirectoryGroup) -> str:
     return (
-        f"{group.name} is full. A Group can have at most {_MOST_MEMBERS} Members,"
+        f"{group.name} is full. A Group can have at most {MOST_MEMBERS} Members,"
         " Placeholder Members included."
     )
-
-
-def _list_members(group: DirectoryGroup, most_name_units: int) -> str:
-    members = [
-        f"{cut(member.name, most_name_units)}{PLACEHOLDER_MARK if member.is_placeholder else ''}"
-        for member in group.members
-    ]
-    return "\n".join([cut(group.name, most_name_units), "", *members])

@@ -144,6 +144,21 @@ async def test_the_name_of_a_placeholder_member_runs_to_the_next_key(
     assert reply.text == "Uncle Tom is now a Placeholder Member of Flat 3B."
 
 
+async def test_a_group_with_49_members_takes_the_50th(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    # Ana, Ben, and Cara are there too.
+    placeholders = [f"P{number}" for number in range(46)]
+    backend.answer_directory(more_groups=[flat_group(placeholders=placeholders)])
+    backend.answer_new_placeholder("Dad")
+
+    await send("/member add Dad", bot, backend)
+
+    assert backend.calls == ["getDirectory", "addPlaceholderMember"]
+    [reply] = sent(telegram)
+    assert reply.text == "Dad is now a Placeholder Member of Flat 3B."
+
+
 @pytest.mark.parametrize(
     ("text", "placeholders", "reply_text"),
     [
