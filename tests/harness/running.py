@@ -1,7 +1,8 @@
 """Runs the whole bot, as `main` does, for a test that moves the clock by hand."""
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import asynccontextmanager
 
 from aiogram import Bot
@@ -11,6 +12,22 @@ from kitty_bot.backend import BackendClient
 from kitty_bot.dispatcher import build_dispatcher
 from tests.harness.backend import FakeBackend
 from tests.harness.time import TimeByHand, let_the_bot_act
+
+
+class _NoThreads(ThreadPoolExecutor):
+    """Runs each call at once, in the thread of the event loop.
+
+    aiogram runs a filter that isn't async in a thread. The bot then needs more turns of the loop on
+    some runs than on others, and `let_the_bot_act` gives it a fixed number.
+    """
+
+    def submit[**P, T](self, fn: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs) -> Future[T]:
+        future: Future[T] = Future()
+        try:
+            future.set_result(fn(*args, **kwargs))
+        except Exception as error:
+            future.set_exception(error)
+        return future
 
 
 @asynccontextmanager
@@ -23,6 +40,7 @@ async def running_bot(
     """
     if isinstance(backend, FakeBackend):
         backend.clock = hand_time.clock
+    asyncio.get_running_loop().set_default_executor(_NoThreads())
     dispatcher = build_dispatcher(frozenset({allowed_user}), backend)
     running = asyncio.create_task(
         run(bot, dispatcher, backend, clock=hand_time.clock, wait=hand_time.wait)
