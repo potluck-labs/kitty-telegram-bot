@@ -1,7 +1,7 @@
 """The actions of `/group`, and what any command needs to make a Group and invite people to it."""
 
 import logging
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from aiogram import Bot
@@ -47,6 +47,7 @@ NOT_CONFIRMED = (
 NOT_A_MEMBER = "You aren't a Member of this Group. Ask a Member for the Join button."
 NO_ONE_CAN_JOIN = "No one can join a Personal Group."
 PERSONAL_GROUP_HAS_NO_CHAT = "A Personal Group can't have a chat."
+PLACEHOLDER_MARK = " (Placeholder Member)"
 _BUTTON_WORKS_ONCE = "The button works once, for 1 hour."
 
 # With 50 Members, longer names than this can make a message too long.
@@ -116,18 +117,24 @@ async def find_group_to_manage(call: CommandCall[Any], name: str | None) -> Dire
 
 
 def describe_group(group: Group) -> str:
-    """Write a Group as one message. Names are cut only when it would be too long."""
-    text = _describe(group, MOST_MESSAGE_UNITS)
-    if sizeof(text) <= MOST_MESSAGE_UNITS:
-        return text
-    return _describe(group, _MOST_NAME_UNITS)
+    """Write a Group as one message."""
+    return fit_names_in_message(lambda most_name_units: _describe(group, most_name_units))
+
+
+def fit_names_in_message(write: Callable[[int], str]) -> str:
+    """Write a text about a Group as one message. Names are cut only when it would be too long.
+
+    `write` gets how many UTF-16 code units a name can have.
+    """
+    text = write(MOST_MESSAGE_UNITS)
+    return text if sizeof(text) <= MOST_MESSAGE_UNITS else write(_MOST_NAME_UNITS)
 
 
 def _describe(group: Group, most_name_units: int) -> str:
     def mark(member: GroupMember) -> str:
         if member.id == group.owner_member_id:
             return " (Group owner)"
-        return " (Placeholder Member)" if member.is_placeholder else ""
+        return PLACEHOLDER_MARK if member.is_placeholder else ""
 
     members = [f"{cut(member.name, most_name_units)}{mark(member)}" for member in group.members]
     chat = (
