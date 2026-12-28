@@ -380,9 +380,9 @@ def created_group(item: dict[str, object], *, name_from_fallback: bool = False) 
     return answer(201, item | {"name_from_fallback": name_from_fallback})
 
 
-def chat_link(group_name: str) -> httpx.Response:
+def chat_link(group_name: str, group_id: str = FLAT_GROUP_ID) -> httpx.Response:
     """Build the answer to `getChat` for a chat that is linked to this Group."""
-    return answer(200, {"chat_id": CHAT_ID, "group": {"id": FLAT_GROUP_ID, "name": group_name}})
+    return answer(200, {"chat_id": CHAT_ID, "group": {"id": group_id, "name": group_name}})
 
 
 def invite_code(code: str) -> httpx.Response:
