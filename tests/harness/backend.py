@@ -418,6 +418,30 @@ def chat_linked(
     )
 
 
+def chat_unlinked(
+    group_name: str,
+    *,
+    chat_title: str = "Flat 3B",
+    unlinked_by: str | None,
+    reason: str | None = None,
+    user: str | None = None,
+    chat: str | None = None,
+) -> dict[str, object]:
+    """Build a `chat_unlinked` Notification. `unlinked_by` is the name of a Member."""
+    member = {"id": ANAS_FLAT_MEMBER_ID, "name": unlinked_by}
+    return notification(
+        "chat_unlinked",
+        {
+            "group": {"id": FLAT_GROUP_ID, "name": group_name},
+            "chat_title": chat_title,
+            "unlinked_by": member if unlinked_by is not None else None,
+            "reason": reason,
+        },
+        user=user,
+        chat=chat,
+    )
+
+
 def notification(
     type_name: str, data: dict[str, object], *, user: str | None = None, chat: str | None = None
 ) -> dict[str, object]:
