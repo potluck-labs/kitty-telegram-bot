@@ -126,7 +126,7 @@ def flat_group(*, me: str = "Ana", placeholders: Sequence[str] = ()) -> dict[str
         "is_placeholder": False,
     }
     users = [member | {"is_me": member["name"] == me} for member in (*FLAT_GROUP_MEMBERS, cara)]
-    noted = [
+    placeholder_members = [
         {
             "id": placeholder_id(name),
             "name": name,
@@ -136,7 +136,7 @@ def flat_group(*, me: str = "Ana", placeholders: Sequence[str] = ()) -> dict[str
         }
         for name in placeholders
     ]
-    return FLAT_GROUP | {"members": [*users, *noted]}
+    return FLAT_GROUP | {"members": [*users, *placeholder_members]}
 
 
 DIRECTORY = httpx.Response(
