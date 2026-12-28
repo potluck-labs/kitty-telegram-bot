@@ -37,6 +37,7 @@ from tests.harness.backend import (
     expense,
     income,
     invite_code,
+    link_code,
     new_group,
     problem,
     transfer,
@@ -141,6 +142,8 @@ MILL = FLAT_GROUP | {
 
 INVITE_CODE_PATH = f"/v1/groups/{FLAT_GROUP_ID}/invite-code"
 INVITE_CODE = "Qz4_geheim-Einladung"
+LINK_CODE_PATH = f"/v1/groups/{FLAT_GROUP_ID}/chat-link-codes"
+LINK_CODE = "Rv8_geheim-Kupplung"
 
 
 class Command(NamedTuple):
@@ -159,6 +162,7 @@ COMMANDS = {
     "/group new": Command(
         "/group new Bootstour", "createGroup", created_group(new_group("Bootstour"))
     ),
+    "/group link": Command("/group link in:windmuehle", "createChatLinkCode", link_code(LINK_CODE)),
     "/timezone": Command("/timezone reykjavik", "setTimeZone", CHANGED_TIME_ZONE),
     "/expense": Command(
         "/expense 83914.27 knoblauch in:windmuehle split:me at:Quarkhaus from:sparstrumpf"
@@ -206,6 +210,7 @@ PRIVATE_VALUES = {
     "new Account": "Honigtopf",
     "new Group": "Bootstour",
     "Invite code": INVITE_CODE,
+    "Link code": LINK_CODE,
     "Account": "Sparstrumpf",
     "other Account": "Keksdose",
     "Merchant": "Quarkhaus",
@@ -239,6 +244,10 @@ def backend_api() -> Iterator[respx.MockRouter]:
         router.get("/health").mock(return_value=answer(200))
         router.get("/v1/me/directory").mock(return_value=known)
         router.get(INVITE_CODE_PATH).mock(return_value=invite_code(INVITE_CODE))
+        # Only the second write of `/group new` has this key.
+        router.post(LINK_CODE_PATH, headers={"Idempotency-Key": f"tg:{ZELDA_ID}:7:link"}).mock(
+            return_value=link_code(LINK_CODE)
+        )
         yield router
 
 
@@ -302,10 +311,10 @@ async def test_no_log_line_about_recording_holds_a_private_value(
         assert draft is not None
         handled += [json.dumps(update), draft.model_dump_json()]
 
-    # The bot had every value in its hands, and it reached the code that logs. The Invite code comes
+    # The bot had every value in its hands, and it reached the code that logs. The two codes come
     # only in an answer of the backend.
     assert private_values_in("\n".join(handled), PRIVATE_VALUES) == (
-        set(PRIVATE_VALUES) - {"Invite code"}
+        set(PRIVATE_VALUES) - {"Invite code", "Link code"}
     )
     assert logs.messages("WARNING") == warnings_of_each * len(COMMANDS)
     assert_holds_no_private_value(logs.getvalue(), PRIVATE_VALUES)
@@ -336,6 +345,44 @@ async def test_no_log_line_about_an_invite_code_that_does_not_load_holds_it(
 
     assert code.called
     assert logs.messages("WARNING") == ["The Invite code of a new Group didn't load"]
+    assert_holds_no_private_value(logs.getvalue(), PRIVATE_VALUES)
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        pytest.param(answer(201, {"code": f"{LINK_CODE}!"}), id="a code outside the contract"),
+        pytest.param(answer(404, {"you_sent": LINK_CODE}), id="an unreadable refusal"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("name", "warning"),
+    [
+        ("/group new", "The Link code of a new Group didn't load"),
+        ("/group link", "A command failed"),
+    ],
+)
+async def test_no_log_line_about_a_link_code_that_does_not_load_holds_it(
+    name: str,
+    warning: str,
+    response: httpx.Response,
+    backend_api: respx.MockRouter,
+    bot: Bot,
+    telegram: FakeTelegram,
+    http_backend: HttpBackendClient,
+    logs: LogOutput,
+) -> None:
+    telegram.answer(SendMessage, Message.model_validate(message(None)))
+    backend_api.post("/v1/groups").mock(return_value=COMMANDS["/group new"].done)
+    # `/group new` and `/group link` make the code with different keys.
+    for key in (f"tg:{ZELDA_ID}:7:link", f"tg:{ZELDA_ID}:7"):
+        headers = {"Idempotency-Key": key}
+        backend_api.post(LINK_CODE_PATH, headers=headers).mock(return_value=response)
+    dispatcher = build_dispatcher(frozenset({ZELDA_ID}), http_backend)
+
+    await dispatcher.feed_update(bot, Update.model_validate(update_of(COMMANDS[name])))
+
+    assert logs.messages("WARNING") == [warning]
     assert_holds_no_private_value(logs.getvalue(), PRIVATE_VALUES)
 
 

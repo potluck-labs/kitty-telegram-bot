@@ -1,8 +1,9 @@
 """The commands of the bot, and the path from a message to their handlers.
 
-A handler gets a CommandCall and returns the reply. This module answers a command that has
-problems, and a command whose handler lets a BackendError through. A handler catches
-only the refusals that have their own reply, and raises the others again.
+A handler gets a CommandCall and returns the reply. With `None` the bot sends nothing, because the
+chat gets a Notification instead. This module answers a command that has problems, and a command
+whose handler lets a BackendError through. A handler catches only the refusals that have their own
+reply, and raises the others again.
 """
 
 import logging
@@ -33,7 +34,13 @@ from kitty_bot.commands import command_name, text_after_command
 from kitty_bot.drafts import AccountAction, CommandDraft, GroupAction
 from kitty_bot.expense import record_expense, say_that_shared_expenses_wait
 from kitty_bot.group_chats import is_in_group_chat
-from kitty_bot.groups import make_group, show_group
+from kitty_bot.groups import (
+    invite_to_group,
+    make_group,
+    make_link_button,
+    rename_group,
+    show_group,
+)
 from kitty_bot.income import record_income
 from kitty_bot.parser import (
     parse_account,
@@ -52,7 +59,7 @@ from kitty_bot.usage import CommandUsage, Usage
 logger = logging.getLogger(__name__)
 
 # Each handler takes the draft of its own command, so the type of the draft is open here.
-type Handler = Callable[[CommandCall[Any]], Awaitable[str | Reply]]
+type Handler = Callable[[CommandCall[Any]], Awaitable[str | Reply | None]]
 
 GROUP_ONLY = "This command works only in a group chat."
 
@@ -184,11 +191,18 @@ COMMANDS: tuple[Command, ...] = (
     ),
     Command(
         "group",
-        "See a Group, or make one",
+        "See, make, or change a Group, or invite people to it",
         parse_group,
         {
             None: Action(show_group, Usage("[in:]", "in:flat-3b"), works_in=Chats.BOTH),
             GroupAction.NEW: Action(make_group, Usage("<name>", "Lisbon trip")),
+            GroupAction.INVITE: Action(
+                invite_to_group, Usage("[in:]", "in:flat-3b"), works_in=Chats.BOTH
+            ),
+            GroupAction.RENAME: Action(
+                rename_group, Usage("<name> [in:]", "Flat 3C"), works_in=Chats.BOTH
+            ),
+            GroupAction.LINK: Action(make_link_button, Usage("[in:]", "in:flat-3b")),
         },
     ),
     Command(
@@ -255,6 +269,8 @@ async def answer_command(
     usage = command.usage_in(chat, (await bot.me()).username if in_group else None)
     call = CommandCall(draft, message, actor_of(event_from_user), clock, backend, bot, usage)
     reply = await _reply_to(call, command, chat)
+    if reply is None:
+        return
     if isinstance(reply, str):
         reply = Reply(reply)
     # Several people can write in a group chat, so there the answer points at the command.
@@ -262,7 +278,7 @@ async def answer_command(
     await send(reply.text, reply_markup=reply.markup)
 
 
-async def _reply_to(call: CommandCall[Any], command: Command, chat: Chats) -> str | Reply:
+async def _reply_to(call: CommandCall[Any], command: Command, chat: Chats) -> str | Reply | None:
     if command.works(call.draft, chat):
         if call.draft.problems:
             return call.usage_reply()

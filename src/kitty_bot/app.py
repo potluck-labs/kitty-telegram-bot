@@ -6,6 +6,7 @@ import sys
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
+from uuid import uuid4
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.session.middlewares.base import NextRequestMiddlewareType
@@ -87,7 +88,8 @@ async def run(
         bot.session.middleware(_record_answered_polls)
         logger.info("The bot starts polling", extra={"contract_version": CONTRACT_VERSION})
         # aiogram returns from polling when a signal stops it, and leaves the session open.
-        async with _delivering(NotificationLoop(bot, backend, clock=clock, wait=wait)):
+        loop = NotificationLoop(bot, backend, clock=clock, wait=wait, new_uuid=uuid4)
+        async with _delivering(loop):
             await dispatcher.start_polling(bot, close_bot_session=False)
         return 0
     finally:
@@ -95,13 +97,13 @@ async def run(
 
 
 @asynccontextmanager
-async def _delivering(notifications: NotificationLoop) -> AsyncIterator[None]:
+async def _delivering(loop: NotificationLoop) -> AsyncIterator[None]:
     """Run the loop inside this context. At the end, wait until it has acked what it sent."""
-    running = asyncio.create_task(notifications.run())
+    running = asyncio.create_task(loop.run())
     try:
         yield
     finally:
-        notifications.stop()
+        loop.stop()
         await running
 
 

@@ -90,10 +90,10 @@ async def test_the_menu_of_group_chats_lists_only_the_commands_that_work_there(
             ("transfer", "Record money moved between two of your Accounts"),
             ("income", "Record money that enters an Account from outside"),
             ("account", "See your Accounts, add one, or change one"),
-            ("group", "See a Group, or make one"),
+            ("group", "See, make, or change a Group, or invite people to it"),
             ("timezone", "See or change your time zone"),
         ],
-        "all_group_chats": [("group", "See a Group, or make one")],
+        "all_group_chats": [("group", "See, make, or change a Group, or invite people to it")],
     }
 
 

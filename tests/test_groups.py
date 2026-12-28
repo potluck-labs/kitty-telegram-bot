@@ -8,6 +8,8 @@ from aiogram.utils.formatting import sizeof
 from tests.harness.backend import (
     CASH,
     FLAT_GROUP,
+    FLAT_GROUP_ID,
+    LISBON_GROUP,
     PERSONAL_GROUP_ID,
     FakeBackend,
     Write,
@@ -16,28 +18,71 @@ from tests.harness.backend import (
     problem,
 )
 from tests.harness.logs import LogOutput
-from tests.harness.telegram import FakeTelegram, buttons
+from tests.harness.telegram import FakeTelegram, links
 from tests.harness.updates import send, sent
 
 pytestmark = pytest.mark.usefixtures("started_bot")
 
+ADD_BUTTON = ("Add to a group chat", "https://t.me/kitty_test_bot?startgroup=Lk7_t-9Zp")
+WITH_THE_BUTTON = (
+    "\n\nTo record in a group chat, tap the button and choose the chat."
+    " The button works once, for 1 hour."
+)
 
-async def test_a_new_group_gets_a_reply_with_its_join_link(
+
+async def test_a_new_group_gets_a_reply_with_its_join_link_and_a_button_for_a_chat(
     bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
 ) -> None:
     backend.answer_new_group(new_group("Lisbon trip"))
     backend.answer_invite_code("Zx9_q-Trip")
+    backend.answer_link_code("Lk7_t-9Zp")
 
     await send("/group new Lisbon trip", bot, backend)
 
-    assert backend.calls == ["createGroup", "getInviteCode"]
-    assert backend.writes == [Write({"name": "Lisbon trip"}, "tg:5550001:7")]
+    assert backend.calls == ["createGroup", "getInviteCode", "createChatLinkCode"]
+    # The backend refuses one key for two different requests.
+    assert backend.writes == [
+        Write({"name": "Lisbon trip"}, "tg:5550001:7"),
+        Write(None, "tg:5550001:7:link", group_id=FLAT_GROUP_ID),
+    ]
     [reply] = sent(telegram)
     assert reply.text == (
         "Lisbon trip is ready. Share this link to invite people:"
         " https://t.me/kitty_test_bot?start=Zx9_q-Trip"
+        f"{WITH_THE_BUTTON}"
     )
+    assert links(reply) == [ADD_BUTTON]
     assert logs.getvalue() == ""
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        pytest.param(problem(404, "not_found"), id="refusal"),
+        pytest.param(problem(403, "notice_not_accepted", current_version=4), id="new notice"),
+        pytest.param(problem(403, "actor_not_registered"), id="not signed up"),
+    ],
+)
+async def test_a_new_group_without_its_link_code_names_the_command_for_a_new_button(
+    refusal: httpx.Response,
+    bot: Bot,
+    telegram: FakeTelegram,
+    backend: FakeBackend,
+    logs: LogOutput,
+) -> None:
+    backend.answer_new_group(new_group("Lisbon trip"))
+    backend.refuse_link_code(refusal)
+
+    await send("/group new Lisbon trip", bot, backend)
+
+    [reply] = sent(telegram)
+    assert reply.text == (
+        "Lisbon trip is ready. Share this link to invite people:"
+        " https://t.me/kitty_test_bot?start=x7Kq_2-mPz\n\n"
+        "To record in a group chat, send /group link."
+    )
+    assert reply.reply_markup is None
+    assert logs.messages("WARNING") == ["The Link code of a new Group didn't load"]
 
 
 # No option has a place there, so a word such as `in:` is a part of the name.
@@ -49,7 +94,7 @@ async def test_the_name_of_a_new_group_runs_to_the_end_of_the_line(
 
     await send(f"/group new {name}", bot, backend)
 
-    assert backend.writes == [Write({"name": name}, "tg:5550001:7")]
+    assert backend.writes[0] == Write({"name": name}, "tg:5550001:7")
     [reply] = sent(telegram)
     assert reply.text.startswith(f"{name} is ready.")
 
@@ -107,7 +152,9 @@ async def test_a_new_group_without_its_invite_code_is_ready_all_the_same(
     [reply] = sent(telegram)
     assert reply.text == (
         "Lisbon trip is ready, but its Join link didn't load. Send /group invite to see it."
+        f"{WITH_THE_BUTTON}"
     )
+    assert links(reply) == [ADD_BUTTON]
     assert logs.messages("WARNING") == ["The Invite code of a new Group didn't load"]
     assert '"backend_code": "not_found"' in logs.getvalue()
 
@@ -132,12 +179,13 @@ async def test_a_new_group_is_ready_even_if_the_notice_blocks_its_invite_code(
 
     await send("/group new Lisbon trip", bot, backend)
 
-    assert backend.calls == ["createGroup", "getInviteCode"]
+    assert backend.calls == ["createGroup", "getInviteCode", "createChatLinkCode"]
     [reply] = sent(telegram)
     assert reply.text == (
         "Lisbon trip is ready, but its Join link didn't load. Send /group invite to see it."
+        f"{WITH_THE_BUTTON}"
     )
-    assert buttons(reply) == []
+    assert links(reply) == [ADD_BUTTON]
     assert logs.messages("WARNING") == ["The Invite code of a new Group didn't load"]
 
 
@@ -166,9 +214,6 @@ async def test_a_new_group_that_fails_for_another_reason_gets_the_short_error(
 
     [reply] = sent(telegram)
     assert reply.text == "Something went wrong on our side. Please send your command again shortly."
-
-
-LISBON_GROUP = FLAT_GROUP | {"id": "01890a5d-ac96-774b-bcce-b302099a8070", "name": "Lisbon trip"}
 
 
 @pytest.mark.parametrize(
@@ -269,6 +314,184 @@ async def test_group_shows_a_user_with_no_group_how_to_make_one(
     )
 
 
+async def test_group_invite_shows_the_join_link_of_the_only_group(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
+) -> None:
+    backend.answer_directory(CASH, more_groups=[FLAT_GROUP])
+    backend.answer_invite_code("Zx9_q-Flat")
+
+    await send("/group invite", bot, backend)
+
+    assert backend.calls == ["getDirectory", "getInviteCode"]
+    [reply] = sent(telegram)
+    assert reply.text == (
+        "Share this link to invite people to Flat 3B: https://t.me/kitty_test_bot?start=Zx9_q-Flat"
+    )
+    assert reply.reply_markup is None
+    assert logs.getvalue() == ""
+
+
+async def test_group_invite_asks_a_user_with_several_groups_which_one(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    backend.answer_directory(CASH, more_groups=[FLAT_GROUP, LISBON_GROUP])
+
+    await send("/group invite", bot, backend)
+
+    assert backend.calls == ["getDirectory"]
+    [reply] = sent(telegram)
+    assert reply.text == (
+        "You are in more than one Group: Flat 3B and Lisbon trip."
+        " Name one with in:, such as in:flat-3b.\n\n"
+        "Usage: /group invite [in:]\nExample: /group invite in:flat-3b"
+    )
+
+
+async def test_group_invite_shows_the_join_link_of_the_group_that_in_names(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    backend.answer_directory(CASH, more_groups=[FLAT_GROUP, LISBON_GROUP])
+    backend.answer_invite_code("Zx9_q-Trip", group_id=str(LISBON_GROUP["id"]))
+
+    await send("/group invite in:lisbon", bot, backend)
+
+    [reply] = sent(telegram)
+    assert reply.text == (
+        "Share this link to invite people to Lisbon trip:"
+        " https://t.me/kitty_test_bot?start=Zx9_q-Trip"
+    )
+
+
+async def test_group_invite_says_that_no_one_can_join_a_personal_group(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
+) -> None:
+    backend.answer_directory(CASH, more_groups=[FLAT_GROUP])
+    backend.refuse_invite_code(problem(409, "personal_group_restricted"))
+
+    await send("/group invite in:personal", bot, backend)
+
+    assert backend.calls == ["getDirectory", "getInviteCode"]
+    [reply] = sent(telegram)
+    assert reply.text == "No one can join a Personal Group."
+    assert logs.getvalue() == ""
+
+
+# Until `new` works, the reply must not look as if it gave the Group a new code.
+async def test_group_invite_new_gets_the_usage_reply_without_an_invite_code(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    backend.answer_directory(CASH, more_groups=[FLAT_GROUP])
+
+    await send("/group invite new", bot, backend)
+
+    assert backend.calls == []
+    [reply] = sent(telegram)
+    assert reply.text.startswith('The command has no place for "new".')
+    assert reply.text.endswith("\n\nUsage: /group invite [in:]\nExample: /group invite in:flat-3b")
+
+
+@pytest.mark.parametrize(
+    ("text", "more_groups"),
+    [
+        pytest.param("/group rename Flat 3C", [FLAT_GROUP], id="only Group"),
+        pytest.param("/group rename Flat 3C in:flat", [FLAT_GROUP, LISBON_GROUP], id="in:"),
+    ],
+)
+async def test_a_rename_in_the_private_chat_is_confirmed_there(
+    text: str,
+    more_groups: list[dict[str, object]],
+    bot: Bot,
+    telegram: FakeTelegram,
+    backend: FakeBackend,
+    logs: LogOutput,
+) -> None:
+    backend.answer_directory(more_groups=more_groups)
+    # The Group has a chat too, which hears about it through a Notification.
+    backend.answer_group_rename(group("Flat 3C", chat_title="Flatmates"))
+
+    await send(text, bot, backend)
+
+    assert backend.calls == ["getDirectory", "renameGroup"]
+    assert backend.writes == [Write({"name": "Flat 3C"}, "tg:5550001:7", group_id=FLAT_GROUP_ID)]
+    [reply] = sent(telegram)
+    assert reply.text == "Flat 3B is now Flat 3C."
+    assert logs.getvalue() == ""
+
+
+async def test_a_rename_to_the_name_that_the_group_has_says_so(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    backend.answer_directory(more_groups=[FLAT_GROUP])
+    backend.answer_group_rename(group("Flat 3B"))
+
+    await send("/group rename Flat 3B", bot, backend)
+
+    [reply] = sent(telegram)
+    assert reply.text == "This Group already has the name Flat 3B."
+
+
+@pytest.mark.parametrize(
+    ("text", "group_id", "refusal", "reply_text"),
+    [
+        pytest.param(
+            "/group rename Home in:personal",
+            PERSONAL_GROUP_ID,
+            problem(409, "personal_group_restricted"),
+            "A Personal Group can't be renamed.",
+            id="Personal Group",
+        ),
+        pytest.param(
+            "/group rename Personal",
+            FLAT_GROUP_ID,
+            problem(422, "validation_failed", {"name": "name_reserved"}),
+            "The name Personal is reserved for your Personal Group. Choose another name.",
+            id="reserved",
+        ),
+        pytest.param(
+            "/group rename 🏠🏠",
+            FLAT_GROUP_ID,
+            problem(422, "validation_failed", {"name": "name_invalid"}),
+            "A Group name needs a letter or digit, and at most 64 characters.",
+            id="invalid",
+        ),
+    ],
+)
+async def test_a_rename_that_the_backend_refuses_says_what_went_wrong(
+    text: str,
+    group_id: str,
+    refusal: httpx.Response,
+    reply_text: str,
+    bot: Bot,
+    telegram: FakeTelegram,
+    backend: FakeBackend,
+    logs: LogOutput,
+) -> None:
+    backend.answer_directory(more_groups=[FLAT_GROUP])
+    backend.refuse_group_rename(refusal)
+
+    await send(text, bot, backend)
+
+    assert [write.group_id for write in backend.writes] == [group_id]
+    [reply] = sent(telegram)
+    assert reply.text == reply_text
+    assert logs.getvalue() == ""
+
+
+# `in:` starts an option, so it can't be the name.
+@pytest.mark.parametrize("text", ["/group rename", "/group rename in:flat"])
+async def test_a_rename_without_a_name_gets_the_usage_reply(
+    text: str, bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    await send(text, bot, backend)
+
+    assert backend.calls == []
+    [reply] = sent(telegram)
+    assert reply.text == (
+        "Something is missing from the command.\n\n"
+        "Usage: /group rename <name> [in:]\nExample: /group rename Flat 3C"
+    )
+
+
 async def test_an_action_that_does_not_work_yet_gets_the_usage_reply(
     bot: Bot, telegram: FakeTelegram, backend: FakeBackend
 ) -> None:
@@ -277,8 +500,10 @@ async def test_an_action_that_does_not_work_yet_gets_the_usage_reply(
     assert backend.calls == []
     [reply] = sent(telegram)
     assert reply.text == (
-        '"leave" is not something /group does. Its action is new.\n\n'
-        "Usage:\n/group [in:]\n/group new <name>\n"
+        '"leave" is not something /group does.'
+        " Its actions are new, invite, rename, and link.\n\n"
+        "Usage:\n/group [in:]\n/group new <name>\n/group invite [in:]\n"
+        "/group rename <name> [in:]\n/group link [in:]\n"
         "Example: /group new Lisbon trip"
     )
 

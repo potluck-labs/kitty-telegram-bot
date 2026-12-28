@@ -1,9 +1,15 @@
-"""`/start` in a group chat. It makes a Group for the chat, and posts its Join button."""
+"""`/start` in a group chat. It makes a Group for the chat, and posts its Join button.
+
+With a Link code, it links the chat to a Group that exists. Telegram sends that command for the
+person who taps the button of `/group link` and chooses the chat. The code is a secret. It goes to
+the backend, and no log line, exception, or reply holds it.
+"""
 
 import logging
 
 from aiogram import Bot, Router
 from aiogram.types import Message, User
+from pydantic import SecretStr
 
 from kitty_bot.actors import actor_of
 from kitty_bot.backend import Actor, BackendClient, BackendError
@@ -15,39 +21,96 @@ from kitty_bot.channel_api.models import (
     GroupRef,
 )
 from kitty_bot.command_call import Reply
-from kitty_bot.commands import command_key_of, command_name, text_after_command
+from kitty_bot.commands import command_key_of, command_name
 from kitty_bot.group_chats import is_in_group_chat
 from kitty_bot.groups import (
     LIMIT_REACHED,
     NOT_A_MEMBER,
     find_linked_group,
+    invite_with_button,
     join_button,
     read_join_link,
     read_new_join_link,
 )
 from kitty_bot.privacy_notice import BACKEND_FAILED
 from kitty_bot.resolver import own_group
+from kitty_bot.start_codes import is_well_formed, read_start_code
 
 logger = logging.getLogger(__name__)
 
+LINK_FAILED = "Something went wrong on our side. Please tap the button again shortly."
+_NEW_BUTTON = "To get a new one, send /group link in our private chat."
+LINK_CODE_UNKNOWN = (
+    f"This button doesn't work. A newer one replaced it, or the link is wrong. {_NEW_BUTTON}"
+)
+_REPLIES_TO_LINK_BY_CODE = {
+    "link_code_used": f"This button has already been used. {_NEW_BUTTON}",
+    "link_code_expired": f"This button worked for 1 hour, and that time is over. {_NEW_BUTTON}",
+    "link_code_unknown": LINK_CODE_UNKNOWN,
+    "not_permitted": "Only a Member of the Group can link it to a chat.",
+    # The refusal doesn't say which Group it is, so the reply doesn't either.
+    "group_already_linked": (
+        "This Group already has a chat. Send /group unlink in our private chat first."
+    ),
+}
+
 
 def is_group_start(message: Message) -> bool:
-    """Say if this is `/start` in a group chat, with nothing after it.
-
-    The bot does nothing with a code there yet, and it must not make a Group for one.
-    """
-    return (
-        is_in_group_chat(message)
-        and command_name(message) == "start"
-        and not text_after_command(message).strip()
-    )
+    """Say if this is `/start` in a group chat, with or without a Link code."""
+    return is_in_group_chat(message) and command_name(message) == "start"
 
 
 def start_in_group_chat_router() -> Router:
     """Build a new router, because aiogram lets each one join only one dispatcher."""
     router = Router()
+    # This one comes first, because `start_in_group_chat` takes every `/start`, and it must not make
+    # a Group for a code.
+    router.message.register(link_chat, is_group_start, read_start_code)
     router.message.register(start_in_group_chat, is_group_start)
     return router
+
+
+async def link_chat(
+    message: Message, start_code: SecretStr, event_from_user: User, bot: Bot, backend: BackendClient
+) -> None:
+    """Link the chat to the Group of the Link code, and answer only a refusal.
+
+    The `chat_linked` Notification arrives in this chat, and it is the confirmation.
+    """
+    if not is_well_formed(start_code):
+        await message.reply(LINK_CODE_UNKNOWN)
+        return
+    actor = actor_of(event_from_user)
+    try:
+        await backend.link_chat(
+            actor,
+            link_code=start_code,
+            chat_id=str(message.chat.id),
+            title=message.chat.title or "",
+            idempotency_key=command_key_of(message),
+        )
+    except BackendError as error:
+        await message.reply(await _explain_refused_link(error, message, actor, bot, backend))
+
+
+async def _explain_refused_link(
+    error: BackendError, message: Message, actor: Actor, bot: Bot, backend: BackendClient
+) -> str:
+    if reply := error.pick_reply(_REPLIES_TO_LINK_BY_CODE):
+        return reply
+    if error.code == "chat_already_linked":
+        try:
+            group = await find_linked_group(backend, actor, message.chat.id)
+        except BackendError as failed_read:
+            error = failed_read
+        else:
+            if group is not None:
+                return (
+                    f"This chat already records for {group.name}."
+                    f" Send /group@{(await bot.me()).username} unlink here first."
+                )
+    logger.warning("A link of a chat failed", exc_info=error, extra={"backend_code": error.code})
+    return LINK_FAILED
 
 
 async def start_in_group_chat(
@@ -108,4 +171,4 @@ async def _invite_to(group: GroupRef, actor: Actor, bot: Bot, backend: BackendCl
     if own_group(await backend.get_directory(actor), group) is None:
         return Reply(NOT_A_MEMBER)
     link = await read_join_link(backend, actor, bot, group.id)
-    return Reply(f"To join {group.name}, tap the button.", join_button(link))
+    return invite_with_button(group.name, link)
