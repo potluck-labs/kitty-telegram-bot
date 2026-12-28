@@ -31,7 +31,7 @@ from kitty_bot.actors import actor_of
 from kitty_bot.backend import BackendClient, BackendError
 from kitty_bot.command_call import CommandCall, Reply
 from kitty_bot.commands import command_name, text_after_command
-from kitty_bot.drafts import AccountAction, CommandDraft, GroupAction
+from kitty_bot.drafts import AccountAction, CommandDraft, GroupAction, MemberAction
 from kitty_bot.expense import record_expense, say_that_shared_expenses_wait
 from kitty_bot.group_chats import is_in_group_chat
 from kitty_bot.groups import (
@@ -42,11 +42,13 @@ from kitty_bot.groups import (
     show_group,
 )
 from kitty_bot.income import record_income
+from kitty_bot.members import add_placeholder_member, rename_member, show_members
 from kitty_bot.parser import (
     parse_account,
     parse_expense,
     parse_group,
     parse_income,
+    parse_member,
     parse_timezone,
     parse_transfer,
 )
@@ -204,6 +206,19 @@ COMMANDS: tuple[Command, ...] = (
             ),
             GroupAction.LINK: Action(make_link_button, Usage("[in:]", "in:flat-3b")),
         },
+    ),
+    Command(
+        "member",
+        "See the Members of a Group, add a Placeholder Member, or rename a Member",
+        parse_member,
+        {
+            None: Action(show_members, Usage("[in:]", "in:flat-3b")),
+            MemberAction.ADD: Action(add_placeholder_member, Usage("<name> [in:]", "Dad")),
+            MemberAction.RENAME: Action(
+                rename_member, Usage("<name> <new name> [in:]", "me Benny")
+            ),
+        },
+        works_in=Chats.BOTH,
     ),
     Command(
         "timezone",

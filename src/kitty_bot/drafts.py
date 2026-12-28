@@ -214,6 +214,22 @@ class GroupDraft(CommandDraft):
     new_name: str | None = None
 
 
+class MemberAction(StrEnum):
+    ADD = "add"
+    RENAME = "rename"
+
+
+class MemberDraft(CommandDraft):
+    """Without an action and without problems, the command asks to see the Members of a Group."""
+
+    command: Literal["member"] = "member"
+    action: MemberAction | None = None
+    group: str | None = None
+    # A Member that exists. `new_name` is a name to give, so nothing looks it up.
+    member: str | None = None
+    new_name: str | None = None
+
+
 def required[T](argument: T | None) -> T:
     """Give an argument that a draft without problems always has. A missing one is a bug."""
     if argument is None:

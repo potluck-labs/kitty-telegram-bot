@@ -111,7 +111,7 @@ def choose_group(
     if name is not None:
         return _find_group(directory, name)
 
-    typed_names = [name for name in dict.fromkeys(members) if not _is_me(name)]
+    typed_names = [name for name in dict.fromkeys(members) if not is_me(name)]
     for typed_name in typed_names:
         if not any(_members_named(typed_name, group) for group in directory.groups):
             everyone = [member for group in directory.groups for member in group.members]
@@ -194,13 +194,14 @@ def _find_account(
     return _only_one(name, matches, accounts, NameProblemKind.UNKNOWN_ACCOUNT)
 
 
-def _is_me(typed: str) -> bool:
+def is_me(typed: str) -> bool:
+    """Say if a name means the sender. The backend gives it to no Member."""
     return match_key(typed) == _ME
 
 
 def _members_named(typed: str, group: DirectoryGroup) -> list[DirectoryMember]:
     """List each Member that a name fits. One Member's Username can be another one's name."""
-    if _is_me(typed):
+    if is_me(typed):
         return [member for member in group.members if member.is_me]
     username = username_key(typed)
     by_name = _by_key(typed, group.members)
