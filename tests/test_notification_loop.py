@@ -20,9 +20,7 @@ from aiogram.exceptions import (
 from aiogram.methods import GetUpdates, SendMessage
 from aiogram.types import Update
 
-from kitty_bot.app import run
 from kitty_bot.backend import BackendError
-from kitty_bot.dispatcher import build_dispatcher
 from kitty_bot.error_tracker import start_error_tracker
 from kitty_bot.notification_loop import NotificationLoop
 from tests.harness.backend import (
@@ -38,6 +36,7 @@ from tests.harness.backend import (
 from tests.harness.error_tracker import EU_DSN, FakeSentry
 from tests.harness.logs import LogOutput
 from tests.harness.private_values import ZELDAS_VALUES, assert_holds_no_private_value
+from tests.harness.running import running_bot
 from tests.harness.telegram import FakeTelegram
 from tests.harness.time import TimeByHand, let_the_bot_act
 from tests.harness.updates import ANA as ANA_ON_TELEGRAM
@@ -1226,24 +1225,6 @@ async def test_shutdown_does_not_wait_for_an_ack_that_hangs(
     assert backend.acks == [(to_ana["id"], "delivered")]
 
 
-@asynccontextmanager
-async def running_bot(bot: Bot, backend: FakeBackend, hand_time: TimeByHand) -> AsyncIterator[None]:
-    """Run the whole bot until it only waits, and stop it after the test as a signal would."""
-    backend.clock = hand_time.clock
-    dispatcher = build_dispatcher(frozenset({int(ANA)}), backend)
-    running = asyncio.create_task(
-        run(bot, dispatcher, backend, clock=hand_time.clock, wait=hand_time.wait)
-    )
-    try:
-        await let_the_bot_act()
-        yield
-        async with asyncio.timeout(5):
-            await dispatcher.stop_polling()
-            assert await running == 0
-    finally:
-        running.cancel()
-
-
 async def test_an_error_in_the_loop_does_not_stop_polling(
     bot: Bot,
     telegram: FakeTelegram,
@@ -1254,7 +1235,8 @@ async def test_an_error_in_the_loop_does_not_stop_polling(
     backend.fail_pulls(KeyError("a bug"), BackendError("no answer"))
     start = {"update_id": 1, "message": message(ANA_ON_TELEGRAM, text="/start")}
 
-    async with running_bot(bot, backend, hand_time):
+    backend.clock = hand_time.clock
+    async with running_bot(bot, backend, hand_time, int(ANA)):
         await hand_time.move(2)
         assert (len(logs.messages("ERROR")), len(logs.messages("WARNING"))) == (1, 1)
         polls = [call for call in telegram.calls if isinstance(call, GetUpdates)]
@@ -1273,7 +1255,8 @@ async def test_the_bot_acks_what_it_sent_before_it_stops(
     backend.queue_notifications(to_ana)
     telegram.hold_messages()
 
-    async with running_bot(bot, backend, hand_time):
+    backend.clock = hand_time.clock
+    async with running_bot(bot, backend, hand_time, int(ANA)):
         assert backend.acks == []
         asyncio.get_running_loop().call_soon(telegram.take_messages)
 
