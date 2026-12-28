@@ -9,6 +9,7 @@ from aiogram import Bot
 from kitty_bot.app import run
 from kitty_bot.backend import BackendClient
 from kitty_bot.dispatcher import build_dispatcher
+from tests.harness.backend import FakeBackend
 from tests.harness.time import TimeByHand, let_the_bot_act
 
 
@@ -16,7 +17,12 @@ from tests.harness.time import TimeByHand, let_the_bot_act
 async def running_bot(
     bot: Bot, backend: BackendClient, hand_time: TimeByHand, allowed_user: int
 ) -> AsyncIterator[None]:
-    """Run the whole bot until it only waits, and stop it after the test as a signal would."""
+    """Run the whole bot until it only waits, and stop it after the test as a signal would.
+
+    The leases of the fake backend run on the same clock.
+    """
+    if isinstance(backend, FakeBackend):
+        backend.clock = hand_time.clock
     dispatcher = build_dispatcher(frozenset({allowed_user}), backend)
     running = asyncio.create_task(
         run(bot, dispatcher, backend, clock=hand_time.clock, wait=hand_time.wait)
