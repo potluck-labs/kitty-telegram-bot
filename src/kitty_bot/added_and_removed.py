@@ -1,20 +1,12 @@
 """What the bot does when someone adds it to a group chat, or removes it from one."""
 
-import logging
-
 from aiogram import Bot, Router
 from aiogram.enums import ChatMemberStatus
 from aiogram.types import ChatMemberUpdated, Message, Update
 
-from kitty_bot.backend import (
-    ActorNotRegistered,
-    BackendClient,
-    BackendError,
-    NoticeNotAccepted,
-)
+from kitty_bot.backend import BackendClient
+from kitty_bot.channel_call import make_channel_call
 from kitty_bot.group_chats import is_group_chat
-
-logger = logging.getLogger(__name__)
 
 
 def is_addition(message: Message) -> bool:
@@ -67,16 +59,8 @@ async def unlink_chat(
     The backend tells each User Member privately. The person who removed the bot can be anyone, so
     nothing about them goes to the backend or into a log.
     """
-    try:
-        await backend.unlink_chat(
-            None, str(change.chat.id), idempotency_key=f"tg:upd:{event_update.update_id}"
-        )
-    # A Channel call never gets the last two. The error handlers for them write to the sender, and
-    # here that can be a stranger.
-    except (BackendError, ActorNotRegistered, NoticeNotAccepted) as error:
-        code = error.code if isinstance(error, BackendError) else None
-        # The chat had no Group.
-        if code != "chat_not_linked":
-            logger.warning(
-                "An unlink after a removal failed", exc_info=True, extra={"backend_code": code}
-            )
+    await make_channel_call(
+        lambda key: backend.unlink_chat(None, str(change.chat.id), idempotency_key=key),
+        event_update,
+        failure_message="An unlink after a removal failed",
+    )

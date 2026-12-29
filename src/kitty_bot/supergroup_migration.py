@@ -9,7 +9,6 @@ A Notification that still goes to the old chat learns of the new one too (see no
 `MigratedChats` remembers those chats, and moves their links.
 """
 
-import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from uuid import UUID
@@ -17,14 +16,8 @@ from uuid import UUID
 from aiogram import Router
 from aiogram.types import Message, Update
 
-from kitty_bot.backend import (
-    ActorNotRegistered,
-    BackendClient,
-    BackendError,
-    NoticeNotAccepted,
-)
-
-logger = logging.getLogger(__name__)
+from kitty_bot.backend import BackendClient, BackendError
+from kitty_bot.channel_call import make_channel_call
 
 # About one lease, so a short outage of the backend changes no order.
 _LONGEST_HOLD_UP_SECONDS = 300.0
@@ -75,12 +68,21 @@ class MigratedChats:
         return move is None or self._clock() < move.started_at + _LONGEST_HOLD_UP_SECONDS
 
     async def move_link(self, old_chat_id: str) -> str:
-        """Move the link of a chat, and give the new id. After an error, call it again."""
+        """Move the link of a chat, and give the new id. After an error, call it again.
+
+        No link is fine, because the update handler can have moved it already.
+        """
         new_chat_id = self._new_ids[old_chat_id]
         if old_chat_id not in self._moves:
             self._moves[old_chat_id] = _Move(str(self._new_uuid()), self._clock())
         key = self._moves[old_chat_id].idempotency_key
-        await move_link(self._backend, old_chat_id, new_chat_id, idempotency_key=key)
+        try:
+            await self._backend.migrate_chat(
+                old_chat_id, new_chat_id=new_chat_id, idempotency_key=key
+            )
+        except BackendError as error:
+            if error.code != "chat_not_linked":
+                raise
         del self._moves[old_chat_id]
         return new_chat_id
 
@@ -101,30 +103,10 @@ async def follow_migration(message: Message, event_update: Update, backend: Back
     """Move the link of the chat, and stay silent about it whatever happens."""
     old_chat_id = message.migrate_from_chat_id or message.chat.id
     new_chat_id = message.migrate_to_chat_id or message.chat.id
-    try:
-        await move_link(
-            backend,
-            str(old_chat_id),
-            str(new_chat_id),
-            idempotency_key=f"tg:upd:{event_update.update_id}",
-        )
-    # Without the last two here, an error handler would answer them in the chat.
-    except (BackendError, NoticeNotAccepted, ActorNotRegistered) as error:
-        logger.warning(
-            "A move of a chat link failed",
-            exc_info=True,
-            extra={"backend_code": error.code if isinstance(error, BackendError) else None},
-        )
-
-
-async def move_link(
-    backend: BackendClient, old_chat_id: str, new_chat_id: str, *, idempotency_key: str
-) -> None:
-    """Move the link of a chat to its new id. No link is fine, because Telegram reports twice."""
-    try:
-        await backend.migrate_chat(
-            old_chat_id, new_chat_id=new_chat_id, idempotency_key=idempotency_key
-        )
-    except BackendError as error:
-        if error.code != "chat_not_linked":
-            raise
+    await make_channel_call(
+        lambda key: backend.migrate_chat(
+            str(old_chat_id), new_chat_id=str(new_chat_id), idempotency_key=key
+        ),
+        event_update,
+        failure_message="A move of a chat link failed",
+    )
