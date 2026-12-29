@@ -9,6 +9,7 @@ from tests.harness.backend import (
     account,
     expense,
     income,
+    loan,
     shared_expense,
     transfer,
     untracked_money,
@@ -158,6 +159,45 @@ def test_the_receipt_for_a_group_chat_shows_no_account_and_no_group() -> None:
         "24 Nov 2025\n"
         "Note: for the party"
     )
+
+
+@pytest.mark.parametrize(
+    ("item", "private", "in_group_chat"),
+    [
+        pytest.param(
+            loan("Ana", "Ben", own_account=BANK, note="for the deposit"),
+            "Loan €50.00\nGroup: Flat 3B\nLent by Ana to Ben\nYour Account: Bank\n24 Nov 2025\n"
+            "Note: for the deposit",
+            "Loan €50.00\nLent by Ana to Ben\n24 Nov 2025\nNote: for the deposit",
+            id="the reader lent, with a note",
+        ),
+        pytest.param(
+            loan("Ana", "Ben", amount=123_450, recorded_by="Ben", own_account=REVOLUT),
+            "Loan €1,234.50\nGroup: Flat 3B\nLent by Ana to Ben\nYour Account: Revolut (closed)\n"
+            "24 Nov 2025",
+            "Loan €1,234.50\nLent by Ana to Ben\n24 Nov 2025",
+            id="the reader borrowed, into an account that is closed now",
+        ),
+        pytest.param(
+            loan("Ana", "Ben", own_account=untracked_money(0), note="for the deposit"),
+            "Loan €50.00\nGroup: Flat 3B\nLent by Ana to Ben\nYour Account: Untracked money\n"
+            "24 Nov 2025\nNote: for the deposit\nAdd your Accounts with /account new.",
+            "Loan €50.00\nLent by Ana to Ben\n24 Nov 2025\nNote: for the deposit",
+            id="untracked money",
+        ),
+        pytest.param(
+            loan("Ana", "Ben") | {"my_account": None},
+            "Loan €50.00\nGroup: Flat 3B\nLent by Ana to Ben\n24 Nov 2025",
+            "Loan €50.00\nLent by Ana to Ben\n24 Nov 2025",
+            id="another member reads it",
+        ),
+    ],
+)
+def test_the_receipt_of_a_loan(item: dict[str, object], private: str, in_group_chat: str) -> None:
+    transaction = Transaction.model_validate(item)
+
+    assert write_receipt(transaction) == private
+    assert write_receipt(transaction, for_group_chat=True) == in_group_chat
 
 
 @pytest.mark.parametrize("item", [income(BANK), transfer(BANK, CASH)], ids=["income", "transfer"])

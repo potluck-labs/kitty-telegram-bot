@@ -331,9 +331,23 @@ def shared_expense(
     }
 
 
-def loan(lender: str, borrower: str, *, amount: int = 5000) -> dict[str, object]:
-    """Build a Loan in Flat 3B that its lender recorded, as the borrower sees it."""
-    return _between(lender, borrower, amount) | {
+def loan(
+    lender: str,
+    borrower: str,
+    *,
+    amount: int = 5000,
+    recorded_by: str | None = None,
+    own_account: dict[str, object] | None = None,
+    group_name: str = "Flat 3B",
+    note: str | None = None,
+) -> dict[str, object]:
+    """Build a Loan in a Group, as one of its two Members sees it.
+
+    The lender recorded it, unless `recorded_by` names another Member. `account()` makes the
+    Account of the one who sees it, which is Untracked money without one.
+    """
+    fields = _between(lender, borrower, amount, recorded_by, own_account, group_name, note)
+    return fields | {
         "kind": "loan",
         "lender": _flat_member(lender),
         "borrower": _flat_member(borrower),
@@ -352,12 +366,20 @@ def settlement(
     }
 
 
-def _between(giver: str, receiver: str, amount: int) -> dict[str, object]:
-    """Build the fields that a Loan and a Settlement share. The giver recorded it."""
-    return _first_revision(amount, SENT_AT, None) | {
-        "group": {"id": FLAT_GROUP_ID, "name": "Flat 3B"},
-        "recorded_by": _flat_member(giver),
-        "my_account": _side(untracked_money(0)),
+def _between(
+    giver: str,
+    receiver: str,
+    amount: int,
+    recorded_by: str | None = None,
+    own_account: dict[str, object] | None = None,
+    group_name: str = "Flat 3B",
+    note: str | None = None,
+) -> dict[str, object]:
+    """Build the fields that a Loan and a Settlement share."""
+    return _first_revision(amount, SENT_AT, note) | {
+        "group": {"id": FLAT_GROUP_ID, "name": group_name},
+        "recorded_by": _flat_member(recorded_by or giver),
+        "my_account": _side(own_account or untracked_money(0)),
     }
 
 

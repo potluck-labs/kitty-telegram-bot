@@ -9,6 +9,7 @@ from kitty_bot.amounts import format_cents
 from kitty_bot.channel_api.models import (
     ExpenseTransaction,
     IncomeTransaction,
+    LoanTransaction,
     Transaction,
     TransactionAccount,
     TransferTransaction,
@@ -16,7 +17,8 @@ from kitty_bot.channel_api.models import (
 from kitty_bot.channel_api.models import Share2 as Share
 from kitty_bot.utf16 import MOST_MESSAGE_UNITS, cut
 
-FROM_UNTRACKED = "From Untracked money. Add your Accounts with /account new."
+ADD_ACCOUNTS = "Add your Accounts with /account new."
+FROM_UNTRACKED = f"From Untracked money. {ADD_ACCOUNTS}"
 
 # Nothing else limits a Merchant, so a long one would leave no room for the rest of the message.
 _MOST_MERCHANT_UNITS = 200
@@ -52,6 +54,17 @@ def write_receipt(
                 shares = expense.shares
             if account and account.is_untracked:
                 hints.append(FROM_UNTRACKED)
+        case LoanTransaction() as loan:
+            account = None if for_group_chat else _own_account(loan)
+            lines = [f"Loan {format_cents(loan.amount.root)}"]
+            if not for_group_chat:
+                lines.append(f"Group: {loan.group.name}")
+            lines.append(f"Lent by {loan.lender.name} to {loan.borrower.name}")
+            if account:
+                # It names no direction, because nothing here says which side the reader is on.
+                lines.append(f"Your Account: {_account(account)}")
+                if account.is_untracked:
+                    hints.append(ADD_ACCOUNTS)
         case IncomeTransaction() as income if not for_group_chat:
             lines = _income(income)
         case TransferTransaction() as transfer if not for_group_chat:
@@ -110,9 +123,9 @@ def _share_lines(shares: Sequence[Share]) -> list[str]:
     ]
 
 
-def _own_account(expense: ExpenseTransaction) -> TransactionAccount | None:
-    """Give the sender's Account. The sender has none if another Member paid."""
-    return expense.my_account.root if expense.my_account else None
+def _own_account(transaction: ExpenseTransaction | LoanTransaction) -> TransactionAccount | None:
+    """Give the reader's Account. They have none if only other Members paid or received money."""
+    return transaction.my_account.root if transaction.my_account else None
 
 
 def _income(income: IncomeTransaction) -> list[str]:

@@ -9,7 +9,7 @@ from collections.abc import Mapping
 from datetime import datetime
 
 from kitty_bot.backend import BackendError
-from kitty_bot.channel_api.models import Directory, TransactionRequest
+from kitty_bot.channel_api.models import Directory, DirectoryAccount, TransactionRequest
 from kitty_bot.command_call import CommandCall, Reply
 from kitty_bot.drafts import (
     CommandProblemKind,
@@ -17,11 +17,17 @@ from kitty_bot.drafts import (
     ExpenseDraft,
     IncomeDraft,
     TransferDraft,
+    TwoMemberDraft,
 )
 from kitty_bot.group_chats import is_in_group_chat
 from kitty_bot.happened_at import DateProblem, DateProblemKind, read_happened_at
 from kitty_bot.private_line import write_private_line
 from kitty_bot.receipts import write_receipt
+from kitty_bot.resolver import (
+    closed_account_problem,
+    default_account,
+    untracked_money_problem,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -31,7 +37,7 @@ NOT_CONFIRMED = (
     " Check /balance or /account before you send it again."
 )
 
-type RecordingDraft = ExpenseDraft | TransferDraft | IncomeDraft
+type RecordingDraft = ExpenseDraft | TransferDraft | IncomeDraft | TwoMemberDraft
 
 
 def read_moment(call: CommandCall[RecordingDraft], directory: Directory) -> datetime | DraftProblem:
@@ -45,6 +51,27 @@ def read_moment(call: CommandCall[RecordingDraft], directory: Directory) -> date
 def problems_in(*found: object) -> list[DraftProblem]:
     """List the problems among what a handler looked up, in the same order."""
     return [each for each in found if isinstance(each, DraftProblem)]
+
+
+def replies_about_account(
+    call: CommandCall[RecordingDraft],
+    directory: Directory,
+    account: DirectoryAccount | None,
+    typed: str | None,
+) -> dict[str, str]:
+    """Give the replies when the backend refuses the sender's Account, for `record`.
+
+    `typed` is what named the Account. Without a name, the backend uses the Default Account, and a
+    new User has none.
+    """
+    used = account or default_account(directory)
+    if used is None:
+        return {}
+    name = typed or ""
+    return {
+        "account_closed": call.usage_reply(closed_account_problem(used, name)),
+        "account_is_untracked": call.usage_reply(untracked_money_problem(directory, name)),
+    }
 
 
 async def record(

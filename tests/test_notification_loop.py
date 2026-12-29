@@ -1013,18 +1013,71 @@ async def test_a_type_of_the_contract_that_the_bot_cannot_write_yet_gets_the_gen
     assert len(logs.messages("WARNING")) == 1
 
 
+# The other Member of the Loan recorded it, and Ben sees his own side.
+@pytest.mark.parametrize(
+    ("item", "direction", "text"),
+    [
+        pytest.param(
+            loan("Ben", "Ana", recorded_by="Ana"),
+            "paid",
+            "Ana recorded a Loan in Flat 3B. You lent Ana €50.00."
+            " The money came from your Untracked money.",
+            id="paid",
+        ),
+        pytest.param(
+            loan("Ana", "Ben"),
+            "received",
+            "Ana recorded a Loan in Flat 3B. Ana lent you €50.00."
+            " The money went to your Untracked money.",
+            id="received",
+        ),
+    ],
+)
+async def test_untracked_money_from_a_loan_has_its_own_message(
+    item: dict[str, object],
+    direction: str,
+    text: str,
+    bot: Bot,
+    telegram: FakeTelegram,
+    backend: FakeBackend,
+    hand_time: TimeByHand,
+    logs: LogOutput,
+) -> None:
+    added = untracked_money_added(item, direction=direction, my_share=None, user=BEN)
+    backend.queue_notifications(added)
+
+    async with running_loop(bot, backend, hand_time):
+        pass
+
+    assert sent(telegram) == [(BEN, text)]
+    assert backend.acks == [(added["id"], "delivered")]
+    assert logs.getvalue() == ""
+
+
+async def test_a_recorded_loan_shows_its_receipt(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, hand_time: TimeByHand, logs: LogOutput
+) -> None:
+    recorded = transaction_recorded(loan("Ana", "Ben"), my_share=None, user=BEN)
+    backend.queue_notifications(recorded)
+
+    async with running_loop(bot, backend, hand_time):
+        pass
+
+    assert sent(telegram) == [
+        (
+            BEN,
+            "Ana recorded this Transaction.\n\n"
+            "Loan €50.00\nGroup: Flat 3B\nLent by Ana to Ben\nYour Account: Untracked money\n"
+            "24 Nov 2025\nAdd your Accounts with /account new.",
+        )
+    ]
+    assert backend.acks == [(recorded["id"], "delivered")]
+    assert logs.getvalue() == ""
+
+
 @pytest.mark.parametrize(
     "unwritable",
     [
-        pytest.param(
-            untracked_money_added(
-                loan("Zeldamina", "Ben", amount=7391846),
-                direction="received",
-                my_share=None,
-                user=BEN,
-            ),
-            id="untracked money from a Loan",
-        ),
         pytest.param(
             untracked_money_added(
                 settlement("Zeldamina", "Ben", amount=7391846),
@@ -1035,10 +1088,6 @@ async def test_a_type_of_the_contract_that_the_bot_cannot_write_yet_gets_the_gen
             id="untracked money from a Settlement",
         ),
         pytest.param(
-            transaction_recorded(loan("Zeldamina", "Ben", amount=7391846), my_share=None, user=BEN),
-            id="a recorded Loan",
-        ),
-        pytest.param(
             transaction_recorded(
                 settlement("Zeldamina", "Ben", amount=7391846), my_share=None, user=BEN
             ),
@@ -1046,7 +1095,7 @@ async def test_a_type_of_the_contract_that_the_bot_cannot_write_yet_gets_the_gen
         ),
     ],
 )
-async def test_a_loan_or_a_settlement_gets_the_generic_message_and_the_next_one_is_still_sent(
+async def test_a_settlement_gets_the_generic_message_and_the_next_one_is_still_sent(
     unwritable: dict[str, object],
     bot: Bot,
     telegram: FakeTelegram,

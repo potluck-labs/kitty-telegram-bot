@@ -11,16 +11,13 @@ from kitty_bot.drafts import (
     required,
 )
 from kitty_bot.group_to_manage import find_group_to_record_in
-from kitty_bot.recording import problems_in, read_moment, record
+from kitty_bot.recording import problems_in, read_moment, record, replies_about_account
 from kitty_bot.request_builder import ExpenseParts, build_expense
 from kitty_bot.resolver import (
-    closed_account_problem,
-    default_account,
     find_category,
     find_member,
     find_open_account,
     own_member,
-    untracked_money_problem,
 )
 from kitty_bot.usage import HOW_A_SPLIT_ADDS_UP, HOW_TO_TYPE_A_PERCENTAGE
 
@@ -55,13 +52,7 @@ async def record_expense(call: CommandCall[ExpenseDraft]) -> str | Reply:
         # The bot checks this too, so the backend says it only if the two disagree on who paid.
         not_the_payer = _not_the_payer(draft.from_account)
         replies_by_code["sender_has_no_side"] = call.usage_reply(not_the_payer)
-    # Without `from:`, the backend uses the Default Account, and a new User has none.
-    if used := parts.account or default_account(directory):
-        typed = draft.from_account or ""
-        replies_by_code["account_closed"] = call.usage_reply(closed_account_problem(used, typed))
-        replies_by_code["account_is_untracked"] = call.usage_reply(
-            untracked_money_problem(directory, typed)
-        )
+    replies_by_code |= replies_about_account(call, directory, parts.account, draft.from_account)
     request = build_expense(draft, parts, call.message.chat.id)
     return await record(call, directory, request, replies_by_code)
 

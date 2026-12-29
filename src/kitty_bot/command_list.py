@@ -46,6 +46,7 @@ from kitty_bot.groups import (
     unlink_chat,
 )
 from kitty_bot.income import record_income
+from kitty_bot.loan import record_loan
 from kitty_bot.members import add_placeholder_member, rename_member, show_members
 from kitty_bot.parser import (
     parse_account,
@@ -53,6 +54,7 @@ from kitty_bot.parser import (
     parse_expense,
     parse_group,
     parse_income,
+    parse_loan,
     parse_member,
     parse_timezone,
     parse_transfer,
@@ -173,6 +175,21 @@ COMMANDS: tuple[Command, ...] = (
                 Usage("<amount> [account] [on:] [note:]", "2400 bank note:salary november"),
             )
         },
+    ),
+    Command(
+        "loan",
+        "Record money that you lent or borrowed",
+        parse_loan,
+        {
+            None: Action(
+                record_loan,
+                Usage(
+                    "<amount> <borrower> [by:] [from:] [into:] [in:] [on:] [note:]",
+                    "50 @ben note:for the deposit",
+                ),
+            )
+        },
+        works_in=Chats.BOTH,
     ),
     Command(
         "account",

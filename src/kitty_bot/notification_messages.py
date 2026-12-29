@@ -6,6 +6,7 @@ from kitty_bot.amounts import format_cents
 from kitty_bot.channel_api.models import (
     Direction,
     ExpenseTransaction,
+    LoanTransaction,
     MyShare,
     Notification,
     NotificationChatLinked,
@@ -67,7 +68,7 @@ def _transaction_recorded(notification: NotificationTransactionRecorded) -> str 
     try:
         receipt = write_receipt(data.transaction, most_units=MOST_MESSAGE_UNITS - sizeof(start))
     except NotImplementedError:
-        return None  # A Loan or a Settlement has no receipt yet.
+        return None  # A Settlement has no receipt yet.
     return start + receipt
 
 
@@ -75,19 +76,21 @@ def _untracked_money_added(notification: NotificationUntrackedMoneyAdded) -> str
     """Write what someone recorded about money that the recipient paid or received."""
     data = notification.data
     transaction = data.transaction.root
+    amount = format_cents(data.amount.root)
+    is_paid = data.direction is Direction.paid
     match transaction:
-        case ExpenseTransaction():
-            what = f"for {spent_on(transaction)}"
+        case ExpenseTransaction(group=group):
+            verb = "paid" if is_paid else "received"
+            what = f"that you {verb} {amount} for {spent_on(transaction)} in {group.name}."
+        case LoanTransaction(group=group, borrower=borrower) if is_paid:
+            what = f"a Loan in {group.name}. You lent {borrower.name} {amount}."
+        case LoanTransaction(group=group, lender=lender):
+            what = f"a Loan in {group.name}. {lender.name} lent you {amount}."
         case _:
-            return None  # A Loan or a Settlement has no words here yet.
-    match data.direction:
-        case Direction.paid:
-            verb, where = "paid", "came from"
-        case Direction.received:
-            verb, where = "received", "went to"
+            return None  # A Settlement has no words here yet.
+    where = "came from" if is_paid else "went to"
     return (
-        f"{transaction.recorded_by.name} recorded that you {verb} {format_cents(data.amount.root)}"
-        f" {what} in {transaction.group.name}."
+        f"{transaction.recorded_by.name} recorded {what}"
         f" The money {where} your Untracked money.{_my_share(data.my_share)}"
     )
 

@@ -17,6 +17,7 @@ from kitty_bot.drafts import (
     GroupAction,
     GroupDraft,
     IncomeDraft,
+    LoanDraft,
     MemberAction,
     MemberDraft,
     SplitDraft,
@@ -129,6 +130,23 @@ def test_a_wrong_expense_has_one_problem(text: str, problem: DraftProblem) -> No
             "/income 2400 bank on:20.11 note:salary november",
             IncomeDraft(amount=240000, account="bank", on="20.11", note="salary november"),
         ),
+        ("/loan 50 @ben", LoanDraft(amount=5000, receiver="@ben")),
+        (
+            "/loan 50 me by:@ana into:bank",
+            LoanDraft(amount=5000, receiver="me", giver="@ana", into_account="bank"),
+        ),
+        (
+            "/loan 50 ben-n by:me from:My bank in:Flat 3B on:20.11 18:30 note:deposit into:x",
+            LoanDraft(
+                amount=5000,
+                receiver="ben-n",
+                giver="me",
+                from_account="My bank",
+                group="Flat 3B",
+                on="20.11 18:30",
+                note="deposit into:x",
+            ),
+        ),
         ("/balance", BalanceDraft()),
         ("/balance in:Flat 3B", BalanceDraft(group="Flat 3B")),
         ("/timezone", TimezoneDraft()),
@@ -216,6 +234,26 @@ def test_every_command_becomes_a_draft_without_problems(text: str, draft: Comman
             ),
         ),
         ("/income", DraftProblem(kind=CommandProblemKind.MISSING_ARGUMENT, input="")),
+        ("/loan 50", DraftProblem(kind=CommandProblemKind.MISSING_ARGUMENT, input="")),
+        ("/loan 50 by:@ben", DraftProblem(kind=CommandProblemKind.MISSING_ARGUMENT, input="")),
+        ("/loan 0 @ben", DraftProblem(kind=AmountProblemKind.NOT_POSITIVE, input="0")),
+        (
+            "/loan 50 Ben Novak",
+            DraftProblem(kind=CommandProblemKind.UNEXPECTED_ARGUMENT, input="Novak"),
+        ),
+        # Without this problem, the Loan would quietly leave the Default Account.
+        (
+            "/loan 50 @ben from:",
+            DraftProblem(kind=CommandProblemKind.EMPTY_OPTION, input="from:"),
+        ),
+        (
+            "/loan 50 @ben split:me",
+            DraftProblem(
+                kind=CommandProblemKind.UNKNOWN_OPTION,
+                input="split:",
+                candidates=("by:", "from:", "into:", "in:", "on:", "note:"),
+            ),
+        ),
         (
             "/timezone New York on:today",
             DraftProblem(kind=CommandProblemKind.UNKNOWN_OPTION, input="on:"),
@@ -354,6 +392,13 @@ def test_a_mention_is_one_fixed_argument(name: str) -> None:
 
 
 @pytest.mark.parametrize("name", MENTIONED_NAMES)
+def test_a_mention_is_one_borrower(name: str) -> None:
+    draft = parse_command(f"/loan 50 {name} from:bank", [name])
+
+    assert draft == LoanDraft(amount=5000, receiver=name, from_account="bank")
+
+
+@pytest.mark.parametrize("name", MENTIONED_NAMES)
 def test_a_mention_is_one_name_in_by(name: str) -> None:
     draft = parse_command(f"/expense 12 rent by:{name} from:bank", [name])
 
@@ -465,7 +510,12 @@ def test_a_name_mentioned_twice_in_a_split_is_a_problem() -> None:
     assert draft.problems == (DraftProblem(kind=SplitProblemKind.LISTED_TWICE, input="novak, ben"),)
 
 
-RECORDING_COMMANDS = ("/expense 12 groceries", "/transfer 200 bank cash", "/income 50")
+RECORDING_COMMANDS = (
+    "/expense 12 groceries",
+    "/transfer 200 bank cash",
+    "/income 50",
+    "/loan 50 @ben",
+)
 
 
 @pytest.mark.parametrize("command", RECORDING_COMMANDS)
@@ -482,7 +532,7 @@ def test_a_note_over_200_characters_is_a_problem(command: str) -> None:
 def test_a_note_of_200_characters_fits(command: str, letter: str) -> None:
     draft = parse_command(f"{command} note: {letter * 200} ")
 
-    assert isinstance(draft, ExpenseDraft | TransferDraft | IncomeDraft)
+    assert isinstance(draft, ExpenseDraft | TransferDraft | IncomeDraft | LoanDraft)
     assert draft.problems == ()
     assert draft.note == letter * 200
 
@@ -544,6 +594,7 @@ type AnyDraft = Annotated[
     ExpenseDraft
     | TransferDraft
     | IncomeDraft
+    | LoanDraft
     | AccountDraft
     | BalanceDraft
     | GroupDraft
@@ -561,6 +612,7 @@ type AnyDraft = Annotated[
         "/expense 12 rent split:@ana=4,@ben=8",
         "/transfer 200 bank cash",
         "/income 50",
+        "/loan 50 me by:@ana into:bank note:deposit",
         "/account",
         "/account new visa -320",
         "/account bank",
