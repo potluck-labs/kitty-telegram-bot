@@ -6,9 +6,11 @@ import pytest
 from pydantic import Field, TypeAdapter
 
 from kitty_bot.amounts import AmountProblemKind
+from kitty_bot.channel_api.models import BalanceKind
 from kitty_bot.drafts import (
     AccountAction,
     AccountDraft,
+    BalanceDraft,
     CommandDraft,
     CommandProblemKind,
     DraftProblem,
@@ -16,8 +18,10 @@ from kitty_bot.drafts import (
     GroupAction,
     GroupDraft,
     IncomeDraft,
+    LoanDraft,
     MemberAction,
     MemberDraft,
+    SettleDraft,
     SplitDraft,
     SplitKind,
     SplitProblemKind,
@@ -128,6 +132,45 @@ def test_a_wrong_expense_has_one_problem(text: str, problem: DraftProblem) -> No
             "/income 2400 bank on:20.11 note:salary november",
             IncomeDraft(amount=240000, account="bank", on="20.11", note="salary november"),
         ),
+        ("/loan 50 @ben", LoanDraft(amount=5000, receiver="@ben")),
+        (
+            "/loan 50 me by:@ana into:bank",
+            LoanDraft(amount=5000, receiver="me", giver="@ana", into_account="bank"),
+        ),
+        (
+            "/loan 50 ben-n by:me from:My bank in:Flat 3B on:20.11 18:30 note:deposit into:x",
+            LoanDraft(
+                amount=5000,
+                receiver="ben-n",
+                giver="me",
+                from_account="My bank",
+                group="Flat 3B",
+                on="20.11 18:30",
+                note="deposit into:x",
+            ),
+        ),
+        ("/settle 23.40 @ana", SettleDraft(amount=2340, receiver="@ana")),
+        (
+            "/settle 23.40 me shared by:@ben",
+            SettleDraft(amount=2340, receiver="me", giver="@ben", balance=BalanceKind.shared),
+        ),
+        (
+            "/settle 50 ana-n Loan by:me from:My bank in:Flat 3B on:20.11 18:30 note:rent into:x",
+            SettleDraft(
+                amount=5000,
+                receiver="ana-n",
+                balance=BalanceKind.loan,
+                giver="me",
+                from_account="My bank",
+                group="Flat 3B",
+                on="20.11 18:30",
+                note="rent into:x",
+            ),
+        ),
+        # The payee comes first, so this names a Member.
+        ("/settle 50 shared", SettleDraft(amount=5000, receiver="shared")),
+        ("/balance", BalanceDraft()),
+        ("/balance in:Flat 3B", BalanceDraft(group="Flat 3B")),
         ("/timezone", TimezoneDraft()),
         ("/timezone Europe/Lisbon", TimezoneDraft(zone="Europe/Lisbon")),
         ("/timezone +01:00", TimezoneDraft(zone="+01:00")),
@@ -213,6 +256,46 @@ def test_every_command_becomes_a_draft_without_problems(text: str, draft: Comman
             ),
         ),
         ("/income", DraftProblem(kind=CommandProblemKind.MISSING_ARGUMENT, input="")),
+        ("/loan 50", DraftProblem(kind=CommandProblemKind.MISSING_ARGUMENT, input="")),
+        ("/loan 50 by:@ben", DraftProblem(kind=CommandProblemKind.MISSING_ARGUMENT, input="")),
+        ("/loan 0 @ben", DraftProblem(kind=AmountProblemKind.NOT_POSITIVE, input="0")),
+        (
+            "/loan 50 Ben Novak",
+            DraftProblem(kind=CommandProblemKind.UNEXPECTED_ARGUMENT, input="Novak"),
+        ),
+        # Without this problem, the Loan would quietly leave the Default Account.
+        (
+            "/loan 50 @ben from:",
+            DraftProblem(kind=CommandProblemKind.EMPTY_OPTION, input="from:"),
+        ),
+        (
+            "/loan 50 @ben split:me",
+            DraftProblem(
+                kind=CommandProblemKind.UNKNOWN_OPTION,
+                input="split:",
+                candidates=("by:", "from:", "into:", "in:", "on:", "note:"),
+            ),
+        ),
+        ("/settle 50", DraftProblem(kind=CommandProblemKind.MISSING_ARGUMENT, input="")),
+        ("/settle 50 by:@ben", DraftProblem(kind=CommandProblemKind.MISSING_ARGUMENT, input="")),
+        ("/settle 0 @ben", DraftProblem(kind=AmountProblemKind.NOT_POSITIVE, input="0")),
+        # Without this problem, the bot would quietly pick a balance itself.
+        (
+            "/settle 50 @ben loans",
+            DraftProblem(kind=CommandProblemKind.UNEXPECTED_ARGUMENT, input="loans"),
+        ),
+        (
+            "/settle 50 @ben shared loan",
+            DraftProblem(kind=CommandProblemKind.UNEXPECTED_ARGUMENT, input="loan"),
+        ),
+        (
+            "/settle 50 @ben split:me",
+            DraftProblem(
+                kind=CommandProblemKind.UNKNOWN_OPTION,
+                input="split:",
+                candidates=("by:", "from:", "into:", "in:", "on:", "note:"),
+            ),
+        ),
         (
             "/timezone New York on:today",
             DraftProblem(kind=CommandProblemKind.UNKNOWN_OPTION, input="on:"),
@@ -351,6 +434,32 @@ def test_a_mention_is_one_fixed_argument(name: str) -> None:
 
 
 @pytest.mark.parametrize("name", MENTIONED_NAMES)
+def test_a_mention_is_one_borrower(name: str) -> None:
+    draft = parse_command(f"/loan 50 {name} from:bank", [name])
+
+    assert draft == LoanDraft(amount=5000, receiver=name, from_account="bank")
+
+
+# A Member can have the name Shared, and a tap-to-mention always means a person.
+@pytest.mark.parametrize("name", [*MENTIONED_NAMES, "Shared"])
+def test_a_mention_is_one_payee(name: str) -> None:
+    draft = parse_command(f"/settle 50 {name} shared from:bank", [name])
+
+    assert draft == SettleDraft(
+        amount=5000, receiver=name, balance=BalanceKind.shared, from_account="bank"
+    )
+
+
+def test_a_mention_is_no_balance() -> None:
+    draft = parse_command("/settle 50 @ana Loan", ["Loan"])
+
+    assert draft is not None
+    assert draft.problems == (
+        DraftProblem(kind=CommandProblemKind.UNEXPECTED_ARGUMENT, input="Loan"),
+    )
+
+
+@pytest.mark.parametrize("name", MENTIONED_NAMES)
 def test_a_mention_is_one_name_in_by(name: str) -> None:
     draft = parse_command(f"/expense 12 rent by:{name} from:bank", [name])
 
@@ -462,7 +571,13 @@ def test_a_name_mentioned_twice_in_a_split_is_a_problem() -> None:
     assert draft.problems == (DraftProblem(kind=SplitProblemKind.LISTED_TWICE, input="novak, ben"),)
 
 
-RECORDING_COMMANDS = ("/expense 12 groceries", "/transfer 200 bank cash", "/income 50")
+RECORDING_COMMANDS = (
+    "/expense 12 groceries",
+    "/transfer 200 bank cash",
+    "/income 50",
+    "/loan 50 @ben",
+    "/settle 50 @ben",
+)
 
 
 @pytest.mark.parametrize("command", RECORDING_COMMANDS)
@@ -479,7 +594,7 @@ def test_a_note_over_200_characters_is_a_problem(command: str) -> None:
 def test_a_note_of_200_characters_fits(command: str, letter: str) -> None:
     draft = parse_command(f"{command} note: {letter * 200} ")
 
-    assert isinstance(draft, ExpenseDraft | TransferDraft | IncomeDraft)
+    assert isinstance(draft, ExpenseDraft | TransferDraft | IncomeDraft | LoanDraft | SettleDraft)
     assert draft.problems == ()
     assert draft.note == letter * 200
 
@@ -541,7 +656,10 @@ type AnyDraft = Annotated[
     ExpenseDraft
     | TransferDraft
     | IncomeDraft
+    | LoanDraft
+    | SettleDraft
     | AccountDraft
+    | BalanceDraft
     | GroupDraft
     | MemberDraft
     | TimezoneDraft,
@@ -557,9 +675,12 @@ type AnyDraft = Annotated[
         "/expense 12 rent split:@ana=4,@ben=8",
         "/transfer 200 bank cash",
         "/income 50",
+        "/loan 50 me by:@ana into:bank note:deposit",
+        "/settle 50 me loan by:@ana into:bank note:deposit",
         "/account",
         "/account new visa -320",
         "/account bank",
+        "/balance in:flat3b",
         "/group new Lisbon trip",
         "/member rename dad Father",
         "/timezone lisbon",

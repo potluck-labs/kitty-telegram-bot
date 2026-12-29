@@ -15,6 +15,7 @@ from kitty_bot.channel_api.models import (
     Account,
     Ack,
     AckRequest,
+    BalanceLine,
     ChannelId,
     ChatLink,
     CreateAccountRequest,
@@ -24,6 +25,7 @@ from kitty_bot.channel_api.models import (
     Directory,
     ExpiringCode,
     Group,
+    GroupBalances,
     GroupMember,
     GroupRecipient,
     Id,
@@ -35,6 +37,8 @@ from kitty_bot.channel_api.models import (
     LinkChatRequest,
     Membership,
     MigrateChatRequest,
+    MyBalanceLine,
+    MyBalances,
     NameRequest,
     NoticeVersion,
     Notification,
@@ -212,6 +216,22 @@ class BackendClient(Protocol):
         self, actor: Actor, request: TransactionRequest, *, idempotency_key: str
     ) -> Transaction: ...
 
+    async def get_transaction(self, actor: Actor, transaction_id: Id) -> Transaction: ...
+
+    async def replace_transaction(
+        self,
+        actor: Actor,
+        transaction_id: Id,
+        request: TransactionRequest,
+        *,
+        revision: int,
+        idempotency_key: str,
+    ) -> Transaction: ...
+
+    async def delete_transaction(
+        self, actor: Actor, transaction_id: Id, *, revision: int, idempotency_key: str
+    ) -> None: ...
+
     async def get_chat(self, actor: Actor, chat_id: str) -> ChatLink: ...
 
     async def link_chat(
@@ -237,6 +257,10 @@ class BackendClient(Protocol):
     ) -> CreatedGroup: ...
 
     async def get_group(self, actor: Actor, group_id: Id) -> Group: ...
+
+    async def get_group_balances(self, actor: Actor, group_id: Id) -> list[BalanceLine]: ...
+
+    async def get_my_balances(self, actor: Actor) -> list[MyBalanceLine]: ...
 
     async def rename_group(
         self, actor: Actor, group_id: Id, *, name: str, idempotency_key: str
@@ -446,6 +470,51 @@ class HttpBackendClient:
         )
         return _parse(Transaction, response)
 
+    async def get_transaction(self, actor: Actor, transaction_id: Id) -> Transaction:
+        """Read the current revision of a Transaction, also of one that was deleted."""
+        return await self._read(
+            Transaction, f"/v1/transactions/{transaction_id.root}", headers=_actor_headers(actor)
+        )
+
+    async def replace_transaction(
+        self,
+        actor: Actor,
+        transaction_id: Id,
+        request: TransactionRequest,
+        *,
+        revision: int,
+        idempotency_key: str,
+    ) -> Transaction:
+        """Replace a whole Transaction, if `revision` is still its current one.
+
+        Without `happened_at` the date stays. Without `account_id` the Account stays, if the same
+        person is still on that side. The answer is the new revision.
+        """
+        response = await self._write(
+            "PUT",
+            f"/v1/transactions/{transaction_id.root}",
+            request,
+            actor,
+            idempotency_key,
+            expected_status=200,
+            revision=revision,
+        )
+        return _parse(Transaction, response)
+
+    async def delete_transaction(
+        self, actor: Actor, transaction_id: Id, *, revision: int, idempotency_key: str
+    ) -> None:
+        """Delete a Transaction, if `revision` is still its current one."""
+        await self._write(
+            "DELETE",
+            f"/v1/transactions/{transaction_id.root}",
+            None,
+            actor,
+            idempotency_key,
+            expected_status=204,
+            revision=revision,
+        )
+
     async def get_chat(self, actor: Actor, chat_id: str) -> ChatLink:
         """Read which Group a chat is linked to. The User may not be a Member of it."""
         return await self._read(ChatLink, f"/v1/chats/{chat_id}", headers=_actor_headers(actor))
@@ -493,6 +562,18 @@ class HttpBackendClient:
     async def get_group(self, actor: Actor, group_id: Id) -> Group:
         """Read a Group of the User with its current Members and its linked chat."""
         return await self._read(Group, f"/v1/groups/{group_id.root}", headers=_actor_headers(actor))
+
+    async def get_group_balances(self, actor: Actor, group_id: Id) -> list[BalanceLine]:
+        """Read who owes whom in a Group of the User. A pair that is settled has no line."""
+        answer = await self._read(
+            GroupBalances, f"/v1/groups/{group_id.root}/balances", headers=_actor_headers(actor)
+        )
+        return answer.lines
+
+    async def get_my_balances(self, actor: Actor) -> list[MyBalanceLine]:
+        """Read what the User owes and is owed in every Group."""
+        answer = await self._read(MyBalances, "/v1/me/balances", headers=_actor_headers(actor))
+        return answer.lines
 
     async def rename_group(
         self, actor: Actor, group_id: Id, *, name: str, idempotency_key: str
@@ -638,16 +719,21 @@ class HttpBackendClient:
         *,
         expected_status: int,
         send_nulls: bool = False,
+        revision: int | None = None,
     ) -> httpx.Response:
         """Send a change for a User, or as a Channel call if `actor` is `None`.
 
         A body that is `None` isn't sent. A field of it that is `None` isn't sent either, unless
-        `send_nulls` is set.
+        `send_nulls` is set. With `revision`, the backend refuses the change of any other revision.
         """
+        headers = _actor_headers(actor) if actor else {}
+        headers["Idempotency-Key"] = idempotency_key
+        if revision is not None:
+            headers["If-Match"] = f'"{revision}"'
         response = await self._send(
             method,
             path,
-            headers=(_actor_headers(actor) if actor else {}) | {"Idempotency-Key": idempotency_key},
+            headers=headers,
             json=None
             if body is None
             else body.model_dump(mode="json", exclude_none=not send_nulls),

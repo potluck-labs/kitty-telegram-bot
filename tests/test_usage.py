@@ -36,6 +36,17 @@ def reply_to(text: str) -> str:
             "/income <amount> [account] [on:] [note:]",
             "/income 2400 bank note:salary november",
         ),
+        (
+            "/loan",
+            "/loan <amount> <borrower> [by:] [from:] [into:] [in:] [on:] [note:]",
+            "/loan 50 @ben note:for the deposit",
+        ),
+        (
+            "/settle",
+            "/settle <amount> <payee> [shared|loan] [by:] [from:] [into:] [in:] [on:] [note:]",
+            "/settle 23.40 @ana",
+        ),
+        ("/balance x", "/balance [in:]", "/balance in:flat-3b"),
         ("/timezone lisbon on:today", "/timezone [zone]", "/timezone lisbon"),
         (
             "/account new",
@@ -76,7 +87,18 @@ def test_the_reply_ends_with_the_usage_line_and_an_example_that_works(
 
 
 @pytest.mark.parametrize(
-    "command", ["/expense", "/transfer", "/income", "/group", "/member", "/timezone"]
+    "command",
+    [
+        "/expense",
+        "/transfer",
+        "/income",
+        "/loan",
+        "/settle",
+        "/balance",
+        "/group",
+        "/member",
+        "/timezone",
+    ],
 )
 def test_the_usage_line_names_every_option_of_the_command(command: str) -> None:
     text = f"{command} x:1"
@@ -237,6 +259,12 @@ def reply_about(*problems: DraftProblem) -> str:
         ),
         (
             DraftProblem(
+                kind=NameProblemKind.SEVERAL_ACCOUNTS, input="ca", candidates=("Cash", "Card")
+            ),
+            '"ca" could be Cash or Card.',
+        ),
+        (
+            DraftProblem(
                 kind=NameProblemKind.UNTRACKED_MONEY, input="untracked", candidates=("Cash", "Bank")
             ),
             "Untracked money can't be picked. You can pick Cash or Bank.",
@@ -289,7 +317,7 @@ def reply_about(*problems: DraftProblem) -> str:
             DraftProblem(
                 kind=NameProblemKind.NOT_THE_LINKED_GROUP, input="lisbon", candidates=("Flat 3B",)
             ),
-            '"lisbon" is not the Group of this chat. Here you can manage only Flat 3B.'
+            '"lisbon" is not the Group of this chat. This chat is only for Flat 3B.'
             " For another Group, send the command in our private chat.",
         ),
         (

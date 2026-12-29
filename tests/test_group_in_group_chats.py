@@ -151,7 +151,7 @@ async def test_in_with_another_name_points_to_the_private_chat(
 
     assert backend.calls == ["getChat", "getDirectory"]
     assert sent_to_group(telegram).text == (
-        f'"{typed}" is not the Group of this chat. Here you can manage only Flat 3B.'
+        f'"{typed}" is not the Group of this chat. This chat is only for Flat 3B.'
         " For another Group, send the command in our private chat.\n\n"
         "Usage:\n/group@kitty_test_bot [in:]\n/group@kitty_test_bot invite [in:]\n"
         "/group@kitty_test_bot rename <name> [in:]\n/group@kitty_test_bot unlink [in:]\n"
@@ -331,7 +331,7 @@ async def test_a_rename_of_another_group_is_refused_in_a_group_chat(
 
     assert backend.writes == []
     assert sent_to_group(telegram).text == (
-        '"personal" is not the Group of this chat. Here you can manage only Flat 3B.'
+        '"personal" is not the Group of this chat. This chat is only for Flat 3B.'
         " For another Group, send the command in our private chat.\n\n"
         "Usage: /group@kitty_test_bot rename <name> [in:]\n"
         "Example: /group@kitty_test_bot rename Flat 3C"

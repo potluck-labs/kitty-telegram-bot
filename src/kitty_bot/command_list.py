@@ -1,21 +1,17 @@
-"""The commands of the bot, and the path from a message to their handlers.
+"""The commands of the bot, and how it reads one from a message.
 
 A handler gets a CommandCall and returns the reply. With `None` the bot sends nothing, because the
-chat gets a Notification instead. This module answers a command that has problems, and a command
-whose handler lets a BackendError through. A handler catches only the refusals that have their own
-reply, and raises the others again.
+chat gets a Notification instead. A handler catches only the refusals that have their own reply, and
+raises the others again. `command_answers.py` runs the handlers.
 """
 
-import logging
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
 from enum import Flag, auto
 from typing import Any
 
-from aiogram import Bot, Router
 from aiogram.enums import ChatType
-from aiogram.types import Message, User
+from aiogram.types import Message
 
 from kitty_bot.accounts import (
     add_account,
@@ -27,13 +23,12 @@ from kitty_bot.accounts import (
     reopen_account,
     show_accounts,
 )
-from kitty_bot.actors import actor_of
-from kitty_bot.backend import BackendClient, BackendError
+from kitty_bot.balances import show_balances
 from kitty_bot.command_call import CommandCall, Reply
 from kitty_bot.command_text import CommandText
 from kitty_bot.commands import command_name, text_after_command
 from kitty_bot.drafts import AccountAction, CommandDraft, GroupAction, MemberAction
-from kitty_bot.expense import record_expense, say_that_shared_expenses_wait
+from kitty_bot.expense import record_expense
 from kitty_bot.group_chats import is_in_group_chat
 from kitty_bot.groups import (
     invite_to_group,
@@ -44,28 +39,27 @@ from kitty_bot.groups import (
     unlink_chat,
 )
 from kitty_bot.income import record_income
+from kitty_bot.loan import record_loan
 from kitty_bot.members import add_placeholder_member, rename_member, show_members
 from kitty_bot.parser import (
     parse_account,
+    parse_balance,
     parse_expense,
     parse_group,
     parse_income,
+    parse_loan,
     parse_member,
+    parse_settle,
     parse_timezone,
     parse_transfer,
 )
-from kitty_bot.privacy_notice import BACKEND_FAILED
-from kitty_bot.private_only import point_to_private_chat
+from kitty_bot.settle import record_settlement
 from kitty_bot.timezone_command import show_or_set_time_zone
 from kitty_bot.transfer import record_transfer
 from kitty_bot.usage import CommandUsage, Usage
 
-logger = logging.getLogger(__name__)
-
 # Each handler takes the draft of its own command, so the type of the draft is open here.
 type Handler = Callable[[CommandCall[Any]], Awaitable[str | Reply | None]]
-
-GROUP_ONLY = "This command works only in a group chat."
 
 
 class Chats(Flag):
@@ -98,9 +92,6 @@ class Command:
     actions: Mapping[str | None, Action]
     # Where each action works that doesn't say it itself.
     works_in: Chats = Chats.PRIVATE
-    # Answers in a group chat when what was typed doesn't work there, whatever its problems are.
-    # The menu of group chats leaves out a command that has only this answer there.
-    group_fallback: Handler = point_to_private_chat
 
     def read(self, text: CommandText) -> CommandDraft:
         """Read the text after the command word."""
@@ -126,7 +117,7 @@ class Command:
         """Say how to type the command in this kind of chat. In a group chat, it names the bot."""
         typed = f"/{self.name}@{bot_username}" if bot_username else f"/{self.name}"
         usages = {name: action.usage for name, action in self.actions_in(chat).items()}
-        return CommandUsage(typed, usages)
+        return CommandUsage(typed, usages, hides_accounts=chat is Chats.GROUP)
 
 
 # A ticket that makes a command or an action work adds it here, and nowhere else. The menus and the
@@ -147,7 +138,7 @@ COMMANDS: tuple[Command, ...] = (
                 ),
             )
         },
-        group_fallback=say_that_shared_expenses_wait,
+        works_in=Chats.BOTH,
     ),
     Command(
         "transfer",
@@ -175,6 +166,36 @@ COMMANDS: tuple[Command, ...] = (
         },
     ),
     Command(
+        "loan",
+        "Record money that you lent or borrowed",
+        parse_loan,
+        {
+            None: Action(
+                record_loan,
+                Usage(
+                    "<amount> <borrower> [by:] [from:] [into:] [in:] [on:] [note:]",
+                    "50 @ben note:for the deposit",
+                ),
+            )
+        },
+        works_in=Chats.BOTH,
+    ),
+    Command(
+        "settle",
+        "Record money that you or another Member paid back",
+        parse_settle,
+        {
+            None: Action(
+                record_settlement,
+                Usage(
+                    "<amount> <payee> [shared|loan] [by:] [from:] [into:] [in:] [on:] [note:]",
+                    "23.40 @ana",
+                ),
+            )
+        },
+        works_in=Chats.BOTH,
+    ),
+    Command(
         "account",
         "See your Accounts, add one, or change one",
         parse_account,
@@ -192,6 +213,13 @@ COMMANDS: tuple[Command, ...] = (
             AccountAction.REOPEN: Action(reopen_account, Usage("<name>", "revolut")),
             AccountAction.DELETE: Action(delete_account, Usage("<name>", "credit-card")),
         },
+    ),
+    Command(
+        "balance",
+        "See who owes whom",
+        parse_balance,
+        {None: Action(show_balances, Usage("[in:]", "in:flat-3b"))},
+        works_in=Chats.BOTH,
     ),
     Command(
         "group",
@@ -264,51 +292,3 @@ def read_command(message: Message, commands: Iterable[Command]) -> dict[str, Any
     if chat is None or command is None:
         return {}
     return {"draft": command.read(text_after_command(message)), "command": command, "chat": chat}
-
-
-def commands_router() -> Router:
-    """Build a new router, because aiogram lets each one join only one dispatcher."""
-    router = Router()
-    router.message.register(answer_command, read_command)
-    return router
-
-
-async def answer_command(
-    message: Message,
-    draft: CommandDraft,
-    command: Command,
-    chat: Chats,
-    bot: Bot,
-    event_from_user: User,
-    backend: BackendClient,
-    clock: Callable[[], datetime],
-) -> None:
-    """Reply with what the handler of the action returns, or say why it doesn't run."""
-    in_group = chat is Chats.GROUP
-    # The bot learned its username at startup, so this calls Telegram only in a test.
-    usage = command.usage_in(chat, (await bot.me()).username if in_group else None)
-    call = CommandCall(draft, message, actor_of(event_from_user), clock, backend, bot, usage)
-    reply = await _reply_to(call, command, chat)
-    if reply is None:
-        return
-    if isinstance(reply, str):
-        reply = Reply(reply)
-    # Several people can write in a group chat, so there the answer points at the command.
-    send = message.reply if in_group else message.answer
-    await send(reply.text, reply_markup=reply.markup)
-
-
-async def _reply_to(call: CommandCall[Any], command: Command, chat: Chats) -> str | Reply | None:
-    if command.works(call.draft, chat):
-        if call.draft.problems:
-            return call.usage_reply()
-        handler = command.actions[call.draft.action].handler
-    elif chat is Chats.GROUP:
-        handler = command.group_fallback
-    else:
-        return GROUP_ONLY
-    try:
-        return await handler(call)
-    except BackendError as error:
-        logger.warning("A command failed", exc_info=True, extra={"backend_code": error.code})
-        return BACKEND_FAILED

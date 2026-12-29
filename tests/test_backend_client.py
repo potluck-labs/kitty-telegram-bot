@@ -44,12 +44,16 @@ from tests.harness.backend import (
     CHAT_ID,
     CREATED_USER,
     DELETED_ACCOUNT,
+    DELETED_TRANSACTION,
     DIRECTORY,
+    FLAT_GROUP,
     FLAT_GROUP_ID,
     UNLINKED_CHAT,
     account,
     accounts,
     answer,
+    balance_line,
+    balances,
     chat_link,
     created_account,
     created_group,
@@ -69,6 +73,7 @@ from tests.harness.backend import (
     notification,
     placeholder_id,
     problem,
+    read_transaction,
     transfer,
     untracked_money,
     updated_account,
@@ -912,6 +917,148 @@ async def test_a_refused_transaction_says_why(
     assert refusal.value.field_codes == field_codes
 
 
+TRANSACTION_ID = "01890a5d-ac96-774b-bcce-b302099a805d"
+TRANSACTION_URL = f"{BACKEND_URL}/v1/transactions/{TRANSACTION_ID}"
+
+
+async def test_a_transaction_is_read_for_the_actor(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    response = read_transaction(expense("Groceries", VISA, amount=3690) | {"revision": 2})
+    check_response("getTransaction", response)
+    route = respx_mock.get(TRANSACTION_URL).mock(return_value=response)
+
+    transaction = await http_backend.get_transaction(ANA, Id(UUID(TRANSACTION_ID)))
+
+    request = route.calls.last.request
+    check_request("getTransaction", request)
+    assert_sent_for_ana(request)
+    assert transaction.model_dump(mode="json") == response.json()
+
+
+async def test_a_transaction_that_the_actor_cannot_see_is_not_found(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    response = problem(404, "not_found")
+    check_response("getTransaction", response)
+    respx_mock.get(TRANSACTION_URL).mock(return_value=response)
+
+    with pytest.raises(BackendError) as refusal:
+        await http_backend.get_transaction(ANA, Id(UUID(TRANSACTION_ID)))
+
+    assert refusal.value.code == "not_found"
+
+
+async def replace_transaction(backend: HttpBackendClient, body: dict[str, object]) -> Transaction:
+    return await backend.replace_transaction(
+        ANA,
+        Id(UUID(TRANSACTION_ID)),
+        TransactionRequest.model_validate(body),
+        revision=12,
+        idempotency_key="tg:5550001:7",
+    )
+
+
+async def test_an_edit_sends_the_revision_and_leaves_out_the_date_and_the_account(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    body = {name: value for name, value in EXPENSE_BODY.items() if name != "happened_at"}
+    assert "account_id" not in body
+    response = read_transaction(expense("Groceries", VISA, amount=3690) | {"revision": 13})
+    check_response("replaceTransaction", response)
+    route = respx_mock.put(TRANSACTION_URL).mock(return_value=response)
+
+    edited = await replace_transaction(http_backend, body)
+
+    request = route.calls.last.request
+    check_request("replaceTransaction", request)
+    assert_sent_for_ana(request, idempotency_key="tg:5550001:7")
+    assert request.headers["If-Match"] == '"12"'
+    assert json.loads(request.content) == body
+    assert edited.model_dump(mode="json") == response.json()
+
+
+@pytest.mark.parametrize(
+    ("response", "code", "field_codes"),
+    [
+        pytest.param(problem(403, "not_permitted"), "not_permitted", set(), id="no rights"),
+        pytest.param(problem(409, "transaction_deleted"), "transaction_deleted", set(), id="gone"),
+        pytest.param(
+            problem(412, "revision_conflict", current_revision=13),
+            "revision_conflict",
+            set(),
+            id="old revision",
+        ),
+        pytest.param(
+            problem(422, "validation_failed", {"group_id": "group_changed"}),
+            "validation_failed",
+            {"group_changed"},
+            id="another Group",
+        ),
+    ],
+)
+async def test_a_refused_edit_says_why(
+    response: httpx.Response,
+    code: str,
+    field_codes: set[str],
+    respx_mock: respx.MockRouter,
+    http_backend: HttpBackendClient,
+) -> None:
+    check_response("replaceTransaction", response)
+    respx_mock.put(TRANSACTION_URL).mock(return_value=response)
+
+    with pytest.raises(BackendError) as refusal:
+        await replace_transaction(http_backend, EXPENSE_BODY)
+
+    assert (refusal.value.code, refusal.value.field_codes) == (code, field_codes)
+
+
+async def delete_transaction(backend: HttpBackendClient) -> None:
+    await backend.delete_transaction(
+        ANA, Id(UUID(TRANSACTION_ID)), revision=12, idempotency_key="tg:cb:99"
+    )
+
+
+async def test_deleting_a_transaction_sends_the_actor_the_key_and_the_revision(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    check_response("deleteTransaction", DELETED_TRANSACTION)
+    route = respx_mock.delete(TRANSACTION_URL).mock(return_value=DELETED_TRANSACTION)
+
+    await delete_transaction(http_backend)
+
+    request = route.calls.last.request
+    check_request("deleteTransaction", request)
+    assert_sent_for_ana(request, idempotency_key="tg:cb:99")
+    assert request.headers["If-Match"] == '"12"'
+    assert request.content == b""
+
+
+@pytest.mark.parametrize(
+    ("response", "code"),
+    [
+        (problem(403, "not_permitted"), "not_permitted"),
+        (problem(404, "not_found"), "not_found"),
+        (problem(409, "transaction_deleted"), "transaction_deleted"),
+        (problem(409, "former_member_affected"), "former_member_affected"),
+        (problem(412, "revision_conflict", current_revision=13), "revision_conflict"),
+    ],
+)
+async def test_a_refused_delete_of_a_transaction_says_why(
+    response: httpx.Response,
+    code: str,
+    respx_mock: respx.MockRouter,
+    http_backend: HttpBackendClient,
+) -> None:
+    check_response("deleteTransaction", response)
+    respx_mock.delete(TRANSACTION_URL).mock(return_value=response)
+
+    with pytest.raises(BackendError) as refusal:
+        await delete_transaction(http_backend)
+
+    assert refusal.value.code == code
+
+
 LISBON_TRIP = CreateGroupRequest(CreateGroupByName(name="Lisbon trip"))
 FLAT_ID = Id(UUID(FLAT_GROUP_ID))
 FLAT_URL = f"{BACKEND_URL}/v1/groups/{FLAT_GROUP_ID}"
@@ -1031,6 +1178,41 @@ async def test_a_group_is_read_for_the_actor(
     check_request("getGroup", request)
     assert_sent_for_ana(request)
     assert found.model_dump(mode="json") == response.json()
+
+
+async def test_the_balances_of_a_group_are_read_for_the_actor(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    response = balances(
+        balance_line("Ben", "Ana", 1230), balance_line("Ana", "Dad", 5000, kind="loan")
+    )
+    check_response("getGroupBalances", response)
+    route = respx_mock.get(f"{FLAT_URL}/balances").mock(return_value=response)
+
+    lines = await http_backend.get_group_balances(ANA, FLAT_ID)
+
+    request = route.calls.last.request
+    check_request("getGroupBalances", request)
+    assert_sent_for_ana(request)
+    assert [line.model_dump(mode="json") for line in lines] == response.json()["lines"]
+
+
+async def test_the_senders_own_balances_are_read_for_the_actor(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    response = balances(
+        balance_line("Ben", "Ana", 1230, in_group=FLAT_GROUP),
+        balance_line("Ana", "Dad", 5000, kind="loan", in_group=FLAT_GROUP),
+    )
+    check_response("getMyBalances", response)
+    route = respx_mock.get(f"{BACKEND_URL}/v1/me/balances").mock(return_value=response)
+
+    lines = await http_backend.get_my_balances(ANA)
+
+    request = route.calls.last.request
+    check_request("getMyBalances", request)
+    assert_sent_for_ana(request)
+    assert [line.model_dump(mode="json") for line in lines] == response.json()["lines"]
 
 
 async def test_a_renamed_group_sends_the_actor_the_key_and_the_name(
@@ -1220,6 +1402,7 @@ async def test_an_invite_code_is_read_for_the_actor_and_its_repr_hides_it(
     ("operation", "path", "response"),
     [
         ("getGroup", "", problem(404, "not_found")),
+        ("getGroupBalances", "/balances", problem(404, "not_found")),
         ("getInviteCode", "/invite-code", problem(404, "not_found")),
         ("getInviteCode", "/invite-code", problem(409, "personal_group_restricted")),
     ],
@@ -1235,6 +1418,7 @@ async def test_a_refused_read_of_a_group_says_why(
     respx_mock.get(f"{FLAT_URL}{path}").mock(return_value=response)
     reads: dict[str, Callable[[Actor, Id], Awaitable[object]]] = {
         "getGroup": http_backend.get_group,
+        "getGroupBalances": http_backend.get_group_balances,
         "getInviteCode": http_backend.get_invite_code,
     }
 

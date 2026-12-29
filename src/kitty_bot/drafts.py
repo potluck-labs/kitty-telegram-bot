@@ -7,6 +7,7 @@ from typing import Any, Literal, Self
 from pydantic import BaseModel, ConfigDict, Field
 
 from kitty_bot.amounts import AmountProblem, AmountProblemKind
+from kitty_bot.channel_api.models import BalanceKind
 from kitty_bot.happened_at import DateProblem, DateProblemKind
 
 # The contract doesn't say how it counts a character. This is the limit in Unicode code points. A
@@ -23,6 +24,17 @@ class CommandProblemKind(StrEnum):
     UNKNOWN_ACTION = "unknown_action"
     MORE_LINES = "more_lines"
     NOTE_TOO_LONG = "note_too_long"
+    # `from:` names an Account of the sender, but another Member is the Payer.
+    NOT_THE_PAYER = "not_the_payer"
+    # These four are about money that one Member gives another. The first two have no input.
+    SAME_MEMBER = "same_member"
+    SENDER_ON_NO_SIDE = "sender_on_no_side"
+    # `from:` works only for a sender who gives the money, and `into:` for one who receives it.
+    NOT_THE_GIVER = "not_the_giver"
+    NOT_THE_RECEIVER = "not_the_receiver"
+    # A reply that edits has another command than the Transaction needs. The only candidate is the
+    # right one, such as `/expense`.
+    OTHER_COMMAND = "other_command"
 
 
 class SplitProblemKind(StrEnum):
@@ -52,9 +64,12 @@ class NameProblemKind(StrEnum):
     UNKNOWN_MEMBER = "unknown_member"
     UNKNOWN_TIME_ZONE = "unknown_time_zone"
     SEVERAL_MATCHES = "several_matches"
+    # Like `SEVERAL_MATCHES`, for Accounts. In a group chat, the reply must not name them.
+    SEVERAL_ACCOUNTS = "several_accounts"
     # The candidates are the Accounts that the command could name instead.
     UNTRACKED_MONEY = "untracked_money"
-    # The only candidate is the Closed Account.
+    # The only candidate is the Closed Account. The input is empty when the command names none, so
+    # that it uses the Default Account.
     CLOSED_ACCOUNT = "closed_account"
     # The input is the Members that the command names, and the candidates are Groups.
     NO_GROUP_HAS_ALL = "no_group_has_all"
@@ -65,6 +80,8 @@ class NameProblemKind(StrEnum):
     ONLY_PERSONAL_GROUP = "only_personal_group"
     # `in:` in a group chat names another Group. The only candidate is the linked Group.
     NOT_THE_LINKED_GROUP = "not_the_linked_group"
+    # `in:` in an edit names another Group. The only candidate is the Group of the Transaction.
+    NOT_THE_SAME_GROUP = "not_the_same_group"
     # Someone typed `+01:00` instead of a time zone.
     UTC_OFFSET = "utc_offset"
 
@@ -166,6 +183,32 @@ class IncomeDraft(CommandDraft):
     note: str | None = None
 
 
+class TwoMemberDraft(CommandDraft):
+    """What the drafts of a Loan and of a Settlement share: one Member gives another one money."""
+
+    amount: int | None = None
+    # The lender or the payer. `None` is the sender.
+    giver: str | None = None
+    # The borrower or the payee.
+    receiver: str | None = None
+    # Someone can type both, but one of them is always a problem. The sender has only one side.
+    from_account: str | None = None
+    into_account: str | None = None
+    group: str | None = None
+    on: str | None = None
+    note: str | None = None
+
+
+class LoanDraft(TwoMemberDraft):
+    command: Literal["loan"] = "loan"
+
+
+class SettleDraft(TwoMemberDraft):
+    command: Literal["settle"] = "settle"
+    # Which balance the money pays back. `None` leaves the choice to the open balances.
+    balance: BalanceKind | None = None
+
+
 class AccountAction(StrEnum):
     NEW = "new"
     RENAME = "rename"
@@ -188,6 +231,11 @@ class AccountDraft(CommandDraft):
     account: str | None = None
     new_name: str | None = None
     opening_balance: int | None = None
+
+
+class BalanceDraft(CommandDraft):
+    command: Literal["balance"] = "balance"
+    group: str | None = None
 
 
 class TimezoneDraft(CommandDraft):

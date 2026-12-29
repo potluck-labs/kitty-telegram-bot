@@ -18,7 +18,7 @@ import pytest
 import respx
 from aiogram import Bot
 from aiogram.exceptions import TelegramForbiddenError, TelegramMigrateToChat
-from aiogram.methods import AnswerCallbackQuery, SendMessage
+from aiogram.methods import AnswerCallbackQuery, EditMessageText, SendMessage
 from aiogram.types import Message, Update
 from respx.models import Call
 
@@ -32,11 +32,15 @@ from tests.harness.backend import (
     BENS_FLAT_MEMBER_ID,
     CHANGED_TIME_ZONE,
     CREATED_USER,
+    DELETED_TRANSACTION,
     FLAT_GROUP,
     FLAT_GROUP_ID,
     UNLINKED_CHAT,
     account,
+    accounts,
     answer,
+    balance_line,
+    balances,
     category,
     chat_link,
     chat_linked,
@@ -54,14 +58,19 @@ from tests.harness.backend import (
     leased,
     link_code,
     linked_chat,
+    loan,
     member_joined,
     new_group,
     placeholder_id,
     problem,
+    read_transaction,
+    settlement,
+    shared_expense,
+    transaction_recorded,
     transfer,
     untracked_money,
+    untracked_money_added,
 )
-from tests.harness.commands import parse_command
 from tests.harness.contract import check_request, check_response
 from tests.harness.error_tracker import EU_DSN, FakeSentry, run_until_crash
 from tests.harness.logs import LogOutput
@@ -78,6 +87,7 @@ from tests.harness.telegram import FakeTelegram
 from tests.harness.time import TimeByHand, let_the_bot_act
 from tests.harness.updates import (
     GROUP_ANONYMOUS_BOT,
+    KITTY,
     MENTIONED_ID,
     ZELDA,
     ZELDA_ID,
@@ -248,6 +258,59 @@ COMMANDS = {
         "createTransaction",
         created_transaction(transfer(SOCK, TIN, amount=9482735, note="notgroschen")),
     ),
+    "/expense with exact amounts": Command(
+        "/expense 83914.27 knoblauch split:@zelda_porto=50000.11,@bram_utrecht=33914.16",
+        "createTransaction",
+        created_transaction(
+            shared_expense(
+                "Knoblauch",
+                {"Zeldamina": 5000011, "Bramantius": 3391416},
+                payer="Zeldamina",
+                paid_from=SOCK,
+                group_name="Windmuehle",
+            )
+        ),
+    ),
+    "/expense with percentages": Command(
+        "/expense 83914.27 knoblauch by:waldemarius split:zeldamina=61%,bramantius=39%",
+        "createTransaction",
+        created_transaction(
+            shared_expense(
+                "Knoblauch",
+                {"Zeldamina": 5118770, "Bramantius": 3272657},
+                payer="Waldemarius",
+                group_name="Windmuehle",
+            )
+        ),
+    ),
+    "/loan": Command(
+        "/loan 27381.64 waldemarius from:keksdose in:windmuehle note:kaution",
+        "createTransaction",
+        created_transaction(
+            loan(
+                "Zeldamina",
+                "Waldemarius",
+                amount=2738164,
+                own_account=TIN,
+                group_name="Windmuehle",
+                note="kaution",
+            )
+        ),
+    ),
+    "/settle": Command(
+        "/settle 45192.73 waldemarius shared from:keksdose in:windmuehle note:schulden",
+        "createTransaction",
+        created_transaction(
+            settlement(
+                "Zeldamina",
+                "Waldemarius",
+                amount=4519273,
+                own_account=TIN,
+                group_name="Windmuehle",
+                note="schulden",
+            )
+        ),
+    ),
 }
 
 # What `getGroup` answers about `MILL`.
@@ -257,21 +320,6 @@ MILL_WITH_CHAT = group(
     chat_title="Tulpenplatz",
     chat_id=str(ZELDAS_GROUP_CHAT["id"]),
 )
-
-# The bot sends no request for these until milestone 4. Then they belong in `COMMANDS` again.
-SHARED_EXPENSES = {
-    "/expense with exact amounts": Command(
-        "/expense 83914.27 knoblauch split:@zelda_porto=50000.11,@bram_utrecht=33914.16",
-        "createTransaction",
-        created_transaction(expense("Knoblauch", SOCK, amount=8391427)),
-    ),
-    "/expense with percentages": Command(
-        "/expense 83914.27 knoblauch by:me split:zeldamina=61%,bramantius=39%",
-        "createTransaction",
-        created_transaction(expense("Knoblauch", SOCK, amount=8391427)),
-    ),
-}
-ALL_COMMANDS = COMMANDS | SHARED_EXPENSES
 
 # What no log line may hold. An amount in cents has 7 digits, so the 6 digits of the microseconds
 # in the time of a line can't look like one.
@@ -295,6 +343,8 @@ PRIVATE_VALUES = {
     "Note of the Expense": "geheimer dip",
     "Note of the Income": "flohmarkt",
     "Note of the Transfer": "notgroschen",
+    "Note of the Loan": "kaution",
+    "Note of the Settlement": "schulden",
     "zone": "Reykjavik",
     "opening balance as typed": "72640.58",
     "opening balance in cents": "7264058",
@@ -310,7 +360,11 @@ PRIVATE_VALUES = {
     "Income in cents": "6135892",
     "Transfer as typed": "94827.35",
     "Transfer in cents": "9482735",
-} | {f"text of {name}": command.text for name, command in ALL_COMMANDS.items()}
+    "Loan as typed": "27381.64",
+    "Loan in cents": "2738164",
+    "Settlement as typed": "45192.73",
+    "Settlement in cents": "4519273",
+} | {f"text of {name}": command.text for name, command in COMMANDS.items()}
 
 
 @pytest.fixture
@@ -382,13 +436,6 @@ async def test_no_log_line_about_recording_holds_a_private_value(
         request = change.calls.last.request
         check_request(command.operation, request)
         handled += [json.dumps(update), request.content.decode()]
-    for command in SHARED_EXPENSES.values():
-        update = update_of(command)
-        await dispatcher.feed_update(bot, Update.model_validate(update))
-        # There is no request, so the draft shows the amounts in cents.
-        draft = parse_command(command.text)
-        assert draft is not None
-        handled += [json.dumps(update), draft.model_dump_json()]
 
     # The bot had every value in its hands, and it reached the code that logs. The two codes come
     # only in an answer of the backend.
@@ -467,7 +514,7 @@ async def test_no_log_line_about_a_link_code_that_does_not_load_holds_it(
     assert_holds_no_private_value(logs.getvalue(), PRIVATE_VALUES)
 
 
-@pytest.mark.parametrize("command", ALL_COMMANDS.values(), ids=ALL_COMMANDS)
+@pytest.mark.parametrize("command", COMMANDS.values(), ids=COMMANDS)
 async def test_a_crash_after_a_command_leaves_private_values_out_of_the_logs_and_the_report(
     command: Command,
     backend_api: respx.MockRouter,
@@ -499,6 +546,69 @@ JOIN = f"/start {INVITE_CODE}"
 LINK_TAP = f"/start@kitty_test_bot {LINK_CODE}"
 MEMBER_IN_CHAT = "/member@kitty_test_bot"
 UNLINK_IN_CHAT = "/group@kitty_test_bot unlink"
+BALANCE_IN_CHAT = "/balance@kitty_test_bot"
+EXPENSE_IN_CHAT = (
+    "/expense@kitty_test_bot 83914.27 knoblauch at:Quarkhaus from:sparstrumpf note:geheimer dip"
+)
+LOAN_IN_CHAT = (
+    "/loan@kitty_test_bot 83914.27 me by:@bram_utrecht into:sparstrumpf note:geheimer dip"
+)
+# Waldemarius owes Zelda on one balance, and nobody owes Bramantius.
+SETTLE_IN_CHAT = "/settle@kitty_test_bot 83914.27 me by:waldemarius note:geheimer dip"
+SETTLE_WITHOUT_DEBT = "/settle@kitty_test_bot 83914.27 @bram_utrecht from:sparstrumpf"
+
+EXPENSE_OF_ZELDA = shared_expense(
+    "Knoblauch",
+    {"Zeldamina": 5000011, "Bramantius": 3391416},
+    payer="Zeldamina",
+    paid_from=SOCK,
+    group_name="Windmuehle",
+    merchant="Quarkhaus",
+    note="geheimer dip",
+) | {
+    # The ids of the Members in the directory, so that the Edit button can name them.
+    "payer": {"id": ANAS_FLAT_MEMBER_ID, "name": "Zeldamina"},
+    "split": {
+        "kind": "exact",
+        "shares": [
+            {"member_id": ANAS_FLAT_MEMBER_ID, "amount": 5000011},
+            {"member_id": BENS_FLAT_MEMBER_ID, "amount": 3391416},
+        ],
+    },
+}
+# The same one after an edit, from her other Account.
+EDITED_EXPENSE = EXPENSE_OF_ZELDA | {
+    "revision": 2,
+    "my_account": transfer(TIN, SOCK)["my_account"],
+}
+COMMAND_TO_COPY = (
+    "/expense 83914.27 knoblauch at:Quarkhaus by:@zelda_porto"
+    " split:@zelda_porto=50000.11,@bram_utrecht=33914.16 in:windmuehle note:geheimer dip"
+)
+EDIT_IN_CHAT = "/expense 83914.27 knoblauch at:Quarkhaus from:keksdose note:geheimer dip"
+TRANSACTION_PATH = f"/v1/transactions/{EXPENSE_OF_ZELDA['id']}"
+# The data of the buttons, which holds the id of that Expense.
+DELETE_DATA = "tx:delete:AYkKXayWd0u8zrMCCZqAXQ:1"
+YES_DATA = "tx:yes:AYkKXayWd0u8zrMCCZqAXQ:1"
+EDIT_DATA = "tx:edit:AYkKXayWd0u8zrMCCZqAXQ:1"
+LOAN_TO_ZELDA = loan(
+    "Bramantius",
+    "Zeldamina",
+    amount=8391427,
+    recorded_by="Zeldamina",
+    own_account=SOCK,
+    group_name="Windmuehle",
+    note="geheimer dip",
+) | {"borrower": {"id": ANAS_FLAT_MEMBER_ID, "name": "Zeldamina"}}
+PAID_BACK_TO_ZELDA = settlement(
+    "Waldemarius",
+    "Zeldamina",
+    amount=8391427,
+    recorded_by="Zeldamina",
+    own_account=SOCK,
+    group_name="Windmuehle",
+    note="geheimer dip",
+) | {"payee": {"id": ANAS_FLAT_MEMBER_ID, "name": "Zeldamina"}}
 
 GROUP_VALUES = ZELDAS_VALUES | {
     "last name": "Quillfeather",
@@ -521,6 +631,18 @@ GROUP_VALUES = ZELDAS_VALUES | {
     "text of /group unlink": COMMANDS["/group unlink"].text,
     "text of /group unlink in a chat": UNLINK_IN_CHAT,
     "text of /member in a chat": MEMBER_IN_CHAT,
+    "text of /balance in a chat": BALANCE_IN_CHAT,
+    "text of /expense in a chat": EXPENSE_IN_CHAT,
+    "text of /loan in a chat": LOAN_IN_CHAT,
+    "text of /settle in a chat": SETTLE_IN_CHAT,
+    "text of /settle without a debt": SETTLE_WITHOUT_DEBT,
+    "command to copy": COMMAND_TO_COPY,
+    "text of the edit": EDIT_IN_CHAT,
+    "balance in cents": "7391846",
+    "balance as shown": "73,918.46",
+    "Expense as shown": "83,914.27",
+    "Share as shown": "50,000.11",
+    "other Share as shown": "33,914.16",
     "text of /member add": COMMANDS["/member add"].text,
     "text of /member rename": COMMANDS["/member rename"].text,
 }
@@ -542,6 +664,22 @@ def in_group_chat(text: str) -> Update:
     return Update.model_validate({"update_id": 1, "message": raw})
 
 
+def edit_in_group_chat() -> Update:
+    """Reply to the message that the Edit button sends."""
+    question = (
+        "@zelda_porto, copy this command, change it, and send it as a reply to this message:\n\n"
+        f"{COMMAND_TO_COPY}\n\nReference: AYkKXayWd0u8zrMCCZqAXQ:1:3:{ZELDAS_GROUP_CHAT['id']}:7"
+    )
+    code = {
+        "type": "code",
+        "offset": question.index(COMMAND_TO_COPY),
+        "length": len(COMMAND_TO_COPY),
+    }
+    replied_to = message(KITTY, ZELDAS_GROUP_CHAT, question) | {"entities": [code]}
+    raw = message(ZELDA_QUILL, ZELDAS_GROUP_CHAT, EDIT_IN_CHAT) | {"reply_to_message": replied_to}
+    return Update.model_validate({"update_id": 1, "message": raw})
+
+
 BOT_REMOVED = bot_removed(ZELDA_QUILL, ZELDAS_GROUP_CHAT)
 # The two messages about a migration, in the order that Telegram sends them.
 MIGRATION = [
@@ -558,7 +696,7 @@ class Flow(NamedTuple):
     updates: list[Update]
     # What the bot asks the backend for when everything works, in order.
     operations: list[str]
-    # How each message of the bot starts then.
+    # How each message of the bot starts then, and each text that a message changes to.
     replies: list[str]
     # The names of the private values that go through the bot.
     handled: set[str]
@@ -630,6 +768,90 @@ FLOWS = {
         crashes=3,
         chat=LINKED_TO_MILL,
     ),
+    "who owes whom": Flow(
+        [in_group_chat(BALANCE_IN_CHAT), in_private("/balance")],
+        [
+            *("getChat", "getDirectory", "getGroupBalances"),
+            *("getDirectory", "getMyBalances", "listAccounts"),
+        ],
+        [
+            "Waldemarius owes Zeldamina €73,918.46",
+            "Windmuehle: Waldemarius owes you €73,918.46\n\nSparstrumpf",
+        ],
+        OF_ZELDA
+        | {"Group", "chat title", "chat id", "Placeholder Member", "balance in cents"}
+        | {"text of /balance in a chat"},
+        crashes=2,
+        chat=LINKED_TO_MILL,
+    ),
+    "an Expense in a group chat": Flow(
+        [in_group_chat(EXPENSE_IN_CHAT)],
+        ["getChat", "getDirectory", "createTransaction"],
+        # The second one goes to Zelda alone.
+        ["Expense €83,914.27 for Knoblauch at Quarkhaus\nPaid by Zeldamina", "Paid from your Spar"],
+        OF_ZELDA
+        | {"Group", "chat title", "chat id", "Placeholder Member", "text of /expense in a chat"},
+        crashes=1,
+        chat=LINKED_TO_MILL,
+    ),
+    "a Loan in a group chat": Flow(
+        [in_group_chat(LOAN_IN_CHAT)],
+        ["getChat", "getDirectory", "createTransaction"],
+        # The second one goes to Zelda alone.
+        ["Loan €83,914.27\nLent by Bramantius to Zeldamina", "Received into your Spar"],
+        OF_ZELDA
+        | {"Group", "chat title", "chat id", "Placeholder Member", "text of /loan in a chat"},
+        crashes=1,
+        chat=LINKED_TO_MILL,
+    ),
+    "Settlements in a group chat": Flow(
+        [in_group_chat(SETTLE_IN_CHAT), in_group_chat(SETTLE_WITHOUT_DEBT)],
+        [
+            *("getChat", "getDirectory", "getGroupBalances", "createTransaction"),
+            *("getChat", "getDirectory", "getGroupBalances"),
+        ],
+        [
+            "Settlement €83,914.27\nPaid by Waldemarius to Zeldamina\nAgainst the Shared balance",
+            # This one goes to Zelda alone.
+            "Received into your Spar",
+            "You and Bramantius owe each other nothing in Windmuehle",
+        ],
+        OF_ZELDA
+        | {"Group", "chat title", "chat id", "Placeholder Member", "balance in cents"}
+        | {"text of /settle in a chat", "text of /settle without a debt"},
+        crashes=2,
+        chat=LINKED_TO_MILL,
+    ),
+    "an Expense is deleted with its button": Flow(
+        [tap(data, ZELDA_QUILL, ZELDAS_GROUP_CHAT) for data in (DELETE_DATA, YES_DATA)],
+        ["getTransaction", "getTransaction", "deleteTransaction"],
+        [
+            "Delete this?\n\nExpense €83,914.27 for Knoblauch at Quarkhaus\nPaid by Zeldamina",
+            "Deleted: Expense €83,914.27 for Knoblauch at Quarkhaus\nPaid by Zeldamina",
+        ],
+        OF_ZELDA | {"Group", "chat title", "chat id"},
+        crashes=2,
+        chat=LINKED_TO_MILL,
+    ),
+    "an Expense is edited with its button": Flow(
+        [tap(EDIT_DATA, ZELDA_QUILL, ZELDAS_GROUP_CHAT), edit_in_group_chat()],
+        [
+            *("getTransaction", "getDirectory"),
+            *("getTransaction", "getDirectory", "replaceTransaction"),
+        ],
+        [
+            "@zelda_porto, copy this command, change it, and send it as a reply to this message:"
+            f"\n\n{COMMAND_TO_COPY}\n\nReference: ",
+            "Expense €83,914.27 for Knoblauch at Quarkhaus\nPaid by Zeldamina",
+            # This one goes to Zelda alone.
+            "Paid from your Keks",
+        ],
+        OF_ZELDA
+        | {"Group", "chat title", "chat id", "Placeholder Member"}
+        | {"command to copy", "text of the edit"},
+        crashes=2,
+        chat=LINKED_TO_MILL,
+    ),
     "a Group loses its chat": Flow(
         [in_group_chat(UNLINK_IN_CHAT), in_private(COMMANDS["/group unlink"].text)],
         [
@@ -675,6 +897,14 @@ def groups_api(backend_api: respx.MockRouter) -> respx.MockRouter:
         is_for_chat = "chat" in json.loads(request.content)
         return created_group(new_group("Windmuehle" if is_for_chat else "Bootstour"))
 
+    def record(request: httpx.Request) -> httpx.Response:
+        recorded = {
+            "expense": EXPENSE_OF_ZELDA,
+            "loan": LOAN_TO_ZELDA,
+            "settlement": PAID_BACK_TO_ZELDA,
+        }
+        return created_transaction(recorded[json.loads(request.content)["kind"]])
+
     backend_api.get("/v1/notifications").mock(return_value=leased())
     backend_api.get(WITH_CHAT_ID).mock(return_value=problem(404, "chat_not_linked"))
     backend_api.delete(WITH_CHAT_ID).mock(return_value=UNLINKED_CHAT)
@@ -685,6 +915,18 @@ def groups_api(backend_api: respx.MockRouter) -> respx.MockRouter:
     backend_api.patch(f"{GROUP_PATH}/members/{PLACEHOLDER_ID}").mock(
         return_value=COMMANDS["/member rename"].done
     )
+    own_line = balance_line("Waldemarius", "Zeldamina", 7391846) | {
+        "creditor": {"id": ANAS_FLAT_MEMBER_ID, "name": "Zeldamina"}
+    }
+    backend_api.get(f"{GROUP_PATH}/balances").mock(return_value=balances(own_line))
+    backend_api.get("/v1/me/balances").mock(
+        return_value=balances(own_line | {"group": {"id": FLAT_GROUP_ID, "name": "Windmuehle"}})
+    )
+    backend_api.get("/v1/me/accounts").mock(return_value=accounts(SOCK, untracked_money(0)))
+    backend_api.post("/v1/transactions").mock(side_effect=record)
+    backend_api.get(TRANSACTION_PATH).mock(return_value=read_transaction(EXPENSE_OF_ZELDA))
+    backend_api.delete(TRANSACTION_PATH).mock(return_value=DELETED_TRANSACTION)
+    backend_api.put(TRANSACTION_PATH).mock(return_value=read_transaction(EDITED_EXPENSE))
     backend_api.post("/v1/groups").mock(side_effect=create_group)
     backend_api.post(LINK_CODE_PATH).mock(return_value=link_code(LINK_CODE))
     backend_api.post("/v1/chats").mock(return_value=linked_chat("Windmuehle"))
@@ -729,6 +971,7 @@ async def test_no_log_line_about_a_group_holds_a_private_value(
     start_error_tracker(EU_DSN, sentry)
     groups_api.get(WITH_CHAT_ID).mock(return_value=flow.chat)
     telegram.answer(AnswerCallbackQuery, True)
+    telegram.answer(EditMessageText, True)
 
     async with running_bot(bot, http_backend, hand_time, ZELDA_ID):
         for update in flow.updates:
@@ -739,9 +982,11 @@ async def test_no_log_line_about_a_group_holds_a_private_value(
     for operation, call in zip(flow.operations, calls, strict=True):
         check_request(operation, call.request)
         check_response(operation, call.response)
-    messages = [call for call in telegram.calls if isinstance(call, SendMessage)]
-    for reply, start in zip(messages, flow.replies, strict=True):
-        assert reply.text.startswith(start)
+    texts = [
+        call.text for call in telegram.calls if isinstance(call, (SendMessage, EditMessageText))
+    ]
+    for text, start in zip(texts, flow.replies, strict=True):
+        assert (text or "").startswith(start)
     updates = [update.model_dump_json(exclude_none=True) for update in flow.updates]
     handled = "\n".join([*updates, content_of(calls)])
     assert private_values_in(handled, GROUP_VALUES) == flow.handled
@@ -775,7 +1020,8 @@ async def test_a_crash_about_a_group_leaves_private_values_out_of_the_logs_and_t
     )
     telegram.answer(AnswerCallbackQuery, True)
     # The exception holds the call that failed, with its text, its buttons, and its chat.
-    telegram.refuse(SendMessage, f"Bad Request: no {' '.join(GROUP_VALUES.values())}")
+    for method in (SendMessage, EditMessageText):
+        telegram.refuse(method, f"Bad Request: no {' '.join(GROUP_VALUES.values())}")
 
     async with running_bot(bot, http_backend, hand_time, ZELDA_ID):
         for update in flow.updates:
@@ -795,6 +1041,7 @@ async def test_a_crash_about_a_group_leaves_private_values_out_of_the_logs_and_t
 
 TO_ZELDA = str(ZELDA_ID)
 TO_CHAT = str(ZELDAS_GROUP_CHAT["id"])
+DIP_OF_THE_MILL = {"Zeldamina": 5000011, "Bramantius": 3391416}
 # Each Notification, with its recipient and its message.
 NOTIFICATIONS = {
     "member_joined": (
@@ -831,6 +1078,67 @@ NOTIFICATIONS = {
         TO_CHAT,
         "The last User left Windmuehle, so the Group has ended."
         " This chat is no longer linked to it.",
+    ),
+    "transaction_recorded": (
+        transaction_recorded(
+            shared_expense(
+                "Knoblauch",
+                DIP_OF_THE_MILL,
+                payer="Bramantius",
+                group_name="Windmuehle",
+                merchant="Quarkhaus",
+                note="geheimer dip",
+            )
+            | {"recorded_by": {"id": BENS_FLAT_MEMBER_ID, "name": "Bramantius"}},
+            my_share=5000011,
+            user=TO_ZELDA,
+        ),
+        TO_ZELDA,
+        "Bramantius recorded this Transaction. Your Share is €50,000.11.\n\n"
+        "Expense €83,914.27 for Knoblauch at Quarkhaus\nGroup: Windmuehle\n"
+        "Paid by Bramantius\n€50,000.11: Zeldamina\n€33,914.16: Bramantius\n24 Nov 2025\n"
+        "Note: geheimer dip",
+    ),
+    "untracked_money_added from a Loan": (
+        untracked_money_added(
+            loan("Bramantius", "Zeldamina", amount=8391427, group_name="Windmuehle"),
+            direction="received",
+            my_share=None,
+            user=TO_ZELDA,
+        ),
+        TO_ZELDA,
+        "Bramantius recorded a Loan in Windmuehle. Bramantius lent you €83,914.27."
+        " The money went to your Untracked money.",
+    ),
+    "untracked_money_added from a Settlement": (
+        untracked_money_added(
+            settlement("Bramantius", "Zeldamina", amount=8391427, group_name="Windmuehle"),
+            direction="received",
+            my_share=None,
+            user=TO_ZELDA,
+        ),
+        TO_ZELDA,
+        "Bramantius recorded a Settlement in Windmuehle. Bramantius paid you €83,914.27"
+        " against the Shared balance. The money went to your Untracked money.",
+    ),
+    "untracked_money_added": (
+        untracked_money_added(
+            shared_expense(
+                "Knoblauch",
+                DIP_OF_THE_MILL,
+                payer="Zeldamina",
+                paid_from=untracked_money(0),
+                group_name="Windmuehle",
+                merchant="Quarkhaus",
+                note="geheimer dip",
+            )
+            | {"recorded_by": {"id": BENS_FLAT_MEMBER_ID, "name": "Bramantius"}},
+            my_share=5000011,
+            user=TO_ZELDA,
+        ),
+        TO_ZELDA,
+        "Bramantius recorded that you paid €83,914.27 for Knoblauch at Quarkhaus in Windmuehle."
+        " The money came from your Untracked money. Your Share is €50,000.11.",
     ),
 }
 
@@ -952,6 +1260,98 @@ async def test_no_log_line_about_a_failed_call_holds_the_chat_id_of_its_path(
     # The answer to `unlinkChat` has no body to read, so there only the status is wrong.
     if cause is not None and (operation, cause) != ("unlinkChat", "ValidationError"):
         assert causes[0] == cause
+    assert_holds_no_private_value(logs.getvalue(), ALL_PRIVATE_VALUES)
+    assert_holds_no_backend_call(logs.getvalue(), groups_api.calls)
+    assert sentry.envelopes() == []
+
+
+@pytest.mark.usefixtures("started_bot")
+@pytest.mark.parametrize(
+    ("operation", "method", "answer_to", "cause"),
+    [
+        *(
+            pytest.param(operation, method, *case.values, id=f"{operation}, {case.id}")
+            for operation, method in (("getTransaction", "GET"), ("deleteTransaction", "DELETE"))
+            for case in FAILED_CALLS
+        ),
+        pytest.param(
+            "getTransaction",
+            "GET",
+            lambda request: answer(200, EXPENSE_OF_ZELDA | {"amount": "83,914.27"}),
+            "ValidationError",
+            id="getTransaction, unreadable answer",
+        ),
+    ],
+)
+async def test_no_log_line_about_a_tap_that_fails_holds_a_private_value(
+    operation: str,
+    method: str,
+    answer_to: Callable[[httpx.Request], httpx.Response],
+    cause: str | None,
+    groups_api: respx.MockRouter,
+    bot: Bot,
+    telegram: FakeTelegram,
+    http_backend: HttpBackendClient,
+    sentry: FakeSentry,
+    logs: LogOutput,
+) -> None:
+    start_error_tracker(EU_DSN, sentry)
+    telegram.answer(AnswerCallbackQuery, True)
+    failing = groups_api.request(method, TRANSACTION_PATH).mock(side_effect=answer_to)
+    dispatcher = build_dispatcher(frozenset({ZELDA_ID}), http_backend)
+
+    await dispatcher.feed_update(bot, tap(YES_DATA, ZELDA_QUILL, ZELDAS_GROUP_CHAT))
+
+    check_request(operation, failing.calls.last.request)
+    [line] = logs.lines()
+    assert (line["level"], line["message"]) == ("WARNING", "A tap on a button failed")
+    assert [error["type"] for error in line["exception"]][:2] == (
+        ["BackendError", cause] if cause else ["BackendError"]
+    )
+    assert_holds_no_private_value(logs.getvalue(), ALL_PRIVATE_VALUES)
+    assert_holds_no_backend_call(logs.getvalue(), groups_api.calls)
+    assert sentry.envelopes() == []
+
+
+@pytest.mark.usefixtures("started_bot")
+@pytest.mark.parametrize(
+    ("operation", "method"), [("getTransaction", "GET"), ("replaceTransaction", "PUT")]
+)
+@pytest.mark.parametrize(
+    ("answer_to", "cause"),
+    [
+        *FAILED_CALLS,
+        pytest.param(
+            lambda request: answer(200, EDITED_EXPENSE | {"amount": "83,914.27"}),
+            "ValidationError",
+            id="unreadable answer",
+        ),
+    ],
+)
+async def test_no_log_line_about_an_edit_that_fails_holds_a_private_value(
+    answer_to: Callable[[httpx.Request], httpx.Response],
+    cause: str | None,
+    operation: str,
+    method: str,
+    groups_api: respx.MockRouter,
+    bot: Bot,
+    http_backend: HttpBackendClient,
+    sentry: FakeSentry,
+    logs: LogOutput,
+) -> None:
+    start_error_tracker(EU_DSN, sentry)
+    failing = groups_api.request(method, TRANSACTION_PATH).mock(side_effect=answer_to)
+    dispatcher = build_dispatcher(frozenset({ZELDA_ID}), http_backend)
+
+    await dispatcher.feed_update(bot, edit_in_group_chat())
+
+    check_request(operation, failing.calls.last.request)
+    [line] = logs.lines()
+    assert line["level"] == "WARNING"
+    assert line["message"] in ("A command failed", "An edit failed")
+    assert [error["type"] for error in line["exception"]][:2] == (
+        ["BackendError", cause] if cause else ["BackendError"]
+    )
     assert_holds_no_private_value(logs.getvalue(), ALL_PRIVATE_VALUES)
     assert_holds_no_backend_call(logs.getvalue(), groups_api.calls)
     assert sentry.envelopes() == []

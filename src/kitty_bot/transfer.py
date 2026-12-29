@@ -1,7 +1,7 @@
 """The handler of `/transfer`."""
 
 from kitty_bot.channel_api.models import DirectoryAccount
-from kitty_bot.command_call import CommandCall
+from kitty_bot.command_call import CommandCall, Reply
 from kitty_bot.drafts import DraftProblem, TransferDraft, required
 from kitty_bot.match_key import as_one_word
 from kitty_bot.recording import problems_in, read_moment, record
@@ -11,7 +11,7 @@ from kitty_bot.resolver import find_open_account, untracked_money_problem
 SAME_ACCOUNT = "Both names mean the same Account. A Transfer needs two different ones."
 
 
-async def record_transfer(call: CommandCall[TransferDraft]) -> str:
+async def record_transfer(call: CommandCall[TransferDraft]) -> str | Reply:
     """Record money that moves between two of the sender's Accounts."""
     typed = required(call.draft.from_account)
     directory = await call.backend.get_directory(call.actor)
@@ -32,7 +32,7 @@ async def record_transfer(call: CommandCall[TransferDraft]) -> str:
         "account_is_untracked": call.usage_reply(untracked_money_problem(directory, typed)),
         "account_closed": _one_is_closed(from_account, to_account),
     }
-    return await record(call, request, replies_by_code)
+    return await record(call, directory, request, replies_by_code)
 
 
 def _one_is_closed(from_account: DirectoryAccount, to_account: DirectoryAccount) -> str:

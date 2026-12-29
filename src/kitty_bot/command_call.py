@@ -8,6 +8,7 @@ from aiogram import Bot
 from aiogram.types import InlineKeyboardMarkup, Message
 
 from kitty_bot.backend import Actor, BackendClient
+from kitty_bot.channel_api.models import Transaction
 from kitty_bot.commands import command_key_of
 from kitty_bot.drafts import CommandDraft, DraftProblem
 from kitty_bot.usage import CommandUsage
@@ -15,17 +16,21 @@ from kitty_bot.usage import CommandUsage
 
 @dataclass(frozen=True)
 class Reply:
-    """A reply with buttons. A handler whose reply is only text returns a `str`."""
+    """A reply with buttons or a private part. A handler whose reply is one text returns a `str`."""
 
     text: str
     markup: InlineKeyboardMarkup | None = None
+    # The Transaction whose receipt is in the text. Its buttons come under the text.
+    receipt_of: Transaction | None = None
+    # For the sender alone, after a command in a group chat. The bot sends it to the private chat.
+    private_text: str | None = None
 
 
 @dataclass(frozen=True, repr=False)
 class CommandCall[D: CommandDraft]:
     """One command that a person sent.
 
-    Its draft has no problems, except in the `group_fallback` of a command (see command_list.py).
+    Its draft has no problems, except in `point_to_private_chat` (see command_answers.py).
 
     It holds personal data, so `repr` shows none of it.
     """

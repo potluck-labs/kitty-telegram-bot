@@ -144,6 +144,15 @@ def test_an_account_matches_by_its_key_or_by_a_prefix(find: FindAccount) -> None
     assert find(ANAS, "c") == CASH
 
 
+def test_a_prefix_of_several_accounts_lists_them_all() -> None:
+    """The kind says that these are Accounts, because a group chat must not see their names."""
+    two = directory(accounts=(CASH, account("Card")))
+
+    assert find_open_account(two, "ca") == DraftProblem(
+        kind=NameProblemKind.SEVERAL_ACCOUNTS, input="ca", candidates=("Cash", "Card")
+    )
+
+
 def test_a_closed_account_can_be_named_but_not_recorded_on() -> None:
     assert find_account(ANAS, "revolut") == REVOLUT
     assert find_open_account(ANAS, "rev") == DraftProblem(

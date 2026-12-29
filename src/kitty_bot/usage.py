@@ -30,6 +30,7 @@ _MOST_NAMES = 10
 HOW_A_SPLIT_ADDS_UP = "Amounts must add up to the amount of the Expense, and percentages to 100."
 HOW_TO_TYPE_A_PERCENTAGE = "Type a whole number from 1 to 100, such as 60%."
 _ADD_AN_ACCOUNT = "Add an Account with /account new."
+_SEE_YOUR_ACCOUNTS = "Send /account in our private chat to see your Accounts."
 _RENAME_ONE = "Their names match, so one of them needs a new name."
 
 
@@ -52,6 +53,8 @@ class CommandUsage:
     command: str
     # Only the actions that work in the chat. `None` is the command without an action.
     usages: Mapping[str | None, Usage]
+    # Everyone in a group chat reads the reply, so there it names an Account only as it was typed.
+    hides_accounts: bool = False
 
     def reply(self, draft: CommandDraft, *found_later: DraftProblem) -> str:
         """Say what is wrong with a draft, and how to type the command.
@@ -75,6 +78,8 @@ class CommandUsage:
 
 
 def _explain(problem: DraftProblem, usage: CommandUsage) -> str:
+    if usage.hides_accounts and (explanation := _explain_without_accounts(problem)):
+        return explanation
     typed = _quote(problem.input)
     match problem.kind:
         case AmountProblemKind.NOT_AN_AMOUNT:
@@ -129,6 +134,22 @@ def _explain(problem: DraftProblem, usage: CommandUsage) -> str:
             return "A command is one line. Send each command as its own message."
         case CommandProblemKind.NOTE_TOO_LONG:
             return f"A Note has at most {MOST_NOTE_CHARACTERS} characters, and this one is longer."
+        case CommandProblemKind.NOT_THE_PAYER:
+            return "from: works only when you are the Payer. Only the Payer can pick the Account."
+        case CommandProblemKind.SAME_MEMBER:
+            return "The same Member is on both sides. Without by:, the money comes from you."
+        case CommandProblemKind.SENDER_ON_NO_SIDE:
+            return "You are on neither side. Only one of the two Members can record this."
+        case CommandProblemKind.NOT_THE_GIVER:
+            return "from: works only when the money comes from you. If you received it, use into:."
+        case CommandProblemKind.NOT_THE_RECEIVER:
+            return "into: works only when you received the money. If it comes from you, use from:."
+        case CommandProblemKind.OTHER_COMMAND:
+            [command] = problem.candidates
+            return (
+                f"{typed} can't edit this Transaction. Reply with {command} instead."
+                " To record something new, send the command without replying."
+            )
         case SplitProblemKind.MIXED:
             return (
                 "A Split can't mix amounts and percentages."
@@ -159,7 +180,7 @@ def _explain(problem: DraftProblem, usage: CommandUsage) -> str:
             return f"No time zone is named {typed}.{_closest(problem.candidates)}"
         case NameProblemKind.UTC_OFFSET:
             return "UTC offsets don't follow summer time. Send a city, such as /timezone lisbon."
-        case NameProblemKind.SEVERAL_MATCHES:
+        case NameProblemKind.SEVERAL_MATCHES | NameProblemKind.SEVERAL_ACCOUNTS:
             names = problem.candidates
             rename = "" if _name_with_its_own_key(names) else f" {_RENAME_ONE}"
             return f"{typed} could be {_list(names, 'or')}.{rename}"
@@ -184,11 +205,33 @@ def _explain(problem: DraftProblem, usage: CommandUsage) -> str:
         case NameProblemKind.NOT_THE_LINKED_GROUP:
             linked = _list(problem.candidates)
             return (
-                f"{typed} is not the Group of this chat. Here you can manage only {linked}."
+                f"{typed} is not the Group of this chat. This chat is only for {linked}."
                 " For another Group, send the command in our private chat."
             )
+        case NameProblemKind.NOT_THE_SAME_GROUP:
+            kept = _list(problem.candidates)
+            return f"{typed} is not the Group of this Transaction. An edit keeps it in {kept}."
         case _:
             assert_never(problem.kind)
+
+
+def _explain_without_accounts(problem: DraftProblem) -> str | None:
+    """Explain a problem with an Account without its candidates. Give `None` for any other one."""
+    typed = _quote(problem.input)
+    match problem.kind:
+        case NameProblemKind.UNKNOWN_ACCOUNT:
+            explanation = f"No Account is named {typed}."
+        case NameProblemKind.SEVERAL_ACCOUNTS:
+            explanation = f"{typed} fits more than one Account."
+        case NameProblemKind.UNTRACKED_MONEY:
+            explanation = "Untracked money can't be picked."
+        case NameProblemKind.CLOSED_ACCOUNT if problem.input:
+            explanation = f"The Account {typed} is closed."
+        case NameProblemKind.CLOSED_ACCOUNT:
+            explanation = "Your Default Account is closed."
+        case _:
+            return None
+    return f"{explanation} {_SEE_YOUR_ACCOUNTS}"
 
 
 def _name_one(groups: Sequence[str]) -> str:

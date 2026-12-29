@@ -42,6 +42,11 @@ GROUP_ANONYMOUS_BOT = {
 }
 
 
+# What Telegram adds to a message in a topic of a supergroup.
+IN_TOPIC = {"message_thread_id": 31, "is_topic_message": True}
+# A reply in a supergroup without topics has a thread too, but the bot can't send to that one.
+IN_REPLY_THREAD = {"message_thread_id": 7}
+
 # The person that every tap-to-mention names. Kitty doesn't use the id.
 MENTIONED_ID = 5550642
 
@@ -74,14 +79,25 @@ def _tap_to_mention(name: str, text: str) -> dict[str, Any]:
     }
 
 
-def tap(data: str | None, sender: dict[str, Any] = ANA) -> Update:
-    """Build the update of a tap on a button in the sender's private chat."""
+def tap(
+    data: str | None,
+    sender: dict[str, Any] = ANA,
+    chat: dict[str, Any] | None = None,
+    *,
+    query_id: str = "4382bfdwdsb323b2d9",
+    place: dict[str, Any] | None = None,
+) -> Update:
+    """Build the update of a tap on a button. Without `chat`, it is in the sender's private chat.
+
+    `place` can be `IN_TOPIC` or `IN_REPLY_THREAD`.
+    """
+    in_chat = message(None, chat or {"id": sender["id"], "type": "private"})
     query = {
-        "id": "4382bfdwdsb323b2d9",
+        "id": query_id,
         "from": sender,
         "chat_instance": "1",
         "data": data,
-        "message": message(None, {"id": sender["id"], "type": "private"}),
+        "message": in_chat | (place or {}),
     }
     return Update.model_validate({"update_id": 1, "callback_query": query})
 
@@ -164,11 +180,25 @@ def sent(telegram: FakeTelegram) -> list[SendMessage]:
 def sent_to_group(telegram: FakeTelegram, chat: dict[str, Any] = TELEGRAM_GROUP) -> SendMessage:
     """The one thing the bot did: a reply to the message in this group chat."""
     [reply] = telegram.calls
-    assert isinstance(reply, SendMessage)
-    assert reply.chat_id == chat["id"]
-    assert reply.reply_parameters is not None
-    assert reply.reply_parameters.message_id == 7
-    return reply
+    return _as_reply_in(chat, reply)
+
+
+def sent_to_group_and_sender(
+    telegram: FakeTelegram, sender: dict[str, Any] = ANA
+) -> tuple[SendMessage, SendMessage]:
+    """The two things the bot did: a reply in the group chat, and then a private message."""
+    reply, private = telegram.calls
+    assert isinstance(private, SendMessage)
+    assert private.chat_id == sender["id"]
+    return _as_reply_in(TELEGRAM_GROUP, reply), private
+
+
+def _as_reply_in(chat: dict[str, Any], call: object) -> SendMessage:
+    assert isinstance(call, SendMessage)
+    assert call.chat_id == chat["id"]
+    assert call.reply_parameters is not None
+    assert call.reply_parameters.message_id == 7
+    return call
 
 
 def assert_points_to_private_chat(reply: SendMessage) -> None:

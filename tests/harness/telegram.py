@@ -6,8 +6,15 @@ from typing import Any, cast
 
 from aiogram import Bot
 from aiogram.client.session.base import BaseSession
-from aiogram.exceptions import TelegramBadRequest
-from aiogram.methods import GetMe, GetUpdates, SendMessage, SetMyCommands, TelegramMethod
+from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
+from aiogram.methods import (
+    EditMessageText,
+    GetMe,
+    GetUpdates,
+    SendMessage,
+    SetMyCommands,
+    TelegramMethod,
+)
 from aiogram.types import BotFullInfo, InlineKeyboardMarkup, Update
 from pydantic import TypeAdapter
 
@@ -26,6 +33,7 @@ class FakeTelegram(BaseSession):
         self._answers: dict[type[TelegramMethod[Any]], object] = {}
         self._refusals: dict[type[TelegramMethod[Any]], str] = {}
         self._failures: dict[type[TelegramMethod[Any]], Exception] = {}
+        self._next_failures: dict[type[TelegramMethod[Any]], list[Exception]] = {}
         self._send_errors: dict[str, list[Exception]] = {}
         self._raw_answers: dict[str, list[tuple[int, str]]] = {}
         self._takes_messages = asyncio.Event()
@@ -46,6 +54,10 @@ class FakeTelegram(BaseSession):
     def fail(self, method: type[TelegramMethod[Any]], error: Exception) -> None:
         """Make one Bot API method raise what aiogram raises when it gets no usable answer."""
         self._failures[method] = error
+
+    def fail_next(self, method: type[TelegramMethod[Any]], *errors: Exception) -> None:
+        """Fail the next calls of one Bot API method with each of these, and then take them."""
+        self._next_failures.setdefault(method, []).extend(errors)
 
     def fail_sends(self, chat_id: str, *errors: Exception) -> None:
         """Fail one message to this chat with each of these, and then take the next ones."""
@@ -73,6 +85,8 @@ class FakeTelegram(BaseSession):
         self.calls.append(method)
         if isinstance(method, GetUpdates):
             self.polled.set()
+        if errors := self._next_failures.get(type(method)):
+            raise errors.pop(0)
         if type(method) in self._refusals:
             raise TelegramBadRequest(method, self._refusals[type(method)])
         if type(method) in self._failures:
@@ -121,7 +135,13 @@ async def start_up(bot: Bot, telegram: FakeTelegram) -> None:
     telegram.calls.clear()
 
 
-def buttons(call: SendMessage) -> list[tuple[str, str | None]]:
+def rate_limited(seconds: int) -> TelegramRetryAfter:
+    """What aiogram raises when Telegram asks the bot to wait. The method doesn't matter."""
+    method = SendMessage(chat_id=1, text="x")
+    return TelegramRetryAfter(method, "Too Many Requests", retry_after=seconds)
+
+
+def buttons(call: SendMessage | EditMessageText) -> list[tuple[str, str | None]]:
     if call.reply_markup is None:
         return []
     assert isinstance(call.reply_markup, InlineKeyboardMarkup)

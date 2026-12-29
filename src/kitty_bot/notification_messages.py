@@ -1,19 +1,31 @@
 """Writes the message of a Notification from its `data` alone (ADR 0005)."""
 
+from aiogram.utils.formatting import sizeof
+
+from kitty_bot.amounts import format_cents
 from kitty_bot.channel_api.models import (
+    Direction,
+    ExpenseTransaction,
+    LoanTransaction,
+    MyShare,
     Notification,
     NotificationChatLinked,
     NotificationChatUnlinked,
     NotificationGroupRenamed,
     NotificationMemberJoined,
+    NotificationTransactionRecorded,
+    NotificationUntrackedMoneyAdded,
     Reason,
+    SettlementTransaction,
 )
+from kitty_bot.receipts import name_balance, spent_on, write_receipt
+from kitty_bot.utf16 import MOST_MESSAGE_UNITS
 
 GENERIC_MESSAGE = "Something happened in Kitty that I can't show you yet."
 
 
 def write_message(content: Notification) -> str | None:
-    """Give the message, or `None` for a type that has no message here yet."""
+    """Give the message, or `None` for a type that has no words here yet."""
     match content.root:
         case NotificationMemberJoined(data=data):
             return f"{data.member.name} joined {data.group.name}"
@@ -39,5 +51,59 @@ def write_message(content: Notification) -> str | None:
                 f" {data.group.name}. The Group stays."
                 " To link it to a chat again, send /group link."
             )
+        case NotificationTransactionRecorded() as recorded:
+            return _transaction_recorded(recorded)
+        case NotificationUntrackedMoneyAdded() as added:
+            return _untracked_money_added(added)
         case _:
             return None
+
+
+def _transaction_recorded(notification: NotificationTransactionRecorded) -> str | None:
+    """Write who recorded a Transaction and the recipient's Share, and then the receipt."""
+    data = notification.data
+    recorder = data.transaction.root.recorded_by
+    if recorder is None:
+        return None  # An Income or a Transfer. Only its owner may record one.
+    start = f"{recorder.name} recorded this Transaction.{_my_share(data.my_share)}\n\n"
+    return start + write_receipt(data.transaction, most_units=MOST_MESSAGE_UNITS - sizeof(start))
+
+
+def _untracked_money_added(notification: NotificationUntrackedMoneyAdded) -> str | None:
+    """Write what someone recorded about money that the recipient paid or received."""
+    data = notification.data
+    transaction = data.transaction.root
+    amount = format_cents(data.amount.root)
+    is_paid = data.direction is Direction.paid
+    match transaction:
+        case ExpenseTransaction(group=group):
+            verb = "paid" if is_paid else "received"
+            what = f"that you {verb} {amount} for {spent_on(transaction)} in {group.name}."
+        case LoanTransaction(group=group, borrower=borrower) if is_paid:
+            what = f"a Loan in {group.name}. You lent {borrower.name} {amount}."
+        case LoanTransaction(group=group, lender=lender):
+            what = f"a Loan in {group.name}. {lender.name} lent you {amount}."
+        case SettlementTransaction(group=group, payee=payee, balance=balance) if is_paid:
+            what = (
+                f"a Settlement in {group.name}."
+                f" You paid {payee.name} {amount} against {name_balance(balance)}."
+            )
+        case SettlementTransaction(group=group, payer=payer, balance=balance):
+            what = (
+                f"a Settlement in {group.name}."
+                f" {payer.name} paid you {amount} against {name_balance(balance)}."
+            )
+        case _:
+            return None  # An Income or a Transfer. Only its owner may record one.
+    where = "came from" if is_paid else "went to"
+    return (
+        f"{transaction.recorded_by.name} recorded {what}"
+        f" The money {where} your Untracked money.{_my_share(data.my_share)}"
+    )
+
+
+def _my_share(my_share: MyShare | None) -> str:
+    """Write the sentence about the recipient's Share, or nothing if they have none."""
+    if my_share is None or my_share.root is None:
+        return ""
+    return f" Your Share is {format_cents(my_share.root)}."

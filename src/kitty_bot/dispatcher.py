@@ -1,5 +1,6 @@
 """The dispatcher, and the first handler that every update goes through."""
 
+import asyncio
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from datetime import UTC, datetime
 from functools import partial
@@ -11,13 +12,12 @@ from aiogram.types import TelegramObject, Update
 
 from kitty_bot.added_and_removed import added_and_removed_router, is_addition, is_removal
 from kitty_bot.backend import BackendClient
-from kitty_bot.command_list import (
-    COMMANDS,
-    Command,
-    commands_router,
-    read_command,
-)
+from kitty_bot.command_answers import commands_router
+from kitty_bot.command_list import COMMANDS, Command, read_command
 from kitty_bot.commands import names_another_bot
+from kitty_bot.delete_button import delete_button_router
+from kitty_bot.edit_button import edit_button_router
+from kitty_bot.edit_reply import edit_reply_router, needs_hint
 from kitty_bot.edited_commands import edited_commands_router, is_edit_to_answer
 from kitty_bot.group_chats import group_chats_router, is_in_the_name_of_a_chat
 from kitty_bot.joining import AgreeToNewNoticeForLink
@@ -32,6 +32,7 @@ from kitty_bot.sign_up import (
 from kitty_bot.start_in_group_chat import is_group_start, start_in_group_chat_router
 from kitty_bot.supergroup_migration import is_migration, supergroup_migration_router
 from kitty_bot.taps import is_tap_with
+from kitty_bot.transaction_buttons import TransactionButton
 
 BUTTON_DATA = (
     AgreeToSignUp,
@@ -39,6 +40,7 @@ BUTTON_DATA = (
     AgreeToSignUpForLink,
     AgreeToNewNotice,
     AgreeToNewNoticeForLink,
+    TransactionButton,
 )
 
 
@@ -64,6 +66,7 @@ def bot_acts_on(update: Update, commands: Iterable[Command]) -> bool:
         is_private_start(update.message)
         or is_group_start(update.message)
         or is_addition(update.message)
+        or needs_hint(update.message, commands)
         or bool(read_command(update.message, commands))
     )
 
@@ -115,16 +118,20 @@ def build_dispatcher(
     backend: BackendClient,
     *,
     clock: Callable[[], datetime] = utc_now,
+    wait: Callable[[float], Awaitable[None]] = asyncio.sleep,
     commands: Sequence[Command] = COMMANDS,
     acts_on: Callable[[Update], bool] | None = None,
 ) -> Dispatcher:
     """Build the dispatcher.
 
-    Handlers and filters get `backend`, `clock`, and `commands` as arguments with those names.
+    Handlers and filters get `backend`, `clock`, `wait`, and `commands` as arguments with those
+    names.
     Without `acts_on`, the bot drops every update that `bot_acts_on` doesn't let through.
     """
     # aiogram's FSM middleware would read the storage before the first handler runs.
-    dispatcher = Dispatcher(disable_fsm=True, backend=backend, clock=clock, commands=commands)
+    dispatcher = Dispatcher(
+        disable_fsm=True, backend=backend, clock=clock, wait=wait, commands=commands
+    )
     dispatcher.update.outer_middleware(
         FirstHandler(allowed_users, acts_on or partial(bot_acts_on, commands=commands))
     )
@@ -136,7 +143,11 @@ def build_dispatcher(
         start_in_group_chat_router(),
         added_and_removed_router(),
         privacy_notice_router(),
+        delete_button_router(),
+        edit_button_router(),
         edited_commands_router(),
+        # A reply that edits is a command too, so it comes before the commands that record.
+        edit_reply_router(),
         commands_router(),
     )
     return dispatcher

@@ -19,14 +19,17 @@ def is_tap_with(data_type: type[CallbackData], query: CallbackQuery) -> bool:
 
 
 def idempotency_key_of(query: CallbackQuery) -> str:
-    """Make the key that the contract asks for on a button press."""
+    """Make the key that the contract asks for on a button tap."""
     return f"tg:cb:{query.id}"
 
 
-async def answer_tap(query: CallbackQuery) -> None:
-    """Tell Telegram that the tap arrived, so the button stops loading."""
+async def answer_tap(query: CallbackQuery, popup: str | None = None) -> None:
+    """Tell Telegram that the tap arrived, so the button stops loading.
+
+    With `popup`, only the person who tapped sees this text, until they close it.
+    """
     try:
-        await query.answer()
+        await query.answer(popup, show_alert=None if popup is None else True)
     except TelegramAPIError:
         # Telegram refuses an answer to an old tap, such as one from before a restart.
         logger.warning("The bot couldn't answer a tap", exc_info=True)

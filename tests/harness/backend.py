@@ -25,17 +25,21 @@ from kitty_bot.backend import (
 from kitty_bot.channel_api.models import (
     Account,
     Ack,
+    BalanceLine,
     ChatLink,
     CreatedGroup,
     CreateGroupRequest,
     Directory,
     ExpiringCode,
     Group,
+    GroupBalances,
     GroupMember,
     Id,
     InviteCode,
     LeaseRenewal,
     Membership,
+    MyBalanceLine,
+    MyBalances,
     PrivacyNotice,
     Transaction,
     TransactionRequest,
@@ -184,6 +188,7 @@ ACCEPTED_NOTICE = httpx.Response(204, headers={"Kitty-API-Version": "1.3.0"})
 CHANGED_TIME_ZONE = answer(204)
 DELETED_ACCOUNT = answer(204)
 UNLINKED_CHAT = answer(204)
+DELETED_TRANSACTION = answer(204)
 ACKED = answer(204)
 
 
@@ -286,6 +291,126 @@ def expense(
     }
 
 
+def shared_expense(
+    category_name: str,
+    shares: dict[str, int],
+    *,
+    payer: str = "Ana",
+    paid_from: dict[str, object] | None = None,
+    group_name: str = "Flat 3B",
+    merchant: str | None = None,
+    note: str | None = None,
+) -> dict[str, object]:
+    """Build an Expense that Ana recorded in a Group, as she sees it. Its amount is the sum.
+
+    `shares` has the cents of each Member by name. `account()` makes the Account that Ana paid
+    from, and there is none if another Member paid. Different Shares give an exact Split, also
+    for a command with percentages.
+    """
+    members = {name: {"id": flat_member_id(name), "name": name} for name in (*shares, payer)}
+    ids = [members[name]["id"] for name in shares]
+    amounts = [*shares.values()]
+    is_equal = max(amounts) - min(amounts) <= 1
+    split: dict[str, object] = (
+        {"kind": "equal", "member_ids": ids}
+        if is_equal
+        else {
+            "kind": "exact",
+            "shares": [
+                {"member_id": id_, "amount": amount}
+                for id_, amount in zip(ids, amounts, strict=True)
+            ],
+        }
+    )
+    alone = expense(category_name, paid_from, amount=sum(amounts), merchant=merchant, note=note)
+    return alone | {
+        "group": {"id": FLAT_GROUP_ID, "name": group_name},
+        "recorded_by": {"id": ANAS_FLAT_MEMBER_ID, "name": "Ana"},
+        "payer": members[payer],
+        "split": split,
+        "shares": [{"member": members[name], "amount": cents} for name, cents in shares.items()],
+    }
+
+
+def loan(
+    lender: str,
+    borrower: str,
+    *,
+    amount: int = 5000,
+    recorded_by: str | None = None,
+    own_account: dict[str, object] | None = None,
+    group_name: str = "Flat 3B",
+    note: str | None = None,
+) -> dict[str, object]:
+    """Build a Loan in a Group, as one of its two Members sees it.
+
+    The lender recorded it, unless `recorded_by` names another Member. `account()` makes the
+    Account of the one who sees it, which is Untracked money without one.
+    """
+    fields = _between(lender, borrower, amount, recorded_by, own_account, group_name, note)
+    return fields | {
+        "kind": "loan",
+        "lender": _flat_member(lender),
+        "borrower": _flat_member(borrower),
+    }
+
+
+def settlement(
+    payer: str,
+    payee: str,
+    *,
+    amount: int = 5000,
+    balance: str = "shared",
+    recorded_by: str | None = None,
+    own_account: dict[str, object] | None = None,
+    group_name: str = "Flat 3B",
+    note: str | None = None,
+) -> dict[str, object]:
+    """Build a Settlement in a Group, as one of its two Members sees it.
+
+    The payer recorded it, unless `recorded_by` names another Member. `own_account` works as in
+    `loan()`.
+    """
+    fields = _between(payer, payee, amount, recorded_by, own_account, group_name, note)
+    return fields | {
+        "kind": "settlement",
+        "payer": _flat_member(payer),
+        "payee": _flat_member(payee),
+        "balance": balance,
+    }
+
+
+def _between(
+    giver: str,
+    receiver: str,
+    amount: int,
+    recorded_by: str | None,
+    own_account: dict[str, object] | None,
+    group_name: str,
+    note: str | None,
+) -> dict[str, object]:
+    """Build the fields that a Loan and a Settlement share."""
+    return _first_revision(amount, SENT_AT, note) | {
+        "group": {"id": FLAT_GROUP_ID, "name": group_name},
+        "recorded_by": _flat_member(recorded_by or giver),
+        "my_account": _side(own_account or untracked_money(0)),
+    }
+
+
+def _flat_member(name: str) -> dict[str, object]:
+    return {"id": flat_member_id(name), "name": name}
+
+
+def flat_member_id(name: str) -> str:
+    """Give the id of a Member of `flat_group()`. Anyone but the three Users is a placeholder."""
+    users = {
+        "Ana": ANAS_FLAT_MEMBER_ID,
+        "Ben": BENS_FLAT_MEMBER_ID,
+        "Cara": CARAS_FLAT_MEMBER_ID,
+    }
+    return users.get(name) or placeholder_id(name)
+
+
 def _first_revision(amount: int, happened_at: str, note: str | None) -> dict[str, object]:
     """Build the fields that a Transaction of every kind has.
 
@@ -341,6 +466,13 @@ def created_transaction(item: dict[str, object]) -> httpx.Response:
     return response
 
 
+def read_transaction(item: dict[str, object]) -> httpx.Response:
+    """Build the answer to `getTransaction`. A builder such as `income()` makes the item."""
+    response = answer(200, item)
+    response.headers["ETag"] = f'"{item["revision"]}"'
+    return response
+
+
 def group(
     name: str,
     *,
@@ -370,6 +502,30 @@ def group(
 def group_member(member_id: str, name: str, *, is_placeholder: bool = False) -> dict[str, object]:
     """Build a Member as `addPlaceholderMember` and `renameMember` answer it."""
     return {"id": member_id, "name": name, "is_placeholder": is_placeholder}
+
+
+def balance_line(
+    debtor: str,
+    creditor: str,
+    amount: int,
+    *,
+    kind: str = "shared",
+    in_group: dict[str, object] | None = None,
+) -> dict[str, object]:
+    """Build a line of what one Member of Flat 3B owes another, by their names.
+
+    Only a line of `getMyBalances` has a Group. `FLAT_GROUP` is one.
+    """
+    owed_by, owed_to = ({"id": flat_member_id(name), "name": name} for name in (debtor, creditor))
+    line = {"kind": kind, "debtor": owed_by, "creditor": owed_to, "amount": amount}
+    if in_group is None:
+        return line
+    return line | {"group": {"id": in_group["id"], "name": in_group["name"]}}
+
+
+def balances(*lines: dict[str, object]) -> httpx.Response:
+    """Build the answer to `getGroupBalances` or `getMyBalances`. `balance_line()` makes a line."""
+    return answer(200, {"lines": lines})
 
 
 def new_group(name: str) -> dict[str, object]:
@@ -480,6 +636,31 @@ def chat_unlinked(
     )
 
 
+def transaction_recorded(
+    item: dict[str, object], *, my_share: int | None, user: str
+) -> dict[str, object]:
+    """Build a `transaction_recorded` Notification. `shared_expense()` makes the Transaction."""
+    return notification(
+        "transaction_recorded", {"transaction": item, "my_share": my_share}, user=user
+    )
+
+
+def untracked_money_added(
+    item: dict[str, object], *, direction: str = "paid", my_share: int | None, user: str
+) -> dict[str, object]:
+    """Build an `untracked_money_added` Notification about all the money of a Transaction."""
+    return notification(
+        "untracked_money_added",
+        {
+            "transaction": item,
+            "amount": item["amount"],
+            "direction": direction,
+            "my_share": my_share,
+        },
+        user=user,
+    )
+
+
 def notification(
     type_name: str, data: dict[str, object], *, user: str | None = None, chat: str | None = None
 ) -> dict[str, object]:
@@ -515,6 +696,7 @@ def problem(
     field_codes: dict[str, str] | None = None,
     *,
     current_version: int | None = None,
+    current_revision: int | None = None,
     limit: str | None = None,
     detail: str | None = None,
 ) -> httpx.Response:
@@ -524,6 +706,8 @@ def problem(
         body["detail"] = detail
     if current_version is not None:
         body["current_version"] = current_version
+    if current_revision is not None:
+        body["current_revision"] = current_revision
     if limit is not None:
         body["limit"] = limit
     if field_codes:
@@ -565,6 +749,10 @@ class Write(NamedTuple):
     member_id: str | None = None
     # The same for a chat.
     chat_id: str | None = None
+    # For a Transaction in the path: its id, the revision of `If-Match`, and the User who asked.
+    transaction_id: str | None = None
+    revision: int | None = None
+    actor_id: str | None = None
     # A Channel call names no actor.
     is_channel_call: bool = False
 
@@ -609,8 +797,13 @@ class FakeBackend:
         self.answer_account_reopen(account("Bank", 0))
         self.answer_default_account(account("Bank", 15000, is_default=True))
         self.answer_transaction(income(account("Bank", 0)))
+        self._reads: dict[str | None, list[Transaction | Refusal]] = {}
+        self._transaction_deletion_error: Refusal | None = None
+        self._edited: Transaction | Refusal | None = None
         self._groups: dict[str, Group] = {}
         self._group_error: Refusal | None = None
+        self.answer_group_balances()
+        self.answer_my_balances()
         self.answer_group_rename(group("Flat 3C"))
         self.answer_new_placeholder("Dad")
         self.answer_member_rename(group_member(ANAS_FLAT_MEMBER_ID, "Ana"))
@@ -715,6 +908,38 @@ class FakeBackend:
         assert response.status_code >= 500
         self._transaction = failure(response)
 
+    def answer_read(self, *responses: httpx.Response, user: str | None = None) -> None:
+        """Answer `getTransaction` with each of these in turn, and with the last one from then on.
+
+        `read_transaction()` makes one. With `user`, a Telegram id, they are for that User alone.
+        """
+        for response in responses:
+            check_response("getTransaction", response)
+        self._reads[user] = [
+            Transaction.model_validate_json(response.content)
+            if response.is_success
+            else failure(response)
+            for response in responses
+        ]
+
+    def answer_edit(self, item: dict[str, object]) -> None:
+        """Answer `replaceTransaction` with this new revision."""
+        response = read_transaction(item)
+        check_response("replaceTransaction", response)
+        self._edited = Transaction.model_validate_json(response.content)
+
+    def refuse_edit(self, response: httpx.Response) -> None:
+        check_response("replaceTransaction", response)
+        self._edited = failure(response)
+
+    def lose_edit_answer(self) -> None:
+        """Let the answer to `replaceTransaction` never arrive."""
+        self._edited = BackendError("the backend didn't answer")
+
+    def refuse_transaction_deletion(self, response: httpx.Response) -> None:
+        check_response("deleteTransaction", response)
+        self._transaction_deletion_error = failure(response)
+
     def answer_directory(
         self, *listed: dict[str, object], more_groups: Sequence[dict[str, object]] = ()
     ) -> None:
@@ -732,6 +957,30 @@ class FakeBackend:
     def refuse_group(self, response: httpx.Response) -> None:
         check_response("getGroup", response)
         self._group_error = failure(response)
+
+    def answer_group_balances(
+        self, *lines: dict[str, object], group_id: str = FLAT_GROUP_ID
+    ) -> None:
+        """Answer `getGroupBalances` for the id of this Group alone.
+
+        `balance_line()` makes a line. Without one, everyone is settled.
+        """
+        response = balances(*lines)
+        check_response("getGroupBalances", response)
+        parsed = GroupBalances.model_validate_json(response.content)
+        self._group_balances: dict[str, list[BalanceLine]] | Refusal = {group_id: parsed.lines}
+
+    def refuse_group_balances(self, response: httpx.Response) -> None:
+        check_response("getGroupBalances", response)
+        self._group_balances = failure(response)
+
+    def answer_my_balances(self, *lines: dict[str, object]) -> None:
+        """Answer `getMyBalances`. `balance_line()` makes a line, which needs its Group."""
+        response = balances(*lines)
+        check_response("getMyBalances", response)
+        self._my_balances: list[MyBalanceLine] | Refusal = MyBalances.model_validate_json(
+            response.content
+        ).lines
 
     def answer_group_rename(self, item: dict[str, object]) -> None:
         """Answer `renameGroup`. `group()` makes the item, with the new name."""
@@ -939,6 +1188,10 @@ class FakeBackend:
         check_response("getDirectory", response)
         self._directory = failure(response)
 
+    def break_directory(self) -> None:
+        """Let the answer to `getDirectory` never arrive."""
+        self._directory = BackendError("the backend didn't answer")
+
     def refuse_time_zone(self, response: httpx.Response) -> None:
         check_response("setTimeZone", response)
         self._time_zone_error = failure(response)
@@ -949,10 +1202,13 @@ class FakeBackend:
         self._new_account = self._updated_account = no_answer
         self._closed_account = self._reopened_account = no_answer
         self._default_account = self._transaction = no_answer
+        self._reads = {None: [no_answer]}
+        self._transaction_deletion_error = self._edited = no_answer
         self._sign_up_error = self._acceptance_error = self._time_zone_error = no_answer
         self._deletion_error = self._membership = no_answer
         self._new_group = self._group_error = self._invite_codes = no_answer
         self._renamed_group = no_answer
+        self._group_balances = self._my_balances = no_answer
         self._new_placeholder = self._renamed_member = no_answer
         self._link_codes = self._link_error = self._unlink_error = no_answer
         self._migration_errors = [no_answer] * 1000
@@ -1079,6 +1335,56 @@ class FakeBackend:
             raise self._transaction
         return self._transaction
 
+    async def get_transaction(self, actor: Actor, transaction_id: Id) -> Transaction:
+        self.calls.append("getTransaction")
+        reads = self._reads.get(actor.channel_user_id) or self._reads[None]
+        read = reads[0] if len(reads) == 1 else reads.pop(0)
+        if isinstance(read, Exception):
+            raise read
+        assert read.root.id == transaction_id
+        return read
+
+    async def replace_transaction(
+        self,
+        actor: Actor,
+        transaction_id: Id,
+        request: TransactionRequest,
+        *,
+        revision: int,
+        idempotency_key: str,
+    ) -> Transaction:
+        self.calls.append("replaceTransaction")
+        self.writes.append(
+            Write(
+                request.model_dump(mode="json", exclude_none=True),
+                idempotency_key,
+                transaction_id=str(transaction_id.root),
+                revision=revision,
+                actor_id=actor.channel_user_id,
+            )
+        )
+        if self._edited is None:
+            raise AssertionError("The test sets no answer for replaceTransaction")
+        if isinstance(self._edited, Exception):
+            raise self._edited
+        return self._edited
+
+    async def delete_transaction(
+        self, actor: Actor, transaction_id: Id, *, revision: int, idempotency_key: str
+    ) -> None:
+        self.calls.append("deleteTransaction")
+        self.writes.append(
+            Write(
+                None,
+                idempotency_key,
+                transaction_id=str(transaction_id.root),
+                revision=revision,
+                actor_id=actor.channel_user_id,
+            )
+        )
+        if self._transaction_deletion_error is not None:
+            raise self._transaction_deletion_error
+
     async def get_chat(self, actor: Actor, chat_id: str) -> ChatLink:
         self.calls.append("getChat")
         assert chat_id == CHAT_ID
@@ -1143,6 +1449,20 @@ class FakeBackend:
         if str(group_id.root) not in self._groups:
             raise failure(problem(404, "not_found"))
         return self._groups[str(group_id.root)]
+
+    async def get_group_balances(self, actor: Actor, group_id: Id) -> list[BalanceLine]:
+        self.calls.append("getGroupBalances")
+        if isinstance(self._group_balances, Exception):
+            raise self._group_balances
+        if str(group_id.root) not in self._group_balances:
+            raise failure(problem(404, "not_found"))
+        return self._group_balances[str(group_id.root)]
+
+    async def get_my_balances(self, actor: Actor) -> list[MyBalanceLine]:
+        self.calls.append("getMyBalances")
+        if isinstance(self._my_balances, Exception):
+            raise self._my_balances
+        return self._my_balances
 
     async def rename_group(
         self, actor: Actor, group_id: Id, *, name: str, idempotency_key: str

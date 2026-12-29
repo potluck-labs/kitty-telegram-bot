@@ -26,14 +26,21 @@ from kitty_bot.notification_loop import NotificationLoop
 from tests.harness.backend import (
     CHAT_ID,
     LEASE_SECONDS,
+    SENT_AT,
     FakeBackend,
     Write,
     chat_linked,
     chat_unlinked,
     group_renamed,
+    loan,
     member_joined,
     notification,
     problem,
+    settlement,
+    shared_expense,
+    transaction_recorded,
+    untracked_money,
+    untracked_money_added,
 )
 from tests.harness.error_tracker import EU_DSN, FakeSentry
 from tests.harness.logs import LogOutput
@@ -231,6 +238,50 @@ async def test_the_end_of_a_group_goes_to_its_chat(
         )
     ]
     assert backend.acks == [(ended["id"], "delivered")]
+
+
+async def test_transaction_recorded_goes_to_each_other_party(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, hand_time: TimeByHand
+) -> None:
+    item = shared_expense("Groceries", {"Ana": 1230, "Ben": 1230, "Cara": 1230}, merchant="Lidl")
+    to_ben, to_cara = (transaction_recorded(item, my_share=1230, user=user) for user in (BEN, CARA))
+    backend.queue_notifications(to_ben, to_cara)
+
+    async with running_loop(bot, backend, hand_time):
+        pass
+
+    text = (
+        "Ana recorded this Transaction. Your Share is €12.30.\n\n"
+        "Expense €36.90 for Groceries at Lidl\n"
+        "Group: Flat 3B\n"
+        "Paid by Ana\n"
+        "€12.30 each: Ana, Ben, Cara\n"
+        "24 Nov 2025"
+    )
+    assert sent(telegram) == [(BEN, text), (CARA, text)]
+    assert backend.acks == [(to_ben["id"], "delivered"), (to_cara["id"], "delivered")]
+
+
+async def test_untracked_money_added_goes_to_the_payer(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, hand_time: TimeByHand
+) -> None:
+    item = shared_expense(
+        "Eating out", {"Ana": 1500, "Ben": 1500}, payer="Ben", paid_from=untracked_money(0)
+    )
+    to_ben = untracked_money_added(item, my_share=1500, user=BEN)
+    backend.queue_notifications(to_ben)
+
+    async with running_loop(bot, backend, hand_time):
+        pass
+
+    assert sent(telegram) == [
+        (
+            BEN,
+            "Ana recorded that you paid €30.00 for Eating out in Flat 3B."
+            " The money came from your Untracked money. Your Share is €15.00.",
+        )
+    ]
+    assert backend.acks == [(to_ben["id"], "delivered")]
 
 
 async def test_an_empty_pull_waits_2_seconds_before_the_next_one(
@@ -961,6 +1012,130 @@ async def test_a_type_of_the_contract_that_the_bot_cannot_write_yet_gets_the_gen
     assert sent(telegram) == [(ANA, GENERIC)]
     assert backend.acks == [(warned["id"], "delivered")]
     assert len(logs.messages("WARNING")) == 1
+
+
+# The other Member recorded each of these, and Ben sees his own side.
+@pytest.mark.parametrize(
+    ("item", "direction", "text"),
+    [
+        pytest.param(
+            loan("Ben", "Ana", recorded_by="Ana"),
+            "paid",
+            "Ana recorded a Loan in Flat 3B. You lent Ana €50.00."
+            " The money came from your Untracked money.",
+            id="paid for a Loan",
+        ),
+        pytest.param(
+            loan("Ana", "Ben"),
+            "received",
+            "Ana recorded a Loan in Flat 3B. Ana lent you €50.00."
+            " The money went to your Untracked money.",
+            id="received from a Loan",
+        ),
+        pytest.param(
+            settlement("Ben", "Ana", recorded_by="Ana"),
+            "paid",
+            "Ana recorded a Settlement in Flat 3B. You paid Ana €50.00 against the Shared balance."
+            " The money came from your Untracked money.",
+            id="paid for a Settlement",
+        ),
+        pytest.param(
+            settlement("Ana", "Ben", balance="loan"),
+            "received",
+            "Ana recorded a Settlement in Flat 3B. Ana paid you €50.00 against the Loan balance."
+            " The money went to your Untracked money.",
+            id="received from a Settlement",
+        ),
+    ],
+)
+async def test_untracked_money_from_another_member_has_its_own_message(
+    item: dict[str, object],
+    direction: str,
+    text: str,
+    bot: Bot,
+    telegram: FakeTelegram,
+    backend: FakeBackend,
+    hand_time: TimeByHand,
+    logs: LogOutput,
+) -> None:
+    added = untracked_money_added(item, direction=direction, my_share=None, user=BEN)
+    backend.queue_notifications(added)
+
+    async with running_loop(bot, backend, hand_time):
+        pass
+
+    assert sent(telegram) == [(BEN, text)]
+    assert backend.acks == [(added["id"], "delivered")]
+    assert logs.getvalue() == ""
+
+
+@pytest.mark.parametrize(
+    ("item", "sides"),
+    [
+        pytest.param(
+            loan("Ana", "Ben"), "Loan €50.00\nGroup: Flat 3B\nLent by Ana to Ben", id="loan"
+        ),
+        pytest.param(
+            settlement("Ana", "Ben"),
+            "Settlement €50.00\nGroup: Flat 3B\nPaid by Ana to Ben\nAgainst the Shared balance",
+            id="settlement",
+        ),
+    ],
+)
+async def test_recorded_money_between_two_members_shows_its_receipt(
+    item: dict[str, object],
+    sides: str,
+    bot: Bot,
+    telegram: FakeTelegram,
+    backend: FakeBackend,
+    hand_time: TimeByHand,
+    logs: LogOutput,
+) -> None:
+    recorded = transaction_recorded(item, my_share=None, user=BEN)
+    backend.queue_notifications(recorded)
+
+    async with running_loop(bot, backend, hand_time):
+        pass
+
+    assert sent(telegram) == [
+        (
+            BEN,
+            f"Ana recorded this Transaction.\n\n{sides}\nYour Account: Untracked money\n"
+            "24 Nov 2025\nAdd your Accounts with /account new.",
+        )
+    ]
+    assert backend.acks == [(recorded["id"], "delivered")]
+    assert logs.getvalue() == ""
+
+
+async def test_a_change_that_has_no_message_yet_leaks_nothing_and_the_next_one_is_still_sent(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, hand_time: TimeByHand, logs: LogOutput
+) -> None:
+    item = settlement("Zeldamina", "Ben", amount=7391846)
+    deleted = notification(
+        "transaction_deleted",
+        {
+            "transaction": item | {"deleted_at": SENT_AT, "can_change": False},
+            "deleted_by": item["payer"],
+        },
+        user=BEN,
+    )
+    following = member_joined("Cara", user=BEN)
+    backend.queue_notifications(deleted, following)
+
+    async with running_loop(bot, backend, hand_time):
+        pass
+
+    assert sent(telegram) == [(BEN, GENERIC), (BEN, "Cara joined Flat 3B")]
+    assert backend.acks == [(deleted["id"], "delivered"), (following["id"], "delivered")]
+    [warning] = logs.lines()
+    assert warning["level"] == "WARNING"
+    assert warning["message"] == (
+        "The bot has no message for a Notification, so it sends a generic one"
+    )
+    assert warning["notification_type"] == "transaction_deleted"
+    in_data = {"Member": "Zeldamina", "Group": "Flat 3B", "amount": "7391846"}
+    assert_holds_no_private_value(logs.getvalue(), in_data)
 
 
 async def test_shutdown_finishes_the_current_send_acks_it_and_pulls_no_more(
