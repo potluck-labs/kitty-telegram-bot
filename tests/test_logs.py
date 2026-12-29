@@ -66,6 +66,8 @@ from tests.harness.backend import (
     read_transaction,
     settlement,
     shared_expense,
+    transaction_deleted,
+    transaction_edited,
     transaction_recorded,
     transfer,
     untracked_money,
@@ -1139,6 +1141,23 @@ NOTIFICATIONS = {
         TO_ZELDA,
         "Bramantius recorded that you paid €83,914.27 for Knoblauch at Quarkhaus in Windmuehle."
         " The money came from your Untracked money. Your Share is €50,000.11.",
+    ),
+    "transaction_edited": (
+        transaction_edited(EXPENSE_OF_ZELDA, EDITED_EXPENSE, edited_by="Bramantius", user=TO_ZELDA),
+        TO_ZELDA,
+        "Bramantius edited this Transaction.\n\n"
+        f"Your Account: was {SOCK['name']}, now {TIN['name']}\n\n"
+        "This is how it is now:\n"
+        f"Expense €83,914.27 for Knoblauch at Quarkhaus from {TIN['name']}\nGroup: Windmuehle\n"
+        "Paid by Zeldamina\n€50,000.11: Zeldamina\n€33,914.16: Bramantius\n24 Nov 2025\n"
+        "Note: geheimer dip",
+    ),
+    "transaction_deleted": (
+        transaction_deleted(LOAN_TO_ZELDA, deleted_by="Bramantius", user=TO_ZELDA),
+        TO_ZELDA,
+        "Bramantius deleted this Transaction.\n\nLoan €83,914.27\nGroup: Windmuehle\n"
+        f"Lent by Bramantius to Zeldamina\nYour Account: {SOCK['name']}\n24 Nov 2025\n"
+        "Note: geheimer dip",
     ),
 }
 
