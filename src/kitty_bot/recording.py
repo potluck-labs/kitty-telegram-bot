@@ -10,7 +10,7 @@ from datetime import datetime
 
 from kitty_bot.backend import BackendError
 from kitty_bot.channel_api.models import Directory, TransactionRequest
-from kitty_bot.command_call import CommandCall
+from kitty_bot.command_call import CommandCall, Reply
 from kitty_bot.drafts import (
     CommandProblemKind,
     DraftProblem,
@@ -18,7 +18,9 @@ from kitty_bot.drafts import (
     IncomeDraft,
     TransferDraft,
 )
+from kitty_bot.group_chats import is_in_group_chat
 from kitty_bot.happened_at import DateProblem, DateProblemKind, read_happened_at
+from kitty_bot.private_line import write_private_line
 from kitty_bot.receipts import write_receipt
 
 logger = logging.getLogger(__name__)
@@ -47,10 +49,13 @@ def problems_in(*found: object) -> list[DraftProblem]:
 
 async def record(
     call: CommandCall[RecordingDraft],
+    directory: Directory,
     request: TransactionRequest,
     replies_by_code: Mapping[str, str],
-) -> str:
+) -> str | Reply:
     """Record the Transaction, and reply with its receipt.
+
+    In a group chat, the receipt shows no Account, and only the sender gets a line about their own.
 
     `replies_by_code` has the reply to each code, of the answer or of a field, that the command
     explains. This adds the replies to `happened_at_in_future` and `note_too_long`. Any other code
@@ -78,4 +83,9 @@ async def record(
         if reply := error.pick_reply(replies_by_code):
             return reply
         raise
-    return write_receipt(transaction)
+    if not is_in_group_chat(call.message):
+        return write_receipt(transaction)
+    return Reply(
+        write_receipt(transaction, for_group_chat=True),
+        private_text=write_private_line(transaction, directory),
+    )

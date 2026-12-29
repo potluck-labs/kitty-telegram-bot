@@ -99,6 +99,7 @@ async def test_the_menu_of_group_chats_lists_only_the_commands_that_work_there(
             ("timezone", "See or change your time zone"),
         ],
         "all_group_chats": [
+            ("expense", "Record money that you spent"),
             ("balance", "See who owes whom"),
             ("group", ABOUT_GROUP),
             ("member", "See the Members of a Group, add a Placeholder Member, or rename a Member"),

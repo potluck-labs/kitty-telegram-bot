@@ -4,6 +4,7 @@ Ana is in her Personal Group, in Flat 3B with Ben and Cara, and in Lisbon trip w
 Default Account is Cash.
 """
 
+import httpx
 import pytest
 from aiogram import Bot
 from aiogram.methods import SendMessage
@@ -291,6 +292,22 @@ async def test_a_shared_expense_with_a_problem_is_not_recorded(
     assert backend.calls == calls
     [reply] = sent(telegram)
     assert reply.text == f"{explanation}{USAGE}"
+
+
+async def test_a_shared_expense_that_the_backend_may_have_recorded_says_to_check_first(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    """No Account of Ana changes here, so only /balance can show her if it was recorded."""
+    backend.break_transaction(httpx.Response(502, text="<html>"))
+
+    await send("/expense 36.90 groceries by:@ben in:flat3b", bot, backend)
+
+    assert backend.calls == ["getDirectory", "createTransaction"]
+    [reply] = sent(telegram)
+    assert reply.text == (
+        "I couldn't confirm that this was recorded."
+        " Check /balance or /account before you send it again."
+    )
 
 
 async def test_a_backend_that_finds_no_side_of_the_sender_gets_the_same_reply(

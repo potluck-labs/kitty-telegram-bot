@@ -145,6 +145,29 @@ def test_the_receipt_of_an_expense_in_a_group(item: dict[str, object], text: str
     assert write_receipt(Transaction.model_validate(item)) == text
 
 
+def test_the_receipt_for_a_group_chat_shows_no_account_and_no_group() -> None:
+    shares = {"Ana": 1230, "Ben": 1230, "Cara": 1230}
+    item = shared_expense(
+        "Groceries", shares, paid_from=BANK, merchant="Lidl", note="for the party"
+    )
+
+    assert write_receipt(Transaction.model_validate(item), for_group_chat=True) == (
+        "Expense €36.90 for Groceries at Lidl\n"
+        "Paid by Ana\n"
+        "€12.30 each: Ana, Ben, Cara\n"
+        "24 Nov 2025\n"
+        "Note: for the party"
+    )
+
+
+@pytest.mark.parametrize("item", [income(BANK), transfer(BANK, CASH)], ids=["income", "transfer"])
+def test_a_kind_that_is_all_about_accounts_has_no_receipt_for_a_group_chat(
+    item: dict[str, object],
+) -> None:
+    with pytest.raises(NotImplementedError):
+        write_receipt(Transaction.model_validate(item), for_group_chat=True)
+
+
 def test_a_merchant_of_200_characters_is_not_shortened() -> None:
     merchant = "x" * 200
 

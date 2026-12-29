@@ -1,5 +1,9 @@
-"""Finds the Group that a command such as `/group` is about, and the Group of a group chat."""
+"""Finds the Group of a command, in the private chat and in a group chat.
 
+A command such as `/group` is about a Group. One such as `/expense` records in a Group.
+"""
+
+from collections.abc import Iterable
 from typing import Any, NamedTuple
 
 from kitty_bot.backend import Actor, BackendClient, BackendError
@@ -7,7 +11,12 @@ from kitty_bot.channel_api.models import Directory, DirectoryGroup, GroupRef
 from kitty_bot.command_call import CommandCall
 from kitty_bot.drafts import DraftProblem
 from kitty_bot.group_chats import is_in_group_chat
-from kitty_bot.resolver import check_linked_group, choose_group_to_manage, own_group
+from kitty_bot.resolver import (
+    check_linked_group,
+    choose_group,
+    choose_group_to_manage,
+    own_group,
+)
 
 NOT_A_MEMBER = "You aren't a Member of this Group. Ask a Member for the Join button."
 
@@ -17,6 +26,31 @@ class GroupOfChat(NamedTuple):
 
     directory: Directory
     group: DirectoryGroup
+
+
+class GroupToRecordIn(NamedTuple):
+    """The Group that a command records in, or the problem with it, and the sender's directory."""
+
+    directory: Directory
+    group: DirectoryGroup | DraftProblem
+
+
+async def find_group_to_record_in(
+    call: CommandCall[Any], name: str | None, members: Iterable[str]
+) -> GroupToRecordIn | str:
+    """Find the Group that the command records in, or give the reply if its chat has none.
+
+    `name` is what `in:` names. `members` has each Member that the command names, as typed. They
+    choose the Group in the private chat, and a group chat records only for the one it is linked to.
+    """
+    if is_in_group_chat(call.message):
+        found = await find_group_of_chat(call)
+        if isinstance(found, str):
+            return found
+        linked = check_linked_group(found.directory, found.group, name)
+        return GroupToRecordIn(found.directory, linked)
+    directory = await call.backend.get_directory(call.actor)
+    return GroupToRecordIn(directory, choose_group(directory, name, members))
 
 
 async def find_group_to_manage(call: CommandCall[Any], name: str | None) -> DirectoryGroup | str:

@@ -164,11 +164,25 @@ def sent(telegram: FakeTelegram) -> list[SendMessage]:
 def sent_to_group(telegram: FakeTelegram, chat: dict[str, Any] = TELEGRAM_GROUP) -> SendMessage:
     """The one thing the bot did: a reply to the message in this group chat."""
     [reply] = telegram.calls
-    assert isinstance(reply, SendMessage)
-    assert reply.chat_id == chat["id"]
-    assert reply.reply_parameters is not None
-    assert reply.reply_parameters.message_id == 7
-    return reply
+    return _as_reply_in(chat, reply)
+
+
+def sent_to_group_and_sender(
+    telegram: FakeTelegram, sender: dict[str, Any] = ANA
+) -> tuple[SendMessage, SendMessage]:
+    """The two things the bot did: a reply in the group chat, and then a private message."""
+    reply, private = telegram.calls
+    assert isinstance(private, SendMessage)
+    assert private.chat_id == sender["id"]
+    return _as_reply_in(TELEGRAM_GROUP, reply), private
+
+
+def _as_reply_in(chat: dict[str, Any], call: object) -> SendMessage:
+    assert isinstance(call, SendMessage)
+    assert call.chat_id == chat["id"]
+    assert call.reply_parameters is not None
+    assert call.reply_parameters.message_id == 7
+    return call
 
 
 def assert_points_to_private_chat(reply: SendMessage) -> None:

@@ -57,7 +57,10 @@ def _is_open(account: DirectoryAccount) -> bool:
 
 
 def closed_account_problem(account: DirectoryAccount, name: str) -> DraftProblem:
-    """Give the problem of a Closed Account that a command names. `name` is what was typed."""
+    """Give the problem of a Closed Account that a command uses.
+
+    `name` is what was typed. It is empty if the command uses the Default Account without a name.
+    """
     return DraftProblem(
         kind=NameProblemKind.CLOSED_ACCOUNT, input=name, candidates=_names([account])
     )
@@ -191,7 +194,13 @@ def _find_account(
     if match_key(name) == UNTRACKED_KEY or _by_key(name, untracked):
         return untracked_money_problem(directory, name, can_use=can_use)
     matches = _by_key_or_prefix(name, accounts)
-    return _only_one(name, matches, accounts, NameProblemKind.UNKNOWN_ACCOUNT)
+    return _only_one(
+        name,
+        matches,
+        accounts,
+        NameProblemKind.UNKNOWN_ACCOUNT,
+        several=NameProblemKind.SEVERAL_ACCOUNTS,
+    )
 
 
 def is_me(typed: str) -> bool:
@@ -226,14 +235,17 @@ def _by_key_or_prefix[T: _Named](typed: str, items: Sequence[T]) -> list[T]:
 
 
 def _only_one[T: _Named](
-    typed: str, matches: Sequence[T], items: Iterable[T], unknown: NameProblemKind
+    typed: str,
+    matches: Sequence[T],
+    items: Iterable[T],
+    unknown: NameProblemKind,
+    *,
+    several: NameProblemKind = NameProblemKind.SEVERAL_MATCHES,
 ) -> T | DraftProblem:
     if not matches:
         return _unknown(typed, items, unknown)
     if len(matches) > 1:
-        return DraftProblem(
-            kind=NameProblemKind.SEVERAL_MATCHES, input=typed, candidates=_names(matches)
-        )
+        return DraftProblem(kind=several, input=typed, candidates=_names(matches))
     return matches[0]
 
 

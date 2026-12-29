@@ -26,26 +26,35 @@ _MOST_MERCHANT_UNITS = 200
 _PERSONAL_GROUP = "Personal"
 
 
-def write_receipt(transaction: Transaction, *, most_units: int = MOST_MESSAGE_UNITS) -> str:
+def write_receipt(
+    transaction: Transaction,
+    *,
+    for_group_chat: bool = False,
+    most_units: int = MOST_MESSAGE_UNITS,
+) -> str:
     """Write what was recorded, from the answer of the backend and not from the command.
 
-    This is the form for a private chat, because it names the reader's own Account. The list of
-    Shares is cut to keep the receipt within `most_units`, so a message with more text sets less.
+    The form for a private chat names the reader's own Account. Everyone in a group chat reads the
+    other form, so it shows no Account. It leaves out the Group too, because the chat has only one.
+    The list of Shares is cut to keep the receipt within `most_units`, so a message with more text
+    sets less.
     """
     hints: list[str] = []
     shares: Sequence[Share] = ()
     match transaction.root:
         case ExpenseTransaction() as expense:
-            account = _own_account(expense)
+            account = None if for_group_chat else _own_account(expense)
             lines = [_expense(expense, account)]
             if expense.group.name != _PERSONAL_GROUP:
-                lines += [f"Group: {expense.group.name}", f"Paid by {expense.payer.name}"]
+                if not for_group_chat:
+                    lines.append(f"Group: {expense.group.name}")
+                lines.append(f"Paid by {expense.payer.name}")
                 shares = expense.shares
             if account and account.is_untracked:
                 hints.append(FROM_UNTRACKED)
-        case IncomeTransaction() as income:
+        case IncomeTransaction() as income if not for_group_chat:
             lines = _income(income)
-        case TransferTransaction() as transfer:
+        case TransferTransaction() as transfer if not for_group_chat:
             lines = _transfer(transfer)
         case other:
             raise NotImplementedError(f"no receipt for the kind {other.kind}")

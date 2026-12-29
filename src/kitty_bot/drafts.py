@@ -54,9 +54,12 @@ class NameProblemKind(StrEnum):
     UNKNOWN_MEMBER = "unknown_member"
     UNKNOWN_TIME_ZONE = "unknown_time_zone"
     SEVERAL_MATCHES = "several_matches"
+    # Like `SEVERAL_MATCHES`, for Accounts. In a group chat, the reply must not name them.
+    SEVERAL_ACCOUNTS = "several_accounts"
     # The candidates are the Accounts that the command could name instead.
     UNTRACKED_MONEY = "untracked_money"
-    # The only candidate is the Closed Account.
+    # The only candidate is the Closed Account. The input is empty when the command names none, so
+    # that it uses the Default Account.
     CLOSED_ACCOUNT = "closed_account"
     # The input is the Members that the command names, and the candidates are Groups.
     NO_GROUP_HAS_ALL = "no_group_has_all"
