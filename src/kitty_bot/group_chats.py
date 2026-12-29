@@ -4,7 +4,7 @@
   `/start` shows the notice. The bot never posts the notice or an "I agree" button in a group chat.
   The error handlers here come before the ones for the private chat (see sign_up.py and
   privacy_notice.py).
-- The first handler drops a message that no person sent, such as one from an anonymous admin.
+- The first handler drops a command that no person sent, such as one from an anonymous admin.
 """
 
 from aiogram import Bot, Router

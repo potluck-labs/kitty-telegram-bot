@@ -16,7 +16,7 @@ uv run --env-file .env kitty-bot
 | `TELEGRAM_BOT_TOKEN` | The bot token from BotFather. Privacy mode must be on, or the bot refuses to start (ADR 0008). |
 | `CHANNEL_API_KEY` | The key that tells the backend which Channel calls. |
 | `BACKEND_URL` | The backend with its port, such as `http://backend:<port>`. |
-| `ALLOWED_USERS` | Comma-separated Telegram user ids. The bot ignores everyone else. Empty or missing allows no one. |
+| `ALLOWED_USERS` | Comma-separated Telegram user ids. The bot ignores everyone else, except when Telegram reports that a group chat became a supergroup. Empty or missing allows no one. |
 | `SENTRY_DSN` | Optional. The DSN of the bot's Sentry project, which must be in the EU data region (`.ingest.de.sentry.io`). Empty or missing reports no crashes. |
 
 Each setting can also be a file in `/run/secrets`, named like `channel_api_key`. An environment variable wins over a file.

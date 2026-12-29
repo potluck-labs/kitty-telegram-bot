@@ -46,6 +46,15 @@ def message(
     return raw if sender is None else raw | {"from": sender}
 
 
+def service_message(
+    sender: dict[str, Any], chat: dict[str, Any], **fields: object
+) -> dict[str, Any]:
+    """Build a message that Telegram writes itself, such as about a migration. It has no text."""
+    raw = message(sender, chat) | fields
+    del raw["text"]
+    return raw
+
+
 def tap(data: str | None, sender: dict[str, Any] = ANA) -> Update:
     """Build the update of a tap on a button in the sender's private chat."""
     query = {

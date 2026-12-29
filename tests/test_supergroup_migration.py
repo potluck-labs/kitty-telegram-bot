@@ -11,21 +11,13 @@ from kitty_bot.dispatcher import build_dispatcher
 from tests.harness.backend import FakeBackend, Write, problem
 from tests.harness.logs import LogOutput
 from tests.harness.telegram import FakeTelegram
-from tests.harness.updates import BEN, GROUP_ANONYMOUS_BOT, assert_no_trace, message
+from tests.harness.updates import BEN, GROUP_ANONYMOUS_BOT, assert_no_trace, service_message
 
 pytestmark = pytest.mark.usefixtures("started_bot")
 
 OLD_ID, NEW_ID = -735100200, -1007351002003
 OLD_CHAT = {"id": OLD_ID, "type": "group", "title": "Flat 3B"}
 NEW_CHAT = {"id": NEW_ID, "type": "supergroup", "title": "Flat 3B"}
-
-
-def service_message(
-    sender: dict[str, Any], chat: dict[str, Any], **fields: object
-) -> dict[str, Any]:
-    raw = message(sender, chat) | fields
-    del raw["text"]
-    return raw
 
 
 # Telegram sends this one first.
