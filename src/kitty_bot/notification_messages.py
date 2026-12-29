@@ -17,6 +17,7 @@ from kitty_bot.channel_api.models import (
     NotificationGroupRenamed,
     NotificationMemberJoined,
     NotificationTransactionDeleted,
+    NotificationTransactionEdited,
     NotificationTransactionRecorded,
     NotificationUntrackedMoneyAdded,
     Reason,
@@ -25,10 +26,16 @@ from kitty_bot.channel_api.models import (
 )
 from kitty_bot.receipts import name_balance, spent_on, write_receipt
 from kitty_bot.transaction_buttons import receipt_buttons
+from kitty_bot.transaction_changes import write_changes
 from kitty_bot.transactions import own_account
 from kitty_bot.utf16 import MOST_MESSAGE_UNITS
 
 GENERIC_MESSAGE = "Something happened in Kitty that I can't show you yet."
+
+# The rest of the longest message about an edit takes at most about 1640 units: the start, a
+# receipt with no room for its Shares, and two Closed Accounts. Without the Shares, all changes
+# together take at most about 2040.
+_MOST_CHANGES_UNITS = 2400
 
 
 @dataclass(frozen=True, repr=False)
@@ -46,6 +53,8 @@ def write_message(content: Notification) -> NotificationMessage | None:
             return _transaction_recorded(recorded)
         case NotificationUntrackedMoneyAdded() as added:
             return _untracked_money_added(added)
+        case NotificationTransactionEdited() as edited:
+            return _transaction_edited(edited)
         case NotificationTransactionDeleted() as deleted:
             return _transaction_deleted(deleted)
         case _:
@@ -93,8 +102,7 @@ def _transaction_recorded(
     if recorder is None:
         return None  # An Income or a Transfer. Only its owner may record one.
     start = f"{recorder.name} recorded this Transaction.{_my_share(data.my_share)}\n\n"
-    receipt = write_receipt(data.transaction, most_units=MOST_MESSAGE_UNITS - sizeof(start))
-    return NotificationMessage(start + receipt, _buttons(data.transaction))
+    return NotificationMessage(_around_receipt(start, data.transaction), _buttons(data.transaction))
 
 
 def _untracked_money_added(
@@ -133,13 +141,35 @@ def _untracked_money_added(
     return NotificationMessage(text, _buttons(data.transaction))
 
 
+def _transaction_edited(notification: NotificationTransactionEdited) -> NotificationMessage:
+    """Write who edited a Transaction and what changed, and then the receipt as it is now."""
+    data = notification.data
+    start = f"{data.edited_by.name} edited this Transaction."
+    changes = write_changes(data.previous, data.current, most_units=_MOST_CHANGES_UNITS)
+    if changes:
+        start += f"\n\n{changes}\n\nThis is how it is now:\n"
+    else:
+        # Such as another Account of someone else, which the recipient must not read about.
+        start += " Nothing that you can see has changed.\n\n"
+    return NotificationMessage(
+        _around_receipt(start, data.current, _closed_accounts(data.current, data.previous)),
+        _buttons(data.current),
+    )
+
+
 def _transaction_deleted(notification: NotificationTransactionDeleted) -> NotificationMessage:
     """Write who deleted a Transaction, and what it was. Nothing is left to change."""
     data = notification.data
     start = f"{data.deleted_by.name} deleted this Transaction.\n\n"
-    end = _closed_accounts(data.transaction)
+    return NotificationMessage(
+        _around_receipt(start, data.transaction, _closed_accounts(data.transaction))
+    )
+
+
+def _around_receipt(start: str, transaction: Transaction, end: str = "") -> str:
+    """Write a message with a receipt, which gets the room that the rest leaves."""
     room = MOST_MESSAGE_UNITS - sizeof(start) - sizeof(end)
-    return NotificationMessage(start + write_receipt(data.transaction, most_units=room) + end)
+    return start + write_receipt(transaction, most_units=room) + end
 
 
 def _closed_accounts(*revisions: Transaction) -> str:

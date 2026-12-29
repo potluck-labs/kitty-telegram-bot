@@ -12,6 +12,7 @@ from tests.harness.backend import (
     settlement,
     shared_expense,
     transaction_deleted,
+    transaction_edited,
     transaction_recorded,
     untracked_money,
     untracked_money_added,
@@ -221,6 +222,247 @@ def test_the_longest_transaction_deleted_fits_in_one_message() -> None:
 
     assert 4096 - 146 < sizeof(message) <= 4096
     assert message.startswith(f"{LONGEST_NAMES[1]} deleted this Transaction.\n\nExpense ")
-    assert message.endswith(
-        f"\nNote: {EMOJI * 200}\n\nYour Account {LONGEST_ACCOUNT} is closed."
+    assert message.endswith(f"\nNote: {EMOJI * 200}\n\nYour Account {LONGEST_ACCOUNT} is closed.")
+
+
+def test_transaction_edited_says_what_changed_and_that_the_account_is_closed() -> None:
+    previous = shared_expense("Groceries", {"Ana": 1845, "Ben": 1845}, paid_from=REVOLUT)
+    current = shared_expense("Groceries", {"Ana": 2000, "Ben": 2000}, paid_from=REVOLUT)
+
+    message = message_of(transaction_edited(previous, current, edited_by="Ben", user=ANA))
+
+    assert message == (
+        "Ben edited this Transaction.\n\n"
+        "Amount: was €36.90, now €40.00\n"
+        "Share of Ana, Ben: was €18.45 each, now €20.00 each\n\n"
+        "This is how it is now:\n"
+        "Expense €40.00 for Groceries from Revolut (closed)\nGroup: Flat 3B\nPaid by Ana\n"
+        "€20.00 each: Ana, Ben\n24 Nov 2025\n\n"
+        "Your Account Revolut is closed."
     )
+
+
+def changes_in(message: str) -> list[str]:
+    """The lines that say what changed."""
+    start, changes, _ = message.split("\n\n", 2)
+    assert start == "Ben edited this Transaction."
+    return changes.split("\n")
+
+
+# Ana is the recipient, and neither side is hers unless the item says so.
+HALVES = {"Ana": 1845, "Ben": 1845}
+GROCERIES = shared_expense("Groceries", HALVES, merchant="Lidl", note="for the party")
+LOAN = loan("Ana", "Ben", own_account=CASH)
+SETTLEMENT = settlement("Ana", "Ben", own_account=CASH)
+
+
+@pytest.mark.parametrize(
+    ("previous", "current", "changes"),
+    [
+        pytest.param(
+            GROCERIES,
+            shared_expense("Eating out", HALVES, merchant="Lidl", note="for the party"),
+            ["Category: was Groceries, now Eating out"],
+            id="category",
+        ),
+        pytest.param(
+            GROCERIES,
+            GROCERIES | {"merchant": "Rewe"},
+            ["Merchant: was Lidl, now Rewe"],
+            id="merchant",
+        ),
+        pytest.param(
+            GROCERIES,
+            GROCERIES | {"merchant": None},
+            ["Merchant: was Lidl, now none"],
+            id="merchant taken away",
+        ),
+        pytest.param(
+            GROCERIES,
+            GROCERIES | {"note": "for Cara"},
+            ['Note: was "for the party", now "for Cara"'],
+            id="note",
+        ),
+        pytest.param(
+            GROCERIES | {"note": None},
+            GROCERIES,
+            ['Note: was none, now "for the party"'],
+            id="new note",
+        ),
+        pytest.param(
+            GROCERIES,
+            GROCERIES | {"happened_on": "2025-11-20"},
+            ["Date: was 24 Nov 2025, now 20 Nov 2025"],
+            id="date",
+        ),
+        pytest.param(
+            shared_expense("Groceries", HALVES, paid_from=CASH),
+            shared_expense("Groceries", HALVES, payer="Ben"),
+            ["Paid by: was Ana, now Ben", "Your Account: was Cash, now none"],
+            id="payer",
+        ),
+        pytest.param(
+            GROCERIES,
+            shared_expense(
+                "Groceries", {"Ana": 1000, "Ben": 2690}, merchant="Lidl", note="for the party"
+            ),
+            ["Share of Ana: was €18.45, now €10.00", "Share of Ben: was €18.45, now €26.90"],
+            id="split",
+        ),
+        pytest.param(
+            shared_expense("Groceries", {"Ben": 1230, "Ana": 1230, "Cara": 1230}),
+            shared_expense("Groceries", {"Ben": 1845, "Dan": 1845}),
+            [
+                "Share of Ana, Cara: was €12.30 each, now none",
+                "Share of Dan: was none, now €18.45",
+                "Share of Ben: was €12.30, now €18.45",
+            ],
+            id="recipient taken out of the Split",
+        ),
+        pytest.param(
+            GROCERIES,
+            shared_expense("Eating out", {"Ana": 2000, "Ben": 2000}, note="for the party"),
+            [
+                "Amount: was €36.90, now €40.00",
+                "Category: was Groceries, now Eating out",
+                "Merchant: was Lidl, now none",
+                "Share of Ana, Ben: was €18.45 each, now €20.00 each",
+            ],
+            id="several changes at once",
+        ),
+        pytest.param(
+            LOAN,
+            LOAN | {"amount": 4000},
+            ["Amount: was €50.00, now €40.00"],
+            id="amount of a Loan",
+        ),
+        pytest.param(
+            LOAN,
+            loan("Ana", "Cara", own_account=CASH),
+            ["Lent to: was Ben, now Cara"],
+            id="borrower",
+        ),
+        pytest.param(
+            LOAN,
+            loan("Cara", "Ben") | {"my_account": None},
+            ["Lent by: was Ana, now Cara", "Your Account: was Cash, now none"],
+            id="lender",
+        ),
+        pytest.param(
+            SETTLEMENT,
+            settlement("Ana", "Ben", balance="loan", own_account=CASH),
+            ["Against: was the Shared balance, now the Loan balance"],
+            id="balance",
+        ),
+        pytest.param(
+            SETTLEMENT,
+            settlement("Ana", "Cara", own_account=CASH),
+            ["Paid to: was Ben, now Cara"],
+            id="payee",
+        ),
+        pytest.param(
+            SETTLEMENT,
+            settlement("Cara", "Ben") | {"my_account": None},
+            ["Paid by: was Ana, now Cara", "Your Account: was Cash, now none"],
+            id="payer of a Settlement",
+        ),
+    ],
+)
+def test_transaction_edited_says_each_change_with_the_old_and_the_new_value(
+    previous: dict[str, object], current: dict[str, object], changes: list[str]
+) -> None:
+    message = message_of(transaction_edited(previous, current, edited_by="Ben", user=ANA))
+
+    assert changes_in(message) == changes
+
+
+def test_transaction_edited_says_that_a_closed_account_that_no_longer_pays_is_closed() -> None:
+    """The money came back to Revolut, so its balance isn't zero any more."""
+    previous = shared_expense("Groceries", HALVES, paid_from=REVOLUT)
+    current = shared_expense("Groceries", HALVES, payer="Ben")
+
+    message = message_of(transaction_edited(previous, current, edited_by="Ben", user=ANA))
+
+    assert changes_in(message) == [
+        "Paid by: was Ana, now Ben",
+        "Your Account: was Revolut, now none",
+    ]
+    assert message.endswith("\n24 Nov 2025\n\nYour Account Revolut is closed.")
+
+
+@pytest.mark.parametrize(
+    "current",
+    [
+        pytest.param(GROCERIES, id="only an Account of someone else"),
+        pytest.param(
+            GROCERIES | {"happened_at": "2025-11-24T09:00:00Z"}, id="another time on the same day"
+        ),
+        pytest.param(GROCERIES | {"can_change": False}, id="rights"),
+    ],
+)
+def test_transaction_edited_says_that_nothing_visible_changed(current: dict[str, object]) -> None:
+    message = message_of(transaction_edited(GROCERIES, current, edited_by="Ben", user=ANA))
+
+    assert message == (
+        "Ben edited this Transaction. Nothing that you can see has changed.\n\n"
+        "Expense €36.90 for Groceries at Lidl\nGroup: Flat 3B\nPaid by Ana\n"
+        "€18.45 each: Ana, Ben\n24 Nov 2025\nNote: for the party"
+    )
+
+
+def test_the_longest_transaction_edited_fits_in_one_message() -> None:
+    previous = longest_expense() | {"my_account": CLOSED_WITH_LONGEST_NAME}
+    other_letter = "\N{MATHEMATICAL BOLD SMALL B}"
+    other_emoji = "\N{PARTY POPPER}"
+    # Every value changes, and each is as long as it can be. The first Member loses the Share.
+    current = shared_expense(
+        other_letter * 32,
+        {name: 1_800_000_000 + place for place, name in enumerate(LONGEST_NAMES) if place},
+        payer=LONGEST_NAMES[2],
+        paid_from=REVOLUT,
+        group_name=WIDE * 64,
+        merchant=other_emoji * 2048,
+        note=other_emoji * 200,
+    ) | {
+        "happened_on": "2025-11-20",
+        "my_account": CLOSED_WITH_LONGEST_NAME
+        | {"id": "01890a5d-ac96-774b-bcce-b302099a8072", "name": f"{WIDE * 63}B"},
+    }
+
+    message = message_of(
+        transaction_edited(previous, current, edited_by=LONGEST_NAMES[1], user=ANA)
+    )
+
+    assert sizeof(message) <= 4096
+    assert message.startswith(
+        f"{LONGEST_NAMES[1]} edited this Transaction.\n\n"
+        "Amount: was €950,000,012.25, now €882,000,012.25\n"
+    )
+    assert (
+        f"\nShare of {LONGEST_NAMES[0]}: was €19,000,000.00, now none\n"
+        f"Share of {LONGEST_NAMES[1]}: was €19,000,000.01, now €18,000,000.01\nand 48 more\n"
+    ) in message
+    assert "\nand 49 more\n20 Nov 2025\n" in message
+    assert message.endswith(
+        f"\n\nYour Account {WIDE * 63}B is closed.\n\nYour Account {LONGEST_ACCOUNT} is closed."
+    )
+
+
+def test_a_new_amount_with_the_longest_names_fits_in_one_message() -> None:
+    previous = longest_expense() | {"merchant": None, "note": None}
+    current = shared_expense(
+        WIDE * 32,
+        {name: 1_800_000_000 + place for place, name in enumerate(LONGEST_NAMES)},
+        payer=LONGEST_NAMES[1],
+        group_name=WIDE * 64,
+    )
+
+    message = message_of(transaction_edited(previous, current, edited_by="Ben", user=ANA))
+
+    # One more Share has 126 code units for the name, and its line has at most 50 others.
+    assert 4096 - 176 < sizeof(message) <= 4096
+    assert changes_in(message)[:2] == [
+        "Amount: was €950,000,012.25, now €900,000,012.25",
+        f"Share of {LONGEST_NAMES[0]}: was €19,000,000.00, now €18,000,000.00",
+    ]
+    assert message.endswith(" more\n24 Nov 2025")
