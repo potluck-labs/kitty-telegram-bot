@@ -9,7 +9,7 @@ error handlers that answer a command (see sign_up.py, privacy_notice.py, and gro
 """
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 
 from aiogram import Bot
@@ -134,12 +134,16 @@ class Press:
 
 
 def read_press(
-    query: CallbackQuery, callback_data: TransactionButton, bot: Bot, backend: BackendClient
+    query: CallbackQuery,
+    callback_data: TransactionButton,
+    bot: Bot,
+    backend: BackendClient,
+    wait: Callable[[float], Awaitable[None]],
 ) -> dict[str, Press]:
     """Read a press into the argument `press`, after the filter of the button."""
     if query.message is None:
         # Only a message that a bot sent in inline mode has none, and this bot sends no such ones.
         return {}
     chat = query.message.chat
-    message = ReceiptMessage(bot, chat.id, query.message.message_id, is_group_chat(chat))
+    message = ReceiptMessage(bot, chat.id, query.message.message_id, is_group_chat(chat), wait)
     return {"press": Press(query, callback_data, message, backend)}

@@ -56,6 +56,10 @@ HINT = (
     " Copy the command, change it, and send it."
 )
 NOT_CONFIRMED = "I couldn't confirm that this edit was saved."
+SAVED_BUT_NOT_SHOWN = (
+    "Your edit was saved, but Telegram didn't let me change the receipt."
+    " Tap a button on the receipt to see the Transaction as it is now."
+)
 CHANGED_SINCE = (
     "This Transaction has changed since you tapped Edit, so your edit wasn't saved."
     " Tap Edit again to change it. This is how it is now:"
@@ -113,10 +117,15 @@ async def answer_edit(
     event_from_user: User,
     backend: BackendClient,
     clock: Callable[[], datetime],
+    wait: Callable[[float], Awaitable[None]],
 ) -> None:
     """Change the receipt to the new revision, or say why nothing changed."""
     call = await build_call(message, draft, command, chat, bot, event_from_user, backend, clock)
-    save = partial(_save, sent=command, chat=chat, commands=commands, reference=reference)
+    in_group_chat = is_in_group_chat(message)
+    receipt = ReceiptMessage(bot, reference.chat_id, reference.message_id, in_group_chat, wait)
+    save = partial(
+        _save, sent=command, chat=chat, commands=commands, reference=reference, receipt=receipt
+    )
     await send_reply(call, await run_handler(save, call))
 
 
@@ -140,6 +149,7 @@ async def _save(
     chat: Chats,
     commands: Iterable[Command],
     reference: EditReference,
+    receipt: ReceiptMessage,
 ) -> str | Reply | None:
     """Save the edit and change the receipt. Give a reply only if something is in the way."""
     try:
@@ -159,8 +169,6 @@ async def _save(
     ready = await kind.read(call, before.root)
     if isinstance(ready, str):
         return ready
-    in_group_chat = is_in_group_chat(call.message)
-    receipt = ReceiptMessage(call.bot, reference.chat_id, reference.message_id, in_group_chat)
     try:
         # The backend checks the revision, so a retry of this update gets the same answer again.
         after = await call.backend.replace_transaction(
@@ -174,8 +182,10 @@ async def _save(
         if error.code in ("revision_conflict", "transaction_deleted"):
             return await _show_current(call, reference, receipt)
         return await _explain_failure(call, error, ready)
-    await receipt.show_receipt(after)
-    if in_group_chat and _own_account_id(after) != _own_account_id(before):
+    if not await receipt.show_receipt(after):
+        # The limits of a group chat don't count for the private chat.
+        await send_privately(call, SAVED_BUT_NOT_SHOWN)
+    if receipt.in_group_chat and _own_account_id(after) != _own_account_id(before):
         private_line = write_private_line(after, ready.directory)
         if private_line is not None:
             await send_privately(call, private_line)

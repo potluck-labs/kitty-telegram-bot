@@ -40,7 +40,8 @@ from tests.harness.backend import (
     untracked_money,
 )
 from tests.harness.logs import LogOutput
-from tests.harness.telegram import FakeTelegram, buttons
+from tests.harness.telegram import FakeTelegram, buttons, rate_limited
+from tests.harness.time import FakeTime
 from tests.harness.updates import (
     ANA,
     BEN,
@@ -117,9 +118,12 @@ def receipt_buttons(revision: int = 1) -> list[tuple[str, str | None]]:
     ]
 
 
-async def feed(update: Update, bot: Bot, backend: FakeBackend) -> None:
+async def feed(
+    update: Update, bot: Bot, backend: FakeBackend, time: FakeTime | None = None
+) -> None:
     """Feed an update to a bot that has Ana, Ben, and Cara on its allowlist."""
-    dispatcher = build_dispatcher(frozenset({5550001, 5550002, 5550003}), backend)
+    wait = (time or FakeTime()).wait
+    dispatcher = build_dispatcher(frozenset({5550001, 5550002, 5550003}), backend, wait=wait)
     await dispatcher.feed_update(bot, update)
 
 
@@ -128,9 +132,10 @@ async def press(
     backend: FakeBackend,
     chat: dict[str, Any] = TELEGRAM_GROUP,
     sender: dict[str, Any] = FROM_BEN,
+    time: FakeTime | None = None,
 ) -> None:
     """Tap Edit under the receipt, which is message 7 of the chat."""
-    await feed(tap(EDIT, sender, chat, query_id="99"), bot, backend)
+    await feed(tap(EDIT, sender, chat, query_id="99"), bot, backend, time)
 
 
 def asked(telegram: FakeTelegram, chat: dict[str, Any] = TELEGRAM_GROUP) -> SendMessage:
@@ -463,13 +468,14 @@ async def reply(
     chat: dict[str, Any] = TELEGRAM_GROUP,
     sender: dict[str, Any] = FROM_BEN,
     to: dict[str, Any] | None = None,
+    time: FakeTime | None = None,
 ) -> None:
     """Reply with a text, or with other content such as a photo."""
     fields = {"text": content} if isinstance(content, str) else content
     raw = message(sender, chat) | {"message_id": REPLY_ID}
     del raw["text"]
     raw |= fields | {"reply_to_message": to or question_message()}
-    await feed(Update.model_validate({"update_id": 1, "message": raw}), bot, backend)
+    await feed(Update.model_validate({"update_id": 1, "message": raw}), bot, backend, time)
 
 
 def changed_receipt(telegram: FakeTelegram, chat: dict[str, Any] = TELEGRAM_GROUP) -> str:
@@ -1154,6 +1160,86 @@ async def test_a_receipt_that_telegram_cannot_change_gets_a_new_message(
     assert isinstance(receipt, SendMessage)
     assert (receipt.chat_id, receipt.text) == (chat["id"], EDITED_RECEIPT)
     assert buttons(receipt) == receipt_buttons(revision=2)
+
+
+async def test_the_receipt_changes_after_the_wait_that_telegram_asks_for(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, time: FakeTime, logs: LogOutput
+) -> None:
+    backend.answer_read(read_transaction(GROCERIES_FOR_BEN))
+    backend.answer_edit(EDITED_FOR_BEN)
+    telegram.fail_next(EditMessageText, rate_limited(20), rate_limited(40))
+
+    await reply(NEW_COMMAND, bot, backend, time=time)
+
+    assert time.now == 60
+    assert [type(call) for call in telegram.calls] == [EditMessageText] * 3
+    del telegram.calls[:2]
+    assert changed_receipt(telegram) == EDITED_RECEIPT
+    assert logs.getvalue() == ""
+
+
+async def test_the_new_message_for_a_receipt_waits_for_telegram_too(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, time: FakeTime
+) -> None:
+    backend.answer_read(read_transaction(GROCERIES_FOR_BEN))
+    backend.answer_edit(EDITED_FOR_BEN)
+    telegram.refuse(EditMessageText, "Bad Request: message can't be edited")
+    telegram.fail_next(SendMessage, rate_limited(20))
+
+    await reply(NEW_COMMAND, bot, backend, time=time)
+
+    assert time.now == 20
+    receipts = [call for call in telegram.calls if isinstance(call, SendMessage)]
+    assert [receipt.text for receipt in receipts] == [EDITED_RECEIPT] * 2
+
+
+@pytest.mark.parametrize(
+    ("limits", "waited"),
+    [
+        pytest.param([61], 0, id="one long wait"),
+        pytest.param([40, 21], 40, id="two waits that are too long together"),
+        pytest.param([1, 1, 1], 2, id="too many tries"),
+    ],
+)
+async def test_the_sender_hears_that_the_edit_was_saved_if_the_receipt_cannot_change_soon(
+    limits: list[int],
+    waited: int,
+    bot: Bot,
+    telegram: FakeTelegram,
+    backend: FakeBackend,
+    time: FakeTime,
+    logs: LogOutput,
+) -> None:
+    backend.answer_read(read_transaction(GROCERIES_FOR_BEN))
+    backend.answer_edit(EDITED_FOR_BEN)
+    telegram.fail_next(EditMessageText, *(rate_limited(seconds) for seconds in limits))
+
+    await reply(NEW_COMMAND, bot, backend, time=time)
+
+    assert time.now == waited
+    *changes, private = telegram.calls
+    assert [type(call) for call in changes] == [EditMessageText] * len(limits)
+    # Telegram limits the group chat, and not the private one.
+    assert isinstance(private, SendMessage)
+    assert private.chat_id == BEN["id"]
+    assert private.text == (
+        "Your edit was saved, but Telegram didn't let me change the receipt."
+        " Tap a button on the receipt to see the Transaction as it is now."
+    )
+    assert logs.messages("WARNING") == ["Telegram made the bot wait too long to send a message"]
+
+
+async def test_the_command_to_copy_waits_for_telegram_too(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, time: FakeTime
+) -> None:
+    backend.answer_read(read_transaction(GROCERIES_FOR_BEN))
+    telegram.fail_next(SendMessage, rate_limited(5))
+
+    await press(bot, backend, time=time)
+
+    assert time.now == 5
+    del telegram.calls[1]
+    assert COMMAND in asked(telegram).text
 
 
 def with_account(item: dict[str, object], paid_from: dict[str, object] | None) -> dict[str, object]:

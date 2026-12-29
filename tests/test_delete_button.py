@@ -33,7 +33,8 @@ from tests.harness.backend import (
     untracked_money,
 )
 from tests.harness.logs import LogOutput
-from tests.harness.telegram import FakeTelegram, buttons
+from tests.harness.telegram import FakeTelegram, buttons, rate_limited
+from tests.harness.time import FakeTime
 from tests.harness.updates import (
     ANA,
     BEN,
@@ -190,9 +191,11 @@ async def press(
     backend: BackendClient,
     chat: dict[str, Any] = PRIVATE,
     sender: dict[str, Any] = ANA,
+    time: FakeTime | None = None,
 ) -> None:
     """Tap a button of a message in this chat. Ana and Ben are on the allowlist."""
-    dispatcher = build_dispatcher(frozenset({5550001, 5550002}), backend)
+    wait = (time or FakeTime()).wait
+    dispatcher = build_dispatcher(frozenset({5550001, 5550002}), backend, wait=wait)
     await dispatcher.feed_update(bot, tap(data, sender, chat, query_id="99"))
 
 
@@ -580,6 +583,34 @@ async def test_a_message_that_telegram_cannot_change_any_more_gets_a_new_one(
     message = new_message(telegram, chat)
     assert message.text.startswith(start)
     assert [label for label, _ in buttons(message)] == labels
+
+
+async def test_a_deleted_transaction_says_so_after_the_wait_that_telegram_asks_for(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, time: FakeTime
+) -> None:
+    backend.answer_read(read_transaction(GROCERIES))
+    telegram.fail_next(EditMessageText, rate_limited(5))
+
+    await press(YES, bot, backend, TELEGRAM_GROUP, time=time)
+
+    assert time.now == 5
+    del telegram.calls[1]
+    assert changed_text(telegram, TELEGRAM_GROUP) == f"Deleted: {GROCERIES_IN_GROUP}"
+
+
+async def test_another_tap_says_that_it_is_deleted_if_telegram_asked_for_a_long_wait(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, time: FakeTime, logs: LogOutput
+) -> None:
+    backend.answer_read(read_transaction(GROCERIES), DELETED)
+    telegram.fail_next(EditMessageText, rate_limited(3600))
+    await press(YES, bot, backend, TELEGRAM_GROUP, time=time)
+    assert time.now == 0
+    assert logs.messages("WARNING") == ["Telegram made the bot wait too long to send a message"]
+    telegram.calls.clear()
+
+    await press(NO, bot, backend, TELEGRAM_GROUP, time=time)
+
+    assert changed_text(telegram, TELEGRAM_GROUP) == f"Deleted: {GROCERIES_IN_GROUP}"
 
 
 @EVERY_BUTTON

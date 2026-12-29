@@ -7,14 +7,13 @@ edits, and which message has the receipt.
 import re
 from dataclasses import dataclass
 
-from aiogram import Bot
 from aiogram.enums import MessageEntityType
 from aiogram.types import ForceReply, Message, User
 from aiogram.utils.formatting import Code, Text, TextMention, sizeof
 
 from kitty_bot.channel_api.models import Id
 from kitty_bot.group_chats import is_in_group_chat
-from kitty_bot.receipt_messages import send_to_chat
+from kitty_bot.receipt_messages import ReceiptMessage
 from kitty_bot.transaction_buttons import read_revision, read_short_id, write_short_id
 from kitty_bot.utf16 import MOST_MESSAGE_UNITS
 
@@ -70,15 +69,15 @@ def read_reference(message: Message) -> EditReference | None:
 
 
 async def send_command_to_copy(
-    bot: Bot, chat_id: int, person: User, command: str, reference: EditReference
+    receipt: ReceiptMessage, person: User, command: str, reference: EditReference
 ) -> None:
-    """Send the message, and open a reply box for this person only.
+    """Send the message to the chat of the receipt, and open a reply box for this person only.
 
     Telegram opens a selective box for the people that the text mentions. A Username inside the
     command mentions nobody, because the command is a `code` entity.
     """
     text, entities = _message(person, command, reference).render()
-    await send_to_chat(bot, chat_id, text, ForceReply(selective=True), entities)
+    await receipt.send_new_message(text, ForceReply(selective=True), entities)
 
 
 def fits(person: User, command: str, reference: EditReference) -> bool:

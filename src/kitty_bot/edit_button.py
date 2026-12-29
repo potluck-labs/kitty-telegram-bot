@@ -42,4 +42,4 @@ async def send_command(_: CallbackQuery, press: Press) -> None:
         await press.answer(CANT_EDIT_HERE)
         return
     await press.answer()
-    await send_command_to_copy(receipt.bot, receipt.chat_id, person, command, reference)
+    await send_command_to_copy(receipt, person, command, reference)
