@@ -6,13 +6,18 @@ from aiogram.utils.formatting import sizeof
 from kitty_bot.channel_api.models import Notification
 from kitty_bot.notification_messages import write_message
 from tests.harness.backend import (
+    CASH,
+    REVOLUT,
+    loan,
+    settlement,
     shared_expense,
+    transaction_deleted,
     transaction_recorded,
     untracked_money,
     untracked_money_added,
 )
 
-BEN = "5550002"
+ANA, BEN = "5550001", "5550002"
 
 
 def message_of(item: dict[str, object]) -> str:
@@ -64,6 +69,13 @@ WIDE = "\N{MATHEMATICAL BOLD SMALL A}"
 EMOJI = "\N{MONEY BAG}"
 # 50 names of 64 characters.
 LONGEST_NAMES = [f"{WIDE * 62}{number:02}" for number in range(50)]
+LONGEST_ACCOUNT = f"{WIDE * 63}A"
+CLOSED_WITH_LONGEST_NAME = {
+    "id": "01890a5d-ac96-774b-bcce-b302099a8071",
+    "name": LONGEST_ACCOUNT,
+    "is_untracked": False,
+    "is_closed": True,
+}
 
 
 def longest_expense() -> dict[str, object]:
@@ -164,3 +176,51 @@ def test_the_longest_untracked_money_added_fits_in_one_message() -> None:
         " Your Share is €19,000,000.01."
     )
     assert sizeof(message) <= 4096
+
+
+# Ana is the recipient. Revolut is closed.
+@pytest.mark.parametrize(
+    ("item", "text"),
+    [
+        pytest.param(
+            shared_expense(
+                "Groceries", {"Ana": 1845, "Ben": 1845}, paid_from=CASH, merchant="Lidl"
+            ),
+            "Ben deleted this Transaction.\n\n"
+            "Expense €36.90 for Groceries at Lidl from Cash\nGroup: Flat 3B\nPaid by Ana\n"
+            "€18.45 each: Ana, Ben\n24 Nov 2025",
+            id="expense",
+        ),
+        pytest.param(
+            loan("Ana", "Ben", own_account=CASH, note="for the rent"),
+            "Ben deleted this Transaction.\n\n"
+            "Loan €50.00\nGroup: Flat 3B\nLent by Ana to Ben\nYour Account: Cash\n24 Nov 2025\n"
+            "Note: for the rent",
+            id="loan",
+        ),
+        pytest.param(
+            settlement("Ana", "Ben", balance="loan", own_account=REVOLUT),
+            "Ben deleted this Transaction.\n\n"
+            "Settlement €50.00\nGroup: Flat 3B\nPaid by Ana to Ben\nAgainst the Loan balance\n"
+            "Your Account: Revolut (closed)\n24 Nov 2025\n\n"
+            "Your Account Revolut is closed.",
+            id="settlement on a Closed Account",
+        ),
+    ],
+)
+def test_transaction_deleted_says_who_deleted_it_and_what_it_was(
+    item: dict[str, object], text: str
+) -> None:
+    assert message_of(transaction_deleted(item, deleted_by="Ben", user=ANA)) == text
+
+
+def test_the_longest_transaction_deleted_fits_in_one_message() -> None:
+    closed = longest_expense() | {"my_account": CLOSED_WITH_LONGEST_NAME}
+
+    message = message_of(transaction_deleted(closed, deleted_by=LONGEST_NAMES[1], user=ANA))
+
+    assert 4096 - 146 < sizeof(message) <= 4096
+    assert message.startswith(f"{LONGEST_NAMES[1]} deleted this Transaction.\n\nExpense ")
+    assert message.endswith(
+        f"\nNote: {EMOJI * 200}\n\nYour Account {LONGEST_ACCOUNT} is closed."
+    )

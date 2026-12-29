@@ -16,6 +16,7 @@ from kitty_bot.channel_api.models import (
     NotificationChatUnlinked,
     NotificationGroupRenamed,
     NotificationMemberJoined,
+    NotificationTransactionDeleted,
     NotificationTransactionRecorded,
     NotificationUntrackedMoneyAdded,
     Reason,
@@ -24,6 +25,7 @@ from kitty_bot.channel_api.models import (
 )
 from kitty_bot.receipts import name_balance, spent_on, write_receipt
 from kitty_bot.transaction_buttons import receipt_buttons
+from kitty_bot.transactions import own_account
 from kitty_bot.utf16 import MOST_MESSAGE_UNITS
 
 GENERIC_MESSAGE = "Something happened in Kitty that I can't show you yet."
@@ -44,6 +46,8 @@ def write_message(content: Notification) -> NotificationMessage | None:
             return _transaction_recorded(recorded)
         case NotificationUntrackedMoneyAdded() as added:
             return _untracked_money_added(added)
+        case NotificationTransactionDeleted() as deleted:
+            return _transaction_deleted(deleted)
         case _:
             text = _write_about_group(content)
             return NotificationMessage(text) if text is not None else None
@@ -127,6 +131,27 @@ def _untracked_money_added(
         f" The money {where} your Untracked money.{_my_share(data.my_share)}"
     )
     return NotificationMessage(text, _buttons(data.transaction))
+
+
+def _transaction_deleted(notification: NotificationTransactionDeleted) -> NotificationMessage:
+    """Write who deleted a Transaction, and what it was. Nothing is left to change."""
+    data = notification.data
+    start = f"{data.deleted_by.name} deleted this Transaction.\n\n"
+    end = _closed_accounts(data.transaction)
+    room = MOST_MESSAGE_UNITS - sizeof(start) - sizeof(end)
+    return NotificationMessage(start + write_receipt(data.transaction, most_units=room) + end)
+
+
+def _closed_accounts(*revisions: Transaction) -> str:
+    """Name each Account of the recipient that is closed, below a blank line.
+
+    The change can move the balance of a Closed Account away from zero. It then shows again in
+    `/account`.
+    """
+    accounts = [account for revision in revisions if (account := own_account(revision))]
+    # Two revisions can have the same Account.
+    names = {account.id.root: account.name for account in accounts if account.is_closed}
+    return "".join(f"\n\nYour Account {name} is closed." for name in names.values())
 
 
 def _buttons(transaction: Transaction) -> InlineKeyboardMarkup | None:
