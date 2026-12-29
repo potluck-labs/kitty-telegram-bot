@@ -9,10 +9,11 @@ from typing import Any, NamedTuple
 from kitty_bot.backend import Actor, BackendClient, BackendError
 from kitty_bot.channel_api.models import Directory, DirectoryGroup, GroupRef
 from kitty_bot.command_call import CommandCall
-from kitty_bot.drafts import DraftProblem
+from kitty_bot.drafts import DraftProblem, NameProblemKind
 from kitty_bot.group_chats import is_in_group_chat
 from kitty_bot.resolver import (
     check_linked_group,
+    check_only_group,
     choose_group,
     choose_group_to_manage,
     own_group,
@@ -51,6 +52,22 @@ async def find_group_to_record_in(
         return GroupToRecordIn(found.directory, linked)
     directory = await call.backend.get_directory(call.actor)
     return GroupToRecordIn(directory, choose_group(directory, name, members))
+
+
+async def find_group_to_edit_in(
+    call: CommandCall[Any], own: GroupRef, name: str | None
+) -> GroupToRecordIn | str:
+    """Find the Group of a Transaction for an edit, or give the reply if the sender isn't in it.
+
+    `own` is that Group, and `name` is what `in:` names. The chat doesn't matter, because it can
+    have another link by now.
+    """
+    directory = await call.backend.get_directory(call.actor)
+    group = own_group(directory, own)
+    if group is None:
+        return NOT_A_MEMBER
+    kept = check_only_group(directory, group, name, NameProblemKind.NOT_THE_SAME_GROUP)
+    return GroupToRecordIn(directory, kept)
 
 
 async def find_group_to_manage(call: CommandCall[Any], name: str | None) -> DirectoryGroup | str:

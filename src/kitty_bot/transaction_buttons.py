@@ -15,7 +15,7 @@ from aiogram.filters.callback_data import CallbackData
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from pydantic import BeforeValidator, PlainSerializer
 
-from kitty_bot.channel_api.models import Id, Transaction
+from kitty_bot.channel_api.models import ExpenseTransaction, Id, Transaction
 
 
 def write_short_id(id_: Id) -> str:
@@ -43,6 +43,7 @@ def read_revision(text: str) -> int:
 class ButtonAction(StrEnum):
     """What a button does with its Transaction."""
 
+    EDIT = "edit"
     # Asks before anything is deleted.
     DELETE = "delete"
     CONFIRM_DELETE = "yes"
@@ -83,4 +84,7 @@ def button_row(transaction: Transaction, *labels: tuple[str, ButtonAction]) -> I
 
 def receipt_buttons(transaction: Transaction) -> InlineKeyboardMarkup:
     """Build the buttons under the receipt of a Transaction."""
-    return button_row(transaction, ("Delete", ButtonAction.DELETE))
+    delete = ("Delete", ButtonAction.DELETE)
+    if isinstance(transaction.root, ExpenseTransaction):
+        return button_row(transaction, ("Edit", ButtonAction.EDIT), delete)
+    return button_row(transaction, delete)

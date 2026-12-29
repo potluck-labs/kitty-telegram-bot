@@ -53,7 +53,8 @@ class ExpenseParts:
     split_members: Sequence[DirectoryMember]
     # Without one, the backend uses the Default Account, or Untracked money if there is none.
     account: DirectoryAccount | None
-    happened_at: datetime
+    # `None` only in an edit, which then keeps the date.
+    happened_at: datetime | None
 
 
 @dataclass(frozen=True, repr=False)

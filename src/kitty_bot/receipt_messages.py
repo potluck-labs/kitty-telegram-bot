@@ -8,7 +8,7 @@ from dataclasses import dataclass
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramBadRequest, TelegramMigrateToChat
-from aiogram.types import InlineKeyboardMarkup
+from aiogram.types import ForceReply, InlineKeyboardMarkup, MessageEntity
 from aiogram.utils.formatting import sizeof
 
 from kitty_bot.channel_api.models import Transaction
@@ -23,13 +23,18 @@ _NOT_MODIFIED = "message is not modified"
 
 
 async def send_to_chat(
-    bot: Bot, chat_id: int, text: str, markup: InlineKeyboardMarkup | None = None
+    bot: Bot,
+    chat_id: int,
+    text: str,
+    markup: InlineKeyboardMarkup | ForceReply | None = None,
+    entities: list[MessageEntity] | None = None,
 ) -> None:
     """Send a new message to a chat, or to the supergroup that it became."""
     try:
-        await bot.send_message(chat_id, text, reply_markup=markup)
+        await bot.send_message(chat_id, text, reply_markup=markup, entities=entities)
     except TelegramMigrateToChat as error:
-        await bot.send_message(error.migrate_to_chat_id, text, reply_markup=markup)
+        new_chat_id = error.migrate_to_chat_id
+        await bot.send_message(new_chat_id, text, reply_markup=markup, entities=entities)
 
 
 async def change_message(

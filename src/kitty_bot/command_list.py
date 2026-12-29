@@ -325,30 +325,53 @@ async def answer_command(
     clock: Callable[[], datetime],
 ) -> None:
     """Reply with what the handler of the action returns, or say why it doesn't run."""
-    in_group = chat is Chats.GROUP
+    call = await build_call(message, draft, command, chat, bot, event_from_user, backend, clock)
+    await send_reply(call, await _reply_to(call, command, chat))
+
+
+async def build_call(
+    message: Message,
+    draft: CommandDraft,
+    command: Command,
+    chat: Chats,
+    bot: Bot,
+    sender: User,
+    backend: BackendClient,
+    clock: Callable[[], datetime],
+) -> CommandCall[Any]:
+    """Build what the handler of a command gets."""
+    usage = await usage_of(command, chat, bot)
+    return CommandCall(draft, message, actor_of(sender), clock, backend, bot, usage)
+
+
+async def usage_of(command: Command, chat: Chats, bot: Bot) -> CommandUsage:
+    """Say how to type a command in this kind of chat, with the name of the bot in a group chat."""
     # The bot learned its username at startup, so this calls Telegram only in a test.
-    usage = command.usage_in(chat, (await bot.me()).username if in_group else None)
-    call = CommandCall(draft, message, actor_of(event_from_user), clock, backend, bot, usage)
-    reply = await _reply_to(call, command, chat)
+    return command.usage_in(chat, (await bot.me()).username if chat is Chats.GROUP else None)
+
+
+async def send_reply(call: CommandCall[Any], reply: str | Reply | None) -> None:
+    """Send what a handler returned."""
     if reply is None:
         return
     if isinstance(reply, str):
         reply = Reply(reply)
+    message = call.message
     # Several people can write in a group chat, so there the answer points at the command.
-    send = message.reply if in_group else message.answer
+    send = message.reply if is_in_group_chat(message) else message.answer
     await send(reply.text, reply_markup=reply.markup)
     if reply.private_text is not None:
-        await _send_privately(bot, event_from_user, reply.private_text)
+        await send_privately(call, reply.private_text)
 
 
-async def _send_privately(bot: Bot, person: User, text: str) -> None:
+async def send_privately(call: CommandCall[Any], text: str) -> None:
     """Send the private part of a reply. The chat has the rest already, so a failure is only logged.
 
     Telegram refuses the message to someone who blocked the bot.
     """
     try:
         # A private chat has the same id as the person.
-        await bot.send_message(person.id, text)
+        await call.bot.send_message(int(call.actor.channel_user_id), text)
     except AiogramError:
         logger.warning("The bot couldn't send the private part of a reply", exc_info=True)
 
@@ -363,6 +386,11 @@ async def _reply_to(call: CommandCall[Any], command: Command, chat: Chats) -> st
         handler = point_to_private_chat
     else:
         return GROUP_ONLY
+    return await run_handler(handler, call)
+
+
+async def run_handler(handler: Handler, call: CommandCall[Any]) -> str | Reply | None:
+    """Give the reply of the handler, or a general one if it lets a BackendError through."""
     try:
         return await handler(call)
     except BackendError as error:

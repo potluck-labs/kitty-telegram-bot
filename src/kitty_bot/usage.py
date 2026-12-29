@@ -144,6 +144,12 @@ def _explain(problem: DraftProblem, usage: CommandUsage) -> str:
             return "from: works only when the money comes from you. If you received it, use into:."
         case CommandProblemKind.NOT_THE_RECEIVER:
             return "into: works only when you received the money. If it comes from you, use from:."
+        case CommandProblemKind.OTHER_COMMAND:
+            [command] = problem.candidates
+            return (
+                f"{typed} can't edit this Transaction. Reply with {command} instead."
+                " To record something new, send the command without replying."
+            )
         case SplitProblemKind.MIXED:
             return (
                 "A Split can't mix amounts and percentages."
@@ -202,6 +208,9 @@ def _explain(problem: DraftProblem, usage: CommandUsage) -> str:
                 f"{typed} is not the Group of this chat. Here you can manage only {linked}."
                 " For another Group, send the command in our private chat."
             )
+        case NameProblemKind.NOT_THE_SAME_GROUP:
+            kept = _list(problem.candidates)
+            return f"{typed} is not the Group of this Transaction. An edit keeps it in {kept}."
         case _:
             assert_never(problem.kind)
 

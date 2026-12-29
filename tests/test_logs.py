@@ -87,6 +87,7 @@ from tests.harness.telegram import FakeTelegram
 from tests.harness.time import TimeByHand, let_the_bot_act
 from tests.harness.updates import (
     GROUP_ANONYMOUS_BOT,
+    KITTY,
     MENTIONED_ID,
     ZELDA,
     ZELDA_ID,
@@ -564,11 +565,32 @@ EXPENSE_OF_ZELDA = shared_expense(
     group_name="Windmuehle",
     merchant="Quarkhaus",
     note="geheimer dip",
+) | {
+    # The ids of the Members in the directory, so that the Edit button can name them.
+    "payer": {"id": ANAS_FLAT_MEMBER_ID, "name": "Zeldamina"},
+    "split": {
+        "kind": "exact",
+        "shares": [
+            {"member_id": ANAS_FLAT_MEMBER_ID, "amount": 5000011},
+            {"member_id": BENS_FLAT_MEMBER_ID, "amount": 3391416},
+        ],
+    },
+}
+# The same one after an edit, from her other Account.
+EDITED_EXPENSE = EXPENSE_OF_ZELDA | {
+    "revision": 2,
+    "my_account": transfer(TIN, SOCK)["my_account"],
+}
+COMMAND_TO_COPY = (
+    "/expense 83914.27 knoblauch at:Quarkhaus by:@zelda_porto"
+    " split:@zelda_porto=50000.11,@bram_utrecht=33914.16 in:windmuehle note:geheimer dip"
 )
+EDIT_IN_CHAT = "/expense 83914.27 knoblauch at:Quarkhaus from:keksdose note:geheimer dip"
 TRANSACTION_PATH = f"/v1/transactions/{EXPENSE_OF_ZELDA['id']}"
 # The data of the buttons, which holds the id of that Expense.
 DELETE_DATA = "tx:delete:AYkKXayWd0u8zrMCCZqAXQ:1"
 YES_DATA = "tx:yes:AYkKXayWd0u8zrMCCZqAXQ:1"
+EDIT_DATA = "tx:edit:AYkKXayWd0u8zrMCCZqAXQ:1"
 LOAN_TO_ZELDA = loan(
     "Bramantius",
     "Zeldamina",
@@ -614,6 +636,8 @@ GROUP_VALUES = ZELDAS_VALUES | {
     "text of /loan in a chat": LOAN_IN_CHAT,
     "text of /settle in a chat": SETTLE_IN_CHAT,
     "text of /settle without a debt": SETTLE_WITHOUT_DEBT,
+    "command to copy": COMMAND_TO_COPY,
+    "text of the edit": EDIT_IN_CHAT,
     "balance in cents": "7391846",
     "balance as shown": "73,918.46",
     "Expense as shown": "83,914.27",
@@ -637,6 +661,22 @@ def in_private(text: str) -> Update:
 
 def in_group_chat(text: str) -> Update:
     raw = message(ZELDA_QUILL, ZELDAS_GROUP_CHAT, text)
+    return Update.model_validate({"update_id": 1, "message": raw})
+
+
+def edit_in_group_chat() -> Update:
+    """Reply to the message that the Edit button sends."""
+    question = (
+        "@zelda_porto, copy this command, change it, and send it as a reply to this message:\n\n"
+        f"{COMMAND_TO_COPY}\n\nReference: AYkKXayWd0u8zrMCCZqAXQ:1:{ZELDAS_GROUP_CHAT['id']}:7"
+    )
+    code = {
+        "type": "code",
+        "offset": question.index(COMMAND_TO_COPY),
+        "length": len(COMMAND_TO_COPY),
+    }
+    replied_to = message(KITTY, ZELDAS_GROUP_CHAT, question) | {"entities": [code]}
+    raw = message(ZELDA_QUILL, ZELDAS_GROUP_CHAT, EDIT_IN_CHAT) | {"reply_to_message": replied_to}
     return Update.model_validate({"update_id": 1, "message": raw})
 
 
@@ -793,6 +833,25 @@ FLOWS = {
         crashes=2,
         chat=LINKED_TO_MILL,
     ),
+    "an Expense is edited with its button": Flow(
+        [tap(EDIT_DATA, ZELDA_QUILL, ZELDAS_GROUP_CHAT), edit_in_group_chat()],
+        [
+            *("getTransaction", "getDirectory"),
+            *("getTransaction", "getDirectory", "replaceTransaction"),
+        ],
+        [
+            "@zelda_porto, copy this command, change it, and send it as a reply to this message:"
+            f"\n\n{COMMAND_TO_COPY}\n\nReference: ",
+            "Expense €83,914.27 for Knoblauch at Quarkhaus\nPaid by Zeldamina",
+            # This one goes to Zelda alone.
+            "Paid from your Keks",
+        ],
+        OF_ZELDA
+        | {"Group", "chat title", "chat id", "Placeholder Member"}
+        | {"command to copy", "text of the edit"},
+        crashes=2,
+        chat=LINKED_TO_MILL,
+    ),
     "a Group loses its chat": Flow(
         [in_group_chat(UNLINK_IN_CHAT), in_private(COMMANDS["/group unlink"].text)],
         [
@@ -867,6 +926,7 @@ def groups_api(backend_api: respx.MockRouter) -> respx.MockRouter:
     backend_api.post("/v1/transactions").mock(side_effect=record)
     backend_api.get(TRANSACTION_PATH).mock(return_value=read_transaction(EXPENSE_OF_ZELDA))
     backend_api.delete(TRANSACTION_PATH).mock(return_value=DELETED_TRANSACTION)
+    backend_api.put(TRANSACTION_PATH).mock(return_value=read_transaction(EDITED_EXPENSE))
     backend_api.post("/v1/groups").mock(side_effect=create_group)
     backend_api.post(LINK_CODE_PATH).mock(return_value=link_code(LINK_CODE))
     backend_api.post("/v1/chats").mock(return_value=linked_chat("Windmuehle"))
@@ -1245,6 +1305,50 @@ async def test_no_log_line_about_a_press_that_fails_holds_a_private_value(
     check_request(operation, failing.calls.last.request)
     [line] = logs.lines()
     assert (line["level"], line["message"]) == ("WARNING", "A press on a button failed")
+    assert [error["type"] for error in line["exception"]][:2] == (
+        ["BackendError", cause] if cause else ["BackendError"]
+    )
+    assert_holds_no_private_value(logs.getvalue(), ALL_PRIVATE_VALUES)
+    assert_holds_no_backend_call(logs.getvalue(), groups_api.calls)
+    assert sentry.envelopes() == []
+
+
+@pytest.mark.usefixtures("started_bot")
+@pytest.mark.parametrize(
+    ("operation", "method"), [("getTransaction", "GET"), ("replaceTransaction", "PUT")]
+)
+@pytest.mark.parametrize(
+    ("answer_to", "cause"),
+    [
+        *FAILED_CALLS,
+        pytest.param(
+            lambda request: answer(200, EDITED_EXPENSE | {"amount": "83,914.27"}),
+            "ValidationError",
+            id="unreadable answer",
+        ),
+    ],
+)
+async def test_no_log_line_about_an_edit_that_fails_holds_a_private_value(
+    answer_to: Callable[[httpx.Request], httpx.Response],
+    cause: str | None,
+    operation: str,
+    method: str,
+    groups_api: respx.MockRouter,
+    bot: Bot,
+    http_backend: HttpBackendClient,
+    sentry: FakeSentry,
+    logs: LogOutput,
+) -> None:
+    start_error_tracker(EU_DSN, sentry)
+    failing = groups_api.request(method, TRANSACTION_PATH).mock(side_effect=answer_to)
+    dispatcher = build_dispatcher(frozenset({ZELDA_ID}), http_backend)
+
+    await dispatcher.feed_update(bot, edit_in_group_chat())
+
+    check_request(operation, failing.calls.last.request)
+    [line] = logs.lines()
+    assert line["level"] == "WARNING"
+    assert line["message"] in ("A command failed", "An edit failed")
     assert [error["type"] for error in line["exception"]][:2] == (
         ["BackendError", cause] if cause else ["BackendError"]
     )

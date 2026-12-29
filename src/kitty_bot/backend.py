@@ -218,6 +218,16 @@ class BackendClient(Protocol):
 
     async def get_transaction(self, actor: Actor, transaction_id: Id) -> Transaction: ...
 
+    async def replace_transaction(
+        self,
+        actor: Actor,
+        transaction_id: Id,
+        request: TransactionRequest,
+        *,
+        revision: int,
+        idempotency_key: str,
+    ) -> Transaction: ...
+
     async def delete_transaction(
         self, actor: Actor, transaction_id: Id, *, revision: int, idempotency_key: str
     ) -> None: ...
@@ -465,6 +475,31 @@ class HttpBackendClient:
         return await self._read(
             Transaction, f"/v1/transactions/{transaction_id.root}", headers=_actor_headers(actor)
         )
+
+    async def replace_transaction(
+        self,
+        actor: Actor,
+        transaction_id: Id,
+        request: TransactionRequest,
+        *,
+        revision: int,
+        idempotency_key: str,
+    ) -> Transaction:
+        """Replace a whole Transaction, if `revision` is still its current one.
+
+        Without `happened_at` the date stays. Without `account_id` the Account stays, if the same
+        person is still on that side. The answer is the new revision.
+        """
+        response = await self._write(
+            "PUT",
+            f"/v1/transactions/{transaction_id.root}",
+            request,
+            actor,
+            idempotency_key,
+            expected_status=200,
+            revision=revision,
+        )
+        return _parse(Transaction, response)
 
     async def delete_transaction(
         self, actor: Actor, transaction_id: Id, *, revision: int, idempotency_key: str

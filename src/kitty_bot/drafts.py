@@ -32,6 +32,9 @@ class CommandProblemKind(StrEnum):
     # `from:` works only for a sender who gives the money, and `into:` for one who receives it.
     NOT_THE_GIVER = "not_the_giver"
     NOT_THE_RECEIVER = "not_the_receiver"
+    # A reply that edits has another command than the Transaction needs. The only candidate is the
+    # right one, such as `/expense`.
+    OTHER_COMMAND = "other_command"
 
 
 class SplitProblemKind(StrEnum):
@@ -77,6 +80,8 @@ class NameProblemKind(StrEnum):
     ONLY_PERSONAL_GROUP = "only_personal_group"
     # `in:` in a group chat names another Group. The only candidate is the linked Group.
     NOT_THE_LINKED_GROUP = "not_the_linked_group"
+    # `in:` in an edit names another Group. The only candidate is the Group of the Transaction.
+    NOT_THE_SAME_GROUP = "not_the_same_group"
     # Someone typed `+01:00` instead of a time zone.
     UTC_OFFSET = "utc_offset"
 
