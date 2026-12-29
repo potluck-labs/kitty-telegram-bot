@@ -43,7 +43,7 @@ from kitty_bot.private_line import write_private_line
 from kitty_bot.receipt_messages import ReceiptMessage, topic_of
 from kitty_bot.receipts import write_receipt
 from kitty_bot.recording import ReadyRequest, explain_refusal, say_where_to_check
-from kitty_bot.transaction_taps import REPLIES_BY_CODE
+from kitty_bot.transaction_taps import NOT_PERMITTED, REPLIES_BY_CODE
 from kitty_bot.transactions import is_deleted, own_account
 from kitty_bot.utf16 import MOST_MESSAGE_UNITS
 
@@ -157,6 +157,9 @@ async def _save(edit: _Edit, call: CommandCall[Any]) -> str | Reply | None:
     before = await _read_transaction(call, reference)
     if isinstance(before, Reply):
         return before
+    # The answer to an edit of a deleted Transaction says that it was deleted.
+    if not before.root.can_change.root and not is_deleted(before):
+        return Reply(NOT_PERMITTED)
     kind = editable_kind_of(before)
     if edit.sent.name != kind.command:
         return await _explain_other_command(call, edit, kind.command)

@@ -703,11 +703,34 @@ NOT_PERMITTED = (
 )
 
 
-@pytest.mark.parametrize("case", [pytest.param(LOAN, id="Loan"), pytest.param(SETTLEMENT, id="S")])
+BETWEEN_TWO = pytest.mark.parametrize(
+    "case", [pytest.param(LOAN, id="Loan"), pytest.param(SETTLEMENT, id="Settlement")]
+)
+
+
+@BETWEEN_TWO
+async def test_someone_on_neither_side_who_sends_the_command_back_has_no_rights(
+    case: Case, bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
+) -> None:
+    """Ben tapped, and Cara replies. To name herself wouldn't help, so the reply doesn't say it."""
+    for_cara = case.item | {"my_account": None, "can_change": False}
+    backend.answer_read(read_transaction(case.item))
+    to = await get_question(case, bot, telegram, backend)
+    backend.answer_read(read_transaction(for_cara))
+    answer_directory(backend, me="Cara")
+
+    await reply_to(to, case.edit, bot, backend, sender=CARA)
+
+    assert answer_of(telegram).text == NOT_PERMITTED
+    assert backend.calls == ["getTransaction"]
+    assert logs.getvalue() == ""
+
+
+@BETWEEN_TWO
 async def test_the_backend_has_the_last_word_on_who_may_edit(
     case: Case, bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
 ) -> None:
-    """Cara names herself, so the bot finds no problem, but she was on neither side before."""
+    """Cara names herself, so the bot finds no problem. She lost her rights after it read them."""
     backend.answer_read(read_transaction(case.item))
     backend.refuse_edit(problem(403, "not_permitted"))
     to = await get_question(case, bot, telegram, backend)
