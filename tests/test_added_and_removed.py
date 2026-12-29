@@ -18,6 +18,7 @@ from tests.harness.updates import (
     ANA,
     BEN,
     CARA,
+    GROUP_ANONYMOUS_BOT,
     KITTY,
     PRIVATE,
     TELEGRAM_GROUP,
@@ -32,13 +33,6 @@ from tests.harness.updates import (
 pytestmark = pytest.mark.usefixtures("started_bot")
 
 BASIC_GROUP = {"id": -4123456789, "type": "group", "title": "Flat 3B"}
-# Telegram puts this bot of its own in `from` when an admin stays anonymous.
-ANONYMOUS_ADMIN = {
-    "id": 1087968824,
-    "is_bot": True,
-    "first_name": "Group",
-    "username": "GroupAnonymousBot",
-}
 MEMBER = {"status": "member"}
 LEFT = {"status": "left"}
 KICKED = {"status": "kicked", "until_date": 0}
@@ -51,7 +45,7 @@ KICKED = {"status": "kicked", "until_date": 0}
     [
         pytest.param(ANA, id="on the allowlist"),
         pytest.param(BEN, id="outside the allowlist"),
-        pytest.param(ANONYMOUS_ADMIN, id="anonymous admin"),
+        pytest.param(GROUP_ANONYMOUS_BOT, id="anonymous admin"),
     ],
 )
 async def test_a_removal_unlinks_the_chat_as_a_channel_call(
@@ -196,7 +190,9 @@ BY_ANONYMOUS_ADMIN = {"sender_chat": TELEGRAM_GROUP}
     [
         pytest.param(bot_added(BEN), id="by someone outside the allowlist"),
         pytest.param(
-            service_message({"new_chat_members": [KITTY]} | BY_ANONYMOUS_ADMIN, ANONYMOUS_ADMIN),
+            service_message(
+                {"new_chat_members": [KITTY]} | BY_ANONYMOUS_ADMIN, GROUP_ANONYMOUS_BOT
+            ),
             id="by an anonymous admin",
         ),
         pytest.param(service_message({"new_chat_members": [CARA]}), id="of a person"),
@@ -218,7 +214,7 @@ async def test_a_chat_that_becomes_a_supergroup_is_neither_added_nor_removed(
         bot_status_changed(LEFT, MEMBER, ANA, TELEGRAM_GROUP),
         service_message(
             {"migrate_from_chat_id": BASIC_GROUP["id"]} | BY_ANONYMOUS_ADMIN,
-            ANONYMOUS_ADMIN,
+            GROUP_ANONYMOUS_BOT,
             TELEGRAM_GROUP,
         ),
         service_message({"migrate_to_chat_id": TELEGRAM_GROUP["id"]}, ANA, BASIC_GROUP),
