@@ -17,6 +17,7 @@ from kitty_bot.channel_api.models import (
     TransferTransaction,
 )
 from kitty_bot.channel_api.models import Share2 as Share
+from kitty_bot.transactions import own_account
 from kitty_bot.utf16 import MOST_MESSAGE_UNITS, cut
 
 ADD_ACCOUNTS = "Add your Accounts with /account new."
@@ -47,7 +48,7 @@ def write_receipt(
     shares: Sequence[Share] = ()
     match transaction.root:
         case ExpenseTransaction() as expense:
-            account = None if for_group_chat else _own_account(expense)
+            account = None if for_group_chat else own_account(transaction)
             lines = [_expense(expense, account)]
             if expense.group.name != _PERSONAL_GROUP:
                 if not for_group_chat:
@@ -57,7 +58,7 @@ def write_receipt(
             if account and account.is_untracked:
                 hints.append(FROM_UNTRACKED)
         case (LoanTransaction() | SettlementTransaction()) as between_two:
-            account = None if for_group_chat else _own_account(between_two)
+            account = None if for_group_chat else own_account(transaction)
             title, *sides = _between_two(between_two)
             lines = [title]
             if not for_group_chat:
@@ -143,13 +144,6 @@ def _between_two(transaction: LoanTransaction | SettlementTransaction) -> list[s
 def name_balance(balance: BalanceKind) -> str:
     """Name what a Settlement reduces, for a sentence."""
     return "the Loan balance" if balance is BalanceKind.loan else "the Shared balance"
-
-
-def _own_account(
-    transaction: ExpenseTransaction | LoanTransaction | SettlementTransaction,
-) -> TransactionAccount | None:
-    """Give the reader's Account. They have none if only other Members paid or received money."""
-    return transaction.my_account.root if transaction.my_account else None
 
 
 def _income(income: IncomeTransaction) -> list[str]:

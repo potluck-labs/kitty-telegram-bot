@@ -12,6 +12,7 @@ from kitty_bot.channel_api.models import (
 )
 from kitty_bot.receipts import ADD_ACCOUNTS
 from kitty_bot.resolver import default_account, own_member
+from kitty_bot.transactions import own_account
 
 
 def write_private_line(transaction: Transaction, directory: Directory) -> str | None:
@@ -19,8 +20,7 @@ def write_private_line(transaction: Transaction, directory: Directory) -> str | 
 
     `directory` is the sender's, because a Transaction doesn't say which Account is the default.
     """
-    own_side = transaction.root.my_account
-    account = own_side.root if own_side else None
+    account = own_account(transaction)
     if account is None:
         return None
     verb = "Received into" if _came_in(transaction, directory) else "Paid from"

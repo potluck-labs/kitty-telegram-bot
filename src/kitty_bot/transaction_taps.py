@@ -28,6 +28,7 @@ from kitty_bot.group_chats import is_group_chat
 from kitty_bot.receipt_messages import ReceiptMessage, topic_of
 from kitty_bot.taps import answer_tap, idempotency_key_of
 from kitty_bot.transaction_buttons import TransactionButton
+from kitty_bot.transactions import is_deleted
 
 logger = logging.getLogger(__name__)
 
@@ -46,7 +47,8 @@ NEW_NOTICE = (
     " When you have agreed to it, tap the button again."
 )
 TAP_FAILED = "Something went wrong on our side. Please tap the button again shortly."
-_POPUPS_BY_CODE = {"not_permitted": NOT_PERMITTED, "not_found": NOT_FOUND}
+# An edit reply says the same as a popup.
+REPLIES_BY_CODE = {"not_permitted": NOT_PERMITTED, "not_found": NOT_FOUND}
 
 # What a tap catches from every call to the backend.
 REFUSALS = (BackendError, ActorNotRegistered, NoticeNotAccepted)
@@ -98,7 +100,7 @@ class Tap:
             await self.answer(NOT_FOUND)
             return None
         # This comes first, because it is true for everyone who can see the Transaction.
-        if current.deleted_at is not None and current.deleted_at.root is not None:
+        if is_deleted(transaction):
             await self.answer()
             await self.message.show_deleted(transaction)
         elif not current.can_change.root:
@@ -122,7 +124,7 @@ class Tap:
             case NoticeNotAccepted():
                 popup = NEW_NOTICE
             case BackendError() as error:
-                known = error.pick_reply({**_POPUPS_BY_CODE, **popups_by_code})
+                known = error.pick_reply({**REPLIES_BY_CODE, **popups_by_code})
                 if known is None:
                     logger.warning(
                         "A tap on a button failed",
