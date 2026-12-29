@@ -766,6 +766,9 @@ async def test_a_reference_of_a_group_chat_does_not_count_in_a_private_chat(
     assert backend.calls == ["getDirectory", "createTransaction"]
 
 
+REPLY_AGAIN = (
+    "\n\nTo edit the Transaction, reply to the message with the command again, not to this one."
+)
 NOT_COMMANDS = pytest.mark.parametrize(
     "content",
     [
@@ -791,8 +794,7 @@ async def test_a_reply_that_is_no_command_gets_a_hint_in_the_private_chat(
     await reply(content, bot, backend, PRIVATE, ANA, to)
 
     assert answer_of(telegram, PRIVATE).text == (
-        "Nothing was changed. To edit the Transaction, reply to that message with its whole"
-        " command. Copy the command, change it, and send it."
+        f"Nothing was changed. Copy the whole command, change it, and send it.{REPLY_AGAIN}"
     )
     assert backend.calls == []
     assert logs.getvalue() == ""
@@ -920,7 +922,8 @@ async def test_a_problem_in_the_reply_gets_the_usage_reply_and_changes_nothing(
 
     await reply(text, bot, backend, sender=ANA)
 
-    assert answer_of(telegram).text == problem_text
+    # Without the last line, someone can send the right command on its own, which records another.
+    assert answer_of(telegram).text == problem_text + REPLY_AGAIN
     assert backend.writes == []
 
 
@@ -971,11 +974,13 @@ async def test_a_reply_after_a_delete_shows_the_receipt_as_deleted(
 
     await reply(NEW_COMMAND, bot, backend)
 
-    [change] = telegram.calls
+    change = telegram.calls.pop(0)
     assert isinstance(change, EditMessageText)
     assert (change.chat_id, change.message_id) == (TELEGRAM_GROUP["id"], 7)
     assert change.text == f"Deleted: {RECEIPT}"
     assert change.reply_markup is None
+    # The receipt can say "Deleted" already, and then nothing changes on screen.
+    assert answer_of(telegram).text == ("This Transaction was deleted, so your edit wasn't saved.")
     assert logs.getvalue() == ""
 
 
@@ -986,29 +991,32 @@ async def test_a_reply_after_a_delete_shows_the_receipt_as_deleted(
         pytest.param(problem(404, "not_found"), NOT_FOUND, id="not found"),
         pytest.param(
             problem(422, "validation_failed", {"group_id": "group_changed"}),
-            '"flat3b" is not the Group of this Transaction. An edit keeps it in Flat 3B.' + USAGE,
+            '"flat3b" is not the Group of this Transaction. An edit keeps it in Flat 3B.'
+            + USAGE
+            + REPLY_AGAIN,
             id="another Group",
         ),
         pytest.param(
             problem(422, "validation_failed", {"note": "note_too_long"}),
-            f"A Note has at most 200 characters, and this one is longer.{USAGE}",
+            f"A Note has at most 200 characters, and this one is longer.{USAGE}{REPLY_AGAIN}",
             id="long Note",
         ),
         pytest.param(
             problem(422, "validation_failed", {"category_id": "category_not_in_group"}),
-            "Groceries is not a Category of Flat 3B. Name another one.",
+            "Groceries is not a Category of Flat 3B. Name another one." + REPLY_AGAIN,
             id="Category",
         ),
         pytest.param(
             problem(422, "validation_failed", {"split": "member_not_in_group"}),
-            "Someone in this Expense is no longer a Member of Flat 3B. Send the command again.",
+            "Someone in this Expense is no longer a Member of Flat 3B. Send the command again."
+            + REPLY_AGAIN,
             id="Member",
         ),
         # The ticket doesn't have this one, but the contract does.
         pytest.param(
             problem(409, "former_member_affected"),
             "A Former Member has a part in this Transaction, so an edit can't change their part."
-            " Nothing was changed.",
+            " Nothing was changed." + REPLY_AGAIN,
             id="Former Member",
         ),
     ],
@@ -1041,7 +1049,7 @@ async def test_an_edit_without_an_answer_asks_to_check_first(
     assert answer_of(telegram).text == (
         "I couldn't confirm that this edit was saved."
         " Check /balance@kitty_test_bot here, or /account in our private chat, before you send it"
-        " again."
+        " again." + REPLY_AGAIN
     )
     assert logs.messages("WARNING") == ["An edit failed"]
 
@@ -1054,7 +1062,7 @@ async def test_a_reply_that_never_reaches_the_edit_can_be_sent_again(
     await reply(NEW_COMMAND, bot, backend)
 
     assert answer_of(telegram).text == (
-        "Something went wrong on our side. Please send your command again shortly."
+        "Something went wrong on our side. Please send your command again shortly." + REPLY_AGAIN
     )
     assert backend.writes == []
     assert logs.messages("WARNING") == ["A command failed"]

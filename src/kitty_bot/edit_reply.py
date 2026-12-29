@@ -51,10 +51,11 @@ from kitty_bot.utf16 import MOST_MESSAGE_UNITS
 
 logger = logging.getLogger(__name__)
 
-HINT = (
-    "Nothing was changed. To edit the Transaction, reply to that message with its whole command."
-    " Copy the command, change it, and send it."
+# Sent on its own, or as a reply to an answer of the bot, the command records another Transaction.
+REPLY_AGAIN = (
+    "To edit the Transaction, reply to the message with the command again, not to this one."
 )
+HINT = f"Nothing was changed. Copy the whole command, change it, and send it.\n\n{REPLY_AGAIN}"
 NOT_CONFIRMED = "I couldn't confirm that this edit was saved."
 SAVED_BUT_NOT_SHOWN = (
     "Your edit was saved, but Telegram didn't let me change the receipt."
@@ -64,6 +65,7 @@ CHANGED_SINCE = (
     "This Transaction has changed since you tapped Edit, so your edit wasn't saved."
     " Tap Edit again to change it. This is how it is now:"
 )
+DELETED_SINCE = "This Transaction was deleted, so your edit wasn't saved."
 FORMER_MEMBER = (
     "A Former Member has a part in this Transaction, so an edit can't change their part."
     " Nothing was changed."
@@ -132,7 +134,10 @@ async def answer_edit(
     save = partial(
         _save, sent=command, chat=chat, commands=commands, reference=reference, receipt=receipt
     )
-    await send_reply(call, await run_handler(save, call))
+    reply = await run_handler(save, call)
+    if isinstance(reply, str):
+        reply = f"{reply}\n\n{REPLY_AGAIN}"
+    await send_reply(call, reply)
 
 
 class _Kind(NamedTuple):
@@ -157,16 +162,20 @@ async def _save(
     reference: EditReference,
     receipt: ReceiptMessage,
 ) -> str | Reply | None:
-    """Save the edit and change the receipt. Give a reply only if something is in the way."""
+    """Save the edit and change the receipt. Give a reply only if something is in the way.
+
+    A `str` is a problem that another try can fix, so `answer_edit` adds how to try again. A `Reply`
+    says everything itself.
+    """
     try:
         before = await call.backend.get_transaction(call.actor, reference.transaction_id)
     except BackendError as error:
         if reply := error.pick_reply(_REFUSALS):
-            return reply
+            return Reply(reply)
         raise
     kind = _KINDS.get(before.root.kind)
     if kind is None:
-        return CANT_EDIT_HERE
+        return Reply(CANT_EDIT_HERE)
     if sent.name != kind.command:
         right = next(command for command in commands if command.name == kind.command)
         return await _explain_other_command(call, sent, right, chat)
@@ -187,6 +196,8 @@ async def _save(
     except BackendError as error:
         if error.code in ("revision_conflict", "transaction_deleted"):
             return await _show_current(call, reference, receipt)
+        if reply := error.pick_reply(_REFUSALS):
+            return Reply(reply)
         return await _explain_failure(call, error, ready)
     if not await receipt.show_receipt(after):
         # The limits of a group chat don't count for the private chat.
@@ -214,7 +225,7 @@ async def _explain_failure(call: CommandCall[Any], error: BackendError, ready: R
     if error.is_unconfirmed:
         logger.warning("An edit failed", exc_info=error, extra={"backend_code": error.code})
         return f"{NOT_CONFIRMED} {await say_where_to_check(call)}"
-    replies = {**ready.replies_by_code, **_REFUSALS, "former_member_affected": FORMER_MEMBER}
+    replies = {**ready.replies_by_code, "former_member_affected": FORMER_MEMBER}
     if reply := explain_refusal(call, error, replies):
         return reply
     raise error
@@ -222,18 +233,19 @@ async def _explain_failure(call: CommandCall[Any], error: BackendError, ready: R
 
 async def _show_current(
     call: CommandCall[Any], reference: EditReference, receipt: ReceiptMessage
-) -> str | Reply | None:
+) -> Reply:
     """Show what the Transaction is now, after the backend refused an edit of an old revision."""
     try:
         current = await call.backend.get_transaction(call.actor, reference.transaction_id)
     except BackendError as error:
         if reply := error.pick_reply(_REFUSALS):
-            return reply
+            return Reply(reply)
         raise
     deleted_at = current.root.deleted_at
     if deleted_at is not None and deleted_at.root is not None:
         await receipt.show_deleted(current)
-        return None
+        # The receipt can say so already, and then the sender would see no answer.
+        return Reply(DELETED_SINCE)
     start = f"{CHANGED_SINCE}\n\n"
     text = write_receipt(
         current,
