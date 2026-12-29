@@ -129,6 +129,8 @@ def _explain(problem: DraftProblem, usage: CommandUsage) -> str:
             return "A command is one line. Send each command as its own message."
         case CommandProblemKind.NOTE_TOO_LONG:
             return f"A Note has at most {MOST_NOTE_CHARACTERS} characters, and this one is longer."
+        case CommandProblemKind.NOT_THE_PAYER:
+            return "from: works only when you are the Payer. Only the Payer can pick the Account."
         case SplitProblemKind.MIXED:
             return (
                 "A Split can't mix amounts and percentages."

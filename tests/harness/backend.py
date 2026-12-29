@@ -286,6 +286,57 @@ def expense(
     }
 
 
+def shared_expense(
+    category_name: str,
+    shares: dict[str, int],
+    *,
+    payer: str = "Ana",
+    paid_from: dict[str, object] | None = None,
+    group_name: str = "Flat 3B",
+    merchant: str | None = None,
+    note: str | None = None,
+) -> dict[str, object]:
+    """Build an Expense that Ana recorded in a Group, as she sees it. Its amount is the sum.
+
+    `shares` has the cents of each Member by name. `account()` makes the Account that Ana paid
+    from, and there is none if another Member paid. Different Shares give an exact Split, also
+    for a command with percentages.
+    """
+    members = {name: {"id": flat_member_id(name), "name": name} for name in (*shares, payer)}
+    ids = [members[name]["id"] for name in shares]
+    amounts = [*shares.values()]
+    is_equal = max(amounts) - min(amounts) <= 1
+    split: dict[str, object] = (
+        {"kind": "equal", "member_ids": ids}
+        if is_equal
+        else {
+            "kind": "exact",
+            "shares": [
+                {"member_id": id_, "amount": amount}
+                for id_, amount in zip(ids, amounts, strict=True)
+            ],
+        }
+    )
+    alone = expense(category_name, paid_from, amount=sum(amounts), merchant=merchant, note=note)
+    return alone | {
+        "group": {"id": FLAT_GROUP_ID, "name": group_name},
+        "recorded_by": {"id": ANAS_FLAT_MEMBER_ID, "name": "Ana"},
+        "payer": members[payer],
+        "split": split,
+        "shares": [{"member": members[name], "amount": cents} for name, cents in shares.items()],
+    }
+
+
+def flat_member_id(name: str) -> str:
+    """Give the id of a Member of `flat_group()`. Anyone but the three Users is a placeholder."""
+    users = {
+        "Ana": ANAS_FLAT_MEMBER_ID,
+        "Ben": BENS_FLAT_MEMBER_ID,
+        "Cara": CARAS_FLAT_MEMBER_ID,
+    }
+    return users.get(name) or placeholder_id(name)
+
+
 def _first_revision(amount: int, happened_at: str, note: str | None) -> dict[str, object]:
     """Build the fields that a Transaction of every kind has.
 

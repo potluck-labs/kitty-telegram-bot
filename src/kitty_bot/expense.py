@@ -3,6 +3,7 @@
 from kitty_bot.channel_api.models import Directory, DirectoryGroup, DirectoryMember
 from kitty_bot.command_call import CommandCall
 from kitty_bot.drafts import (
+    CommandProblemKind,
     DraftProblem,
     ExpenseDraft,
     SplitDraft,
@@ -23,7 +24,7 @@ from kitty_bot.resolver import (
 )
 from kitty_bot.usage import HOW_A_SPLIT_ADDS_UP, HOW_TO_TYPE_A_PERCENTAGE
 
-# The backend can't record an Expense of several Members until milestone 4.
+# The reply in a group chat, until `/expense` works there.
 SHARED_NOT_YET = "Kitty can't record shared Expenses yet."
 
 # The bot checks these three itself, so the backend refuses one only if the two disagree.
@@ -41,8 +42,6 @@ async def record_expense(call: CommandCall[ExpenseDraft]) -> str:
     parts = _look_up(call, directory)
     if isinstance(parts, list):
         return call.usage_reply(*parts)
-    if not all(member.is_me for member in (parts.payer, *parts.split_members)):
-        return SHARED_NOT_YET
 
     category, group = parts.category.name, parts.group.name
     replies_by_code = _SPLIT_REPLIES | {
@@ -52,6 +51,10 @@ async def record_expense(call: CommandCall[ExpenseDraft]) -> str:
             f"Someone in this Expense is no longer a Member of {group}. Send the command again."
         ),
     }
+    if draft.from_account is not None:
+        # The bot checks this too, so the backend says it only if the two disagree on who paid.
+        not_the_payer = _not_the_payer(draft.from_account)
+        replies_by_code["sender_has_no_side"] = call.usage_reply(not_the_payer)
     # Without `from:`, the backend uses the Default Account, and a new User has none.
     if used := parts.account or default_account(directory):
         typed = draft.from_account or used.name
@@ -85,6 +88,9 @@ def _look_up(
     split_members = (
         group.members if draft.split is None else _find_split_members(group, draft.split)
     )
+    if typed is not None and isinstance(payer, DirectoryMember) and not payer.is_me:
+        # This also replaces a problem of the Account, because another name wouldn't help.
+        account = _not_the_payer(typed)
     if (
         isinstance(category, DraftProblem)
         or isinstance(payer, DraftProblem)
@@ -94,6 +100,11 @@ def _look_up(
     ):
         return problems_in(category, payer, split_members, account, happened_at)
     return ExpenseParts(group, category, payer, split_members, account, happened_at)
+
+
+def _not_the_payer(typed: str) -> DraftProblem:
+    """Give the problem of a `from:` when another Member paid."""
+    return DraftProblem(kind=CommandProblemKind.NOT_THE_PAYER, input=typed)
 
 
 def _typed_names(draft: ExpenseDraft) -> list[str]:

@@ -1,6 +1,9 @@
 """Writes the receipt of a Transaction. It is plain text, so send it without a parse mode."""
 
+from collections.abc import Sequence
 from datetime import date
+
+from aiogram.utils.formatting import sizeof
 
 from kitty_bot.amounts import format_cents
 from kitty_bot.channel_api.models import (
@@ -10,21 +13,34 @@ from kitty_bot.channel_api.models import (
     TransactionAccount,
     TransferTransaction,
 )
-from kitty_bot.utf16 import cut
+from kitty_bot.channel_api.models import Share2 as Share
+from kitty_bot.utf16 import MOST_MESSAGE_UNITS, cut
 
 FROM_UNTRACKED = "From Untracked money. Add your Accounts with /account new."
 
-# Telegram refuses a message over 4096 UTF-16 code units, and nothing else limits a Merchant.
+# Nothing else limits a Merchant, so a long one would leave no room for the rest of the message.
 _MOST_MERCHANT_UNITS = 200
+
+# Every Personal Group has this name, and the backend gives it to no other Group. A Transaction
+# doesn't say in another way that its Group is personal.
+_PERSONAL_GROUP = "Personal"
 
 
 def write_receipt(transaction: Transaction) -> str:
-    """Write what was recorded, from the answer of the backend and not from the command."""
+    """Write what was recorded, from the answer of the backend and not from the command.
+
+    This is the form for a private chat, because it names the reader's own Account.
+    """
     hints: list[str] = []
+    shares: Sequence[Share] = ()
     match transaction.root:
         case ExpenseTransaction() as expense:
-            lines = _expense(expense)
-            if (account := _own_account(expense)) and account.is_untracked:
+            account = _own_account(expense)
+            lines = [_expense(expense, account)]
+            if expense.group.name != _PERSONAL_GROUP:
+                lines += [f"Group: {expense.group.name}", f"Paid by {expense.payer.name}"]
+                shares = expense.shares
+            if account and account.is_untracked:
                 hints.append(FROM_UNTRACKED)
         case IncomeTransaction() as income:
             lines = _income(income)
@@ -32,20 +48,51 @@ def write_receipt(transaction: Transaction) -> str:
             lines = _transfer(transfer)
         case other:
             raise NotImplementedError(f"no receipt for the kind {other.kind}")
-    lines.append(_date(transaction.root.happened_on.root.root))
+    end = [_date(transaction.root.happened_on.root.root)]
     note = transaction.root.note
     if note is not None and note.root:
-        lines.append(f"Note: {note.root}")
-    return "\n".join([*lines, *hints])
+        end.append(f"Note: {note.root}")
+    end += hints
+    if shares:
+        # The Shares take the room that everything else leaves, with a line break before them.
+        room = MOST_MESSAGE_UNITS - sizeof("\n".join([*lines, *end])) - 1
+        lines += _shares(shares, room)
+    return "\n".join([*lines, *end])
 
 
-def _expense(expense: ExpenseTransaction) -> list[str]:
+def _expense(expense: ExpenseTransaction, account: TransactionAccount | None) -> str:
+    """Write the first line. Without `account`, it doesn't say where the money came from."""
     line = f"Expense {format_cents(expense.amount.root)} for {expense.category.name}"
     if expense.merchant:
         line += f" at {cut(expense.merchant, _MOST_MERCHANT_UNITS)}"
-    if account := _own_account(expense):
+    if account:
         line += f" from {_account(account)}"
-    return [line]
+    return line
+
+
+def _shares(shares: Sequence[Share], most_units: int) -> list[str]:
+    """List the Shares in at most this many UTF-16 code units, and say how many more there are."""
+    for shown in range(len(shares), 0, -1):
+        lines = _share_lines(shares[:shown])
+        if left_out := len(shares) - shown:
+            lines.append(f"and {left_out} more")
+        if sizeof("\n".join(lines)) <= most_units:
+            return lines
+    return [f"and {len(shares)} more"]
+
+
+def _share_lines(shares: Sequence[Share]) -> list[str]:
+    """Write one line for each amount, with every Member who has a Share of it.
+
+    An equal Split takes one line, or two if it leaves a cent over.
+    """
+    names_by_cents: dict[int, list[str]] = {}
+    for share in shares:
+        names_by_cents.setdefault(share.amount.root, []).append(share.member.name)
+    return [
+        f"{format_cents(cents)}{' each' if len(names) > 1 else ''}: {', '.join(names)}"
+        for cents, names in names_by_cents.items()
+    ]
 
 
 def _own_account(expense: ExpenseTransaction) -> TransactionAccount | None:
