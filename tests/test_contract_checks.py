@@ -93,6 +93,21 @@ def test_a_query_the_yaml_does_not_allow_fails(query: str) -> None:
         check_request("listAccounts", accounts_request(query))
 
 
+def pull_request(limit: str) -> httpx.Request:
+    url = f"http://backend/v1/notifications?limit={limit}"
+    return httpx.Request("GET", url, headers={"Authorization": "Bearer channel-key"})
+
+
+def test_a_whole_number_in_a_query_passes_within_its_limits() -> None:
+    check_request("leaseNotifications", pull_request("50"))
+
+
+@pytest.mark.parametrize("limit", ["0", "51", "ten", "1.5"])
+def test_a_whole_number_in_a_query_fails_outside_its_limits(limit: str) -> None:
+    with pytest.raises(ContractViolation):
+        check_request("leaseNotifications", pull_request(limit))
+
+
 ACCOUNT_ID = "01890a5d-ac96-774b-bcce-b302099a805b"
 
 

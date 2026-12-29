@@ -1,13 +1,15 @@
 """An in-memory backend client. Its canned answers are checked against the YAML."""
 
-from collections.abc import Sequence
+import asyncio
+from collections.abc import Callable, Sequence
+from dataclasses import replace
 from datetime import datetime
 from typing import NamedTuple
-from uuid import NAMESPACE_OID, uuid5
+from uuid import NAMESPACE_OID, UUID, uuid4, uuid5
 from zoneinfo import ZoneInfo
 
 import httpx
-from pydantic import TypeAdapter
+from pydantic import SecretStr, TypeAdapter
 
 from kitty_bot.backend import (
     Actor,
@@ -15,13 +17,25 @@ from kitty_bot.backend import (
     ApiVersion,
     BackendError,
     Health,
+    LeasedNotification,
     NoticeNotAccepted,
     failure,
+    read_notifications,
 )
 from kitty_bot.channel_api.models import (
     Account,
+    Ack,
+    ChatLink,
+    CreatedGroup,
+    CreateGroupRequest,
     Directory,
+    ExpiringCode,
+    Group,
+    GroupMember,
     Id,
+    InviteCode,
+    LeaseRenewal,
+    Membership,
     PrivacyNotice,
     Transaction,
     TransactionRequest,
@@ -33,6 +47,9 @@ BACKEND_URL = "http://backend:3000"
 # When `message()` was sent. It is 17:00 on 24 Nov 2025 in the time zone of `DIRECTORY`.
 SENT_AT = "2025-11-24T16:00:00Z"
 TIME_ZONE = "Europe/Berlin"
+
+# From the contract. A Notification that isn't acked by then is handed out again.
+LEASE_SECONDS = 300
 
 
 def answer(status: int, body: object = None) -> httpx.Response:
@@ -55,13 +72,33 @@ ANAS_MEMBER_ID = "01890a5d-ac96-774b-bcce-b302099a8059"
 
 
 FLAT_GROUP_ID = "01890a5d-ac96-774b-bcce-b302099a8060"
+# The Telegram chat of the Group, as the backend knows it.
+CHAT_ID = "-1001234567890"
 ANAS_FLAT_MEMBER_ID = "01890a5d-ac96-774b-bcce-b302099a8061"
 BENS_FLAT_MEMBER_ID = "01890a5d-ac96-774b-bcce-b302099a8062"
+CARAS_FLAT_MEMBER_ID = "01890a5d-ac96-774b-bcce-b302099a8063"
 
 
 def category(name: str) -> dict[str, object]:
     return {"id": str(uuid5(NAMESPACE_OID, name)), "name": name}
 
+
+FLAT_GROUP_MEMBERS: list[dict[str, object]] = [
+    {
+        "id": ANAS_FLAT_MEMBER_ID,
+        "name": "Ana",
+        "username": "ana_berlin",
+        "is_me": True,
+        "is_placeholder": False,
+    },
+    {
+        "id": BENS_FLAT_MEMBER_ID,
+        "name": "Ben",
+        "username": "ben_lisbon",
+        "is_me": False,
+        "is_placeholder": False,
+    },
+]
 
 # A Group of Ana and Ben. `DIRECTORY` has only the Personal Group.
 FLAT_GROUP: dict[str, object] = {
@@ -69,24 +106,38 @@ FLAT_GROUP: dict[str, object] = {
     "name": "Flat 3B",
     "is_personal": False,
     "has_chat": False,
-    "members": [
-        {
-            "id": ANAS_FLAT_MEMBER_ID,
-            "name": "Ana",
-            "username": "ana_berlin",
-            "is_me": True,
-            "is_placeholder": False,
-        },
-        {
-            "id": BENS_FLAT_MEMBER_ID,
-            "name": "Ben",
-            "username": "ben_lisbon",
-            "is_me": False,
-            "is_placeholder": False,
-        },
-    ],
-    "categories": [category("Rent")],
+    "members": FLAT_GROUP_MEMBERS,
+    "categories": [category("Rent"), category("Groceries")],
 }
+# Another Group of the same two.
+LISBON_GROUP = FLAT_GROUP | {"id": "01890a5d-ac96-774b-bcce-b302099a8070", "name": "Lisbon trip"}
+
+
+def placeholder_id(name: str) -> str:
+    """Give the id that the canned answers have for a Placeholder Member with this name."""
+    return str(uuid5(NAMESPACE_OID, name))
+
+
+def flat_group(*, me: str = "Ana", placeholders: Sequence[str] = ()) -> dict[str, object]:
+    """Build Flat 3B with Ana, Ben, and Cara, as `getDirectory` answers it to one of the three."""
+    cara = {
+        "id": CARAS_FLAT_MEMBER_ID,
+        "name": "Cara",
+        "username": "cara_porto",
+        "is_placeholder": False,
+    }
+    users = [member | {"is_me": member["name"] == me} for member in (*FLAT_GROUP_MEMBERS, cara)]
+    placeholder_members = [
+        {
+            "id": placeholder_id(name),
+            "name": name,
+            "username": None,
+            "is_me": False,
+            "is_placeholder": True,
+        }
+        for name in placeholders
+    ]
+    return FLAT_GROUP | {"members": [*users, *placeholder_members]}
 
 
 DIRECTORY = httpx.Response(
@@ -132,6 +183,8 @@ DIRECTORY = httpx.Response(
 ACCEPTED_NOTICE = httpx.Response(204, headers={"Kitty-API-Version": "1.2.0"})
 CHANGED_TIME_ZONE = answer(204)
 DELETED_ACCOUNT = answer(204)
+UNLINKED_CHAT = answer(204)
+ACKED = answer(204)
 
 
 def directory(
@@ -288,6 +341,174 @@ def created_transaction(item: dict[str, object]) -> httpx.Response:
     return response
 
 
+def group(
+    name: str,
+    *,
+    placeholders: Sequence[str] = (),
+    chat_title: str | None = None,
+    chat_id: str = CHAT_ID,
+    group_id: str = FLAT_GROUP_ID,
+) -> dict[str, object]:
+    """Build a Group of Ben, who is its Group owner, and Ana, as `getGroup` answers it."""
+    return {
+        "id": group_id,
+        "name": name,
+        "is_personal": False,
+        "owner_member_id": BENS_FLAT_MEMBER_ID,
+        "members": [
+            {"id": ANAS_FLAT_MEMBER_ID, "name": "Ana", "is_placeholder": False},
+            {"id": BENS_FLAT_MEMBER_ID, "name": "Ben", "is_placeholder": False},
+            *(
+                {"id": placeholder_id(member), "name": member, "is_placeholder": True}
+                for member in placeholders
+            ),
+        ],
+        "chat": {"chat_id": chat_id, "title": chat_title} if chat_title else None,
+    }
+
+
+def group_member(member_id: str, name: str, *, is_placeholder: bool = False) -> dict[str, object]:
+    """Build a Member as `addPlaceholderMember` and `renameMember` answer it."""
+    return {"id": member_id, "name": name, "is_placeholder": is_placeholder}
+
+
+def new_group(name: str) -> dict[str, object]:
+    """Build a Group that Ana just made. She is its Group owner and its only Member."""
+    ana = {"id": ANAS_FLAT_MEMBER_ID, "name": "Ana", "is_placeholder": False}
+    return group(name) | {"owner_member_id": ANAS_FLAT_MEMBER_ID, "members": [ana]}
+
+
+def created_group(item: dict[str, object], *, name_from_fallback: bool = False) -> httpx.Response:
+    """Build the answer to `createGroup`. `new_group()` makes the item."""
+    return answer(201, item | {"name_from_fallback": name_from_fallback})
+
+
+def chat_link(
+    group_name: str, group_id: str = FLAT_GROUP_ID, *, chat_id: str = CHAT_ID
+) -> httpx.Response:
+    """Build the answer to `getChat` for a chat that is linked to this Group."""
+    return answer(200, {"chat_id": chat_id, "group": {"id": group_id, "name": group_name}})
+
+
+def invite_code(code: str) -> httpx.Response:
+    """Build the answer to `getInviteCode`."""
+    return answer(200, {"code": code})
+
+
+def link_code(code: str) -> httpx.Response:
+    """Build the answer to `createChatLinkCode`."""
+    return answer(201, {"code": code, "expires_at": "2025-11-24T17:00:00Z"})
+
+
+def linked_chat(group_name: str) -> httpx.Response:
+    """Build the answer to `linkChat` for a chat that now records for this Group."""
+    return answer(201, chat_link(group_name).json())
+
+
+def member_joined(
+    member_name: str = "Ben",
+    group_name: str = "Flat 3B",
+    *,
+    user: str | None = None,
+    chat: str | None = None,
+) -> dict[str, object]:
+    """Build a `member_joined` Notification. It goes to a User or to a chat, by its Telegram id."""
+    return notification(
+        "member_joined",
+        {
+            "group": {"id": FLAT_GROUP_ID, "name": group_name},
+            "member": {"id": BENS_FLAT_MEMBER_ID, "name": member_name},
+        },
+        user=user,
+        chat=chat,
+    )
+
+
+def group_renamed(
+    old_name: str, new_name: str, *, user: str | None = None, chat: str | None = None
+) -> dict[str, object]:
+    """Build a `group_renamed` Notification of a rename by Ana, as `member_joined()` does."""
+    return notification(
+        "group_renamed",
+        {
+            "group": {"id": FLAT_GROUP_ID, "name": new_name},
+            "old_name": old_name,
+            "new_name": new_name,
+            "renamed_by": {"id": ANAS_FLAT_MEMBER_ID, "name": "Ana"},
+        },
+        user=user,
+        chat=chat,
+    )
+
+
+def chat_linked(
+    member_name: str, group_name: str, *, chat_title: str = "Flat 3B", chat: str
+) -> dict[str, object]:
+    """Build a `chat_linked` Notification, which goes to the chat that was linked."""
+    return notification(
+        "chat_linked",
+        {
+            "group": {"id": FLAT_GROUP_ID, "name": group_name},
+            "chat_title": chat_title,
+            "linked_by": {"id": ANAS_FLAT_MEMBER_ID, "name": member_name},
+        },
+        chat=chat,
+    )
+
+
+def chat_unlinked(
+    group_name: str,
+    *,
+    chat_title: str = "Flat 3B",
+    unlinked_by: str | None,
+    reason: str | None = None,
+    user: str | None = None,
+    chat: str | None = None,
+) -> dict[str, object]:
+    """Build a `chat_unlinked` Notification. `unlinked_by` is the name of a Member."""
+    member = {"id": ANAS_FLAT_MEMBER_ID, "name": unlinked_by}
+    return notification(
+        "chat_unlinked",
+        {
+            "group": {"id": FLAT_GROUP_ID, "name": group_name},
+            "chat_title": chat_title,
+            "unlinked_by": member if unlinked_by is not None else None,
+            "reason": reason,
+        },
+        user=user,
+        chat=chat,
+    )
+
+
+def notification(
+    type_name: str, data: dict[str, object], *, user: str | None = None, chat: str | None = None
+) -> dict[str, object]:
+    """Build a Notification of any type, also one that the contract doesn't have."""
+    assert (user is None) != (chat is None)
+    recipient = (
+        {"kind": "user", "user_id": str(uuid5(NAMESPACE_OID, user)), "external_id": user}
+        if user is not None
+        else {"kind": "group", "group_id": FLAT_GROUP_ID, "external_chat_id": chat}
+    )
+    return {
+        "id": str(uuid4()),
+        "type": type_name,
+        "recipient": recipient,
+        "created_at": SENT_AT,
+        "data": data,
+    }
+
+
+def leased(*items: dict[str, object]) -> httpx.Response:
+    """Build the answer to `leaseNotifications`. `member_joined()` makes an item."""
+    return answer(200, items)
+
+
+def lease_renewal(*, renewed: Sequence[str], lost: Sequence[str]) -> httpx.Response:
+    """Build the answer to `renewNotificationLeases`, with the ids of the Notifications."""
+    return answer(200, {"renewed": renewed, "lost": lost})
+
+
 def problem(
     status: int,
     code: str,
@@ -314,6 +535,19 @@ def problem(
     )
 
 
+def joined(group_name: str, member_name: str, *, warnings: Sequence[str] = ()) -> httpx.Response:
+    """Build the answer to `joinGroup`, for a sender who gets this name in this Group."""
+    return answer(
+        201,
+        {
+            "group": {"id": FLAT_GROUP_ID, "name": group_name},
+            "member": {"id": BENS_FLAT_MEMBER_ID, "name": member_name},
+            "claimed": False,
+            "warnings": list(warnings),
+        },
+    )
+
+
 type Refusal = BackendError | NoticeNotAccepted | ActorNotRegistered
 
 
@@ -325,6 +559,14 @@ class Write(NamedTuple):
     idempotency_key: str
     # The id in the path, if the request names an Account there.
     account_id: str | None = None
+    # The same for a Group.
+    group_id: str | None = None
+    # The same for a Member.
+    member_id: str | None = None
+    # The same for a chat.
+    chat_id: str | None = None
+    # A Channel call names no actor.
+    is_channel_call: bool = False
 
 
 class FakeBackend:
@@ -333,6 +575,28 @@ class FakeBackend:
     def __init__(self) -> None:
         self.calls: list[str] = []
         self.writes: list[Write] = []
+        # The id and the result of each ack, in the order they came.
+        self.acks: list[tuple[str, str]] = []
+        # The clock of the leases. Without a test that moves one, no lease runs out.
+        self.clock: Callable[[], float] = lambda: 0.0
+        # What isn't acked, the oldest first, and when each lease ends.
+        self._outbox: list[LeasedNotification] = []
+        self._lease_ends: dict[UUID, float] = {}
+        # Whose lease another process has. A pull that hands one out takes it from here.
+        self._taken: set[UUID] = set()
+        self._pull_errors: list[Exception] = []
+        self._renewal_errors: list[Exception] = []
+        self._drops_next_renewal_answer = False
+        self._holds_next_renewal = False
+        self._delays_next_renewal = False
+        self._answers_held_renewal = asyncio.Event()
+        # The body and the answer for each `Idempotency-Key` of a renewal.
+        self._renewals: dict[str, tuple[dict[str, object], LeaseRenewal]] = {}
+        self._ack_errors: list[Exception] = []
+        self._refused_ack: object = None
+        self._holds_next_ack = False
+        self._answers_pulls = asyncio.Event()
+        self._answers_pulls.set()
         self._sign_up_error: Refusal | None = None
         self._acceptance_error: Refusal | None = None
         self._time_zone_error: Refusal | None = None
@@ -345,6 +609,21 @@ class FakeBackend:
         self.answer_account_reopen(account("Bank", 0))
         self.answer_default_account(account("Bank", 15000, is_default=True))
         self.answer_transaction(income(account("Bank", 0)))
+        self._groups: dict[str, Group] = {}
+        self._group_error: Refusal | None = None
+        self.answer_group_rename(group("Flat 3C"))
+        self.answer_new_placeholder("Dad")
+        self.answer_member_rename(group_member(ANAS_FLAT_MEMBER_ID, "Ana"))
+        self.answer_chat(problem(404, "chat_not_linked"))
+        self.answer_new_group(new_group("Flat 3B"))
+        self.answer_invite_code("x7Kq_2-mPz")
+        self.answer_link_code("Lk7_t-9Zp")
+        self._link_error: Refusal | None = None
+        self._unlink_error: Refusal | None = None
+        self._migration_errors: list[Refusal] = []
+        self._answers_migrations = asyncio.Event()
+        self._answers_migrations.set()
+        self.answer_join("Flat 3B", "Ana")
         self.answer_health(document()["info"]["version"])
         self.answer_privacy_notice(1, "# Privacy")
 
@@ -444,6 +723,210 @@ class FakeBackend:
         check_response("getDirectory", response)
         self._directory = Directory.model_validate_json(response.content)
 
+    def answer_group(self, item: dict[str, object]) -> None:
+        """Answer `getGroup` for the id of this Group. `group()` makes the item."""
+        response = answer(200, item)
+        check_response("getGroup", response)
+        self._groups[str(item["id"])] = Group.model_validate_json(response.content)
+
+    def refuse_group(self, response: httpx.Response) -> None:
+        check_response("getGroup", response)
+        self._group_error = failure(response)
+
+    def answer_group_rename(self, item: dict[str, object]) -> None:
+        """Answer `renameGroup`. `group()` makes the item, with the new name."""
+        response = answer(200, item)
+        check_response("renameGroup", response)
+        self._renamed_group: Group | Refusal = Group.model_validate_json(response.content)
+
+    def refuse_group_rename(self, response: httpx.Response) -> None:
+        check_response("renameGroup", response)
+        self._renamed_group = failure(response)
+
+    def answer_new_placeholder(self, name: str) -> None:
+        """Answer `addPlaceholderMember` with a Placeholder Member of this name."""
+        response = answer(201, group_member(placeholder_id(name), name, is_placeholder=True))
+        check_response("addPlaceholderMember", response)
+        self._new_placeholder: GroupMember | Refusal = GroupMember.model_validate_json(
+            response.content
+        )
+
+    def refuse_new_placeholder(self, response: httpx.Response) -> None:
+        check_response("addPlaceholderMember", response)
+        self._new_placeholder = failure(response)
+
+    def answer_member_rename(self, item: dict[str, object]) -> None:
+        """Answer `renameMember`. `group_member()` makes the item, with the new name."""
+        response = answer(200, item)
+        check_response("renameMember", response)
+        self._renamed_member: GroupMember | Refusal = GroupMember.model_validate_json(
+            response.content
+        )
+
+    def refuse_member_rename(self, response: httpx.Response) -> None:
+        check_response("renameMember", response)
+        self._renamed_member = failure(response)
+
+    def answer_chat(self, *responses: httpx.Response) -> None:
+        """Answer `getChat` for the chat `CHAT_ID` with each of these in turn.
+
+        The last one is also the answer to every later call. `chat_link()` makes one.
+        """
+        for response in responses:
+            check_response("getChat", response)
+        self._chat_links: list[ChatLink | Refusal] = [
+            ChatLink.model_validate_json(response.content)
+            if response.is_success
+            else failure(response)
+            for response in responses
+        ]
+
+    def answer_new_group(
+        self, item: dict[str, object], *, name_from_fallback: bool = False
+    ) -> None:
+        response = created_group(item, name_from_fallback=name_from_fallback)
+        check_response("createGroup", response)
+        self._new_group: CreatedGroup | Refusal = CreatedGroup.model_validate_json(response.content)
+
+    def refuse_new_group(self, response: httpx.Response) -> None:
+        check_response("createGroup", response)
+        self._new_group = failure(response)
+
+    def answer_invite_code(self, code: str, group_id: str = FLAT_GROUP_ID) -> None:
+        """Answer `getInviteCode` for the id of this Group alone."""
+        response = invite_code(code)
+        check_response("getInviteCode", response)
+        parsed = InviteCode.model_validate_json(response.content)
+        self._invite_codes: dict[str, SecretStr] | Refusal = {group_id: SecretStr(parsed.code.root)}
+
+    def refuse_invite_code(self, response: httpx.Response) -> None:
+        check_response("getInviteCode", response)
+        self._invite_codes = failure(response)
+
+    def answer_link_code(self, code: str, group_id: str = FLAT_GROUP_ID) -> None:
+        """Answer `createChatLinkCode` for the id of this Group alone."""
+        response = link_code(code)
+        check_response("createChatLinkCode", response)
+        parsed = ExpiringCode.model_validate_json(response.content)
+        self._link_codes: dict[str, SecretStr] | Refusal = {group_id: SecretStr(parsed.code.root)}
+
+    def refuse_link_code(self, response: httpx.Response) -> None:
+        check_response("createChatLinkCode", response)
+        self._link_codes = failure(response)
+
+    def refuse_link(self, response: httpx.Response) -> None:
+        check_response("linkChat", response)
+        self._link_error = failure(response)
+
+    def refuse_unlink(self, response: httpx.Response) -> None:
+        check_response("unlinkChat", response)
+        self._unlink_error = failure(response)
+
+    def refuse_migration(self, response: httpx.Response) -> None:
+        """Refuse one `migrateChat` with this, and then answer again."""
+        check_response("migrateChat", response)
+        self.fail_migrations(failure(response))
+
+    def fail_migrations(self, *errors: Refusal) -> None:
+        """Fail one `migrateChat` with each of these, and then answer again."""
+        self._migration_errors += errors
+
+    def hold_migrations(self) -> None:
+        """Leave each `migrateChat` without an answer until `answer_migrations`."""
+        self._answers_migrations.clear()
+
+    def answer_migrations(self) -> None:
+        self._answers_migrations.set()
+
+    def answer_join(
+        self, group_name: str, member_name: str, *, warnings: Sequence[str] = ()
+    ) -> None:
+        response = joined(group_name, member_name, warnings=warnings)
+        check_response("joinGroup", response)
+        self._membership: Membership | Refusal = Membership.model_validate_json(response.content)
+
+    def refuse_join(self, response: httpx.Response) -> None:
+        check_response("joinGroup", response)
+        self._membership = failure(response)
+
+    def queue_notifications(self, *items: dict[str, object], is_in_contract: bool = True) -> None:
+        """Put Notifications in the outbox. `member_joined()` makes one.
+
+        One of a type that only a newer backend knows isn't in the contract.
+        """
+        response = leased(*items)
+        if is_in_contract:
+            check_response("leaseNotifications", response)
+        self._outbox += read_notifications(response)
+
+    def forget_notification(self, item: dict[str, object]) -> None:
+        """Take a Notification out of the outbox, as when its User is erased."""
+        self._outbox = [waiting for waiting in self._outbox if str(waiting.id.root) != item["id"]]
+        self._lease_ends.pop(UUID(str(item["id"])), None)
+
+    @property
+    def leased(self) -> int:
+        """How many Notifications are under a lease now."""
+        return sum(end > self.clock() for end in self._lease_ends.values())
+
+    def fail_pulls(self, *errors: Exception) -> None:
+        """Fail one pull with each of these, and then answer again."""
+        self._pull_errors += errors
+
+    def take_lease(self, item: dict[str, object]) -> None:
+        """Lease a Notification to another process, so the bot has lost it."""
+        id_ = UUID(str(item["id"]))
+        self._taken.add(id_)
+        self._lease_ends[id_] = self.clock() + LEASE_SECONDS
+
+    def lease_to_second_puller(self, item: dict[str, object]) -> None:
+        """Lease a Notification to another process that pulls, after the lease of the bot ran out.
+
+        The backend doesn't know who has a lease, so a renewal from the bot renews this one too.
+        """
+        id_ = UUID(str(item["id"]))
+        assert self._lease_ends[id_] <= self.clock()
+        self._lease_ends[id_] = self.clock() + LEASE_SECONDS
+
+    def fail_renewals(self, *errors: Exception) -> None:
+        """Fail one renewal with each of these, and then answer again."""
+        self._renewal_errors += errors
+
+    def drop_next_renewal_answer(self) -> None:
+        """Renew the leases of the next renewal, but lose the answer on its way."""
+        self._drops_next_renewal_answer = True
+
+    def hold_next_renewal(self) -> None:
+        """Renew the leases of the next renewal, but don't answer it until `answer_held_renewal`."""
+        self._holds_next_renewal = True
+
+    def delay_next_renewal(self) -> None:
+        """Keep the next renewal on its way to the backend until `answer_held_renewal`."""
+        self._delays_next_renewal = True
+
+    def answer_held_renewal(self) -> None:
+        self._answers_held_renewal.set()
+
+    def fail_acks(self, *errors: Exception) -> None:
+        """Fail one ack call with each of these, and then answer again."""
+        self._ack_errors += errors
+
+    def refuse_acks_of(self, item: dict[str, object]) -> None:
+        """Refuse every ack call that has the ack of this Notification."""
+        self._refused_ack = item["id"]
+
+    def answer_acks(self) -> None:
+        """Take the acks again after `fail_acks`."""
+        self._ack_errors.clear()
+
+    def hold_next_ack(self) -> None:
+        """Leave the next ack call without an answer, and then answer again."""
+        self._holds_next_ack = True
+
+    def hold_pulls(self) -> None:
+        """Leave every pull from now on without an answer."""
+        self._answers_pulls.clear()
+
     def refuse_sign_up(self, response: httpx.Response) -> None:
         check_response("createUser", response)
         self._sign_up_error = failure(response)
@@ -467,7 +950,16 @@ class FakeBackend:
         self._closed_account = self._reopened_account = no_answer
         self._default_account = self._transaction = no_answer
         self._sign_up_error = self._acceptance_error = self._time_zone_error = no_answer
-        self._deletion_error = no_answer
+        self._deletion_error = self._membership = no_answer
+        self._new_group = self._group_error = self._invite_codes = no_answer
+        self._renamed_group = no_answer
+        self._new_placeholder = self._renamed_member = no_answer
+        self._link_codes = self._link_error = self._unlink_error = no_answer
+        self._migration_errors = [no_answer] * 1000
+        self._chat_links = [no_answer]
+        self._pull_errors = [no_answer] * 1000
+        self._renewal_errors = [no_answer] * 1000
+        self._ack_errors = [no_answer] * 1000
 
     async def get_health(self) -> Health:
         self.calls.append("getHealth")
@@ -586,3 +1078,201 @@ class FakeBackend:
         if isinstance(self._transaction, Exception):
             raise self._transaction
         return self._transaction
+
+    async def get_chat(self, actor: Actor, chat_id: str) -> ChatLink:
+        self.calls.append("getChat")
+        assert chat_id == CHAT_ID
+        link = self._chat_links[0] if len(self._chat_links) == 1 else self._chat_links.pop(0)
+        if isinstance(link, Exception):
+            raise link
+        return link
+
+    async def link_chat(
+        self,
+        actor: Actor,
+        *,
+        link_code: SecretStr,
+        chat_id: str,
+        title: str,
+        idempotency_key: str,
+    ) -> None:
+        self.calls.append("linkChat")
+        body: dict[str, object] = {
+            "link_code": link_code.get_secret_value(),
+            "chat_id": chat_id,
+            "title": title,
+        }
+        self.writes.append(Write(body, idempotency_key))
+        if self._link_error is not None:
+            raise self._link_error
+
+    async def unlink_chat(self, actor: Actor | None, chat_id: str, *, idempotency_key: str) -> None:
+        self.calls.append("unlinkChat")
+        self.writes.append(
+            Write(None, idempotency_key, chat_id=chat_id, is_channel_call=actor is None)
+        )
+        if self._unlink_error is not None:
+            raise self._unlink_error
+
+    async def migrate_chat(self, chat_id: str, *, new_chat_id: str, idempotency_key: str) -> None:
+        self.calls.append("migrateChat")
+        body: dict[str, object] = {"new_chat_id": new_chat_id}
+        self.writes.append(Write(body, idempotency_key, chat_id=chat_id, is_channel_call=True))
+        if self._migration_errors:
+            raise self._migration_errors.pop(0)
+        # The backend moves each Notification that isn't acked too, leased or not.
+        self._outbox = [
+            replace(item, chat_id=new_chat_id) if item.chat_id == chat_id else item
+            for item in self._outbox
+        ]
+        await self._answers_migrations.wait()
+
+    async def create_group(
+        self, actor: Actor, request: CreateGroupRequest, *, idempotency_key: str
+    ) -> CreatedGroup:
+        self.calls.append("createGroup")
+        self.writes.append(Write(request.model_dump(mode="json"), idempotency_key))
+        if isinstance(self._new_group, Exception):
+            raise self._new_group
+        return self._new_group
+
+    async def get_group(self, actor: Actor, group_id: Id) -> Group:
+        self.calls.append("getGroup")
+        if self._group_error is not None:
+            raise self._group_error
+        if str(group_id.root) not in self._groups:
+            raise failure(problem(404, "not_found"))
+        return self._groups[str(group_id.root)]
+
+    async def rename_group(
+        self, actor: Actor, group_id: Id, *, name: str, idempotency_key: str
+    ) -> Group:
+        self.calls.append("renameGroup")
+        self.writes.append(Write({"name": name}, idempotency_key, group_id=str(group_id.root)))
+        if isinstance(self._renamed_group, Exception):
+            raise self._renamed_group
+        return self._renamed_group
+
+    async def add_placeholder_member(
+        self, actor: Actor, group_id: Id, *, name: str, idempotency_key: str
+    ) -> GroupMember:
+        self.calls.append("addPlaceholderMember")
+        self.writes.append(Write({"name": name}, idempotency_key, group_id=str(group_id.root)))
+        if isinstance(self._new_placeholder, Exception):
+            raise self._new_placeholder
+        return self._new_placeholder
+
+    async def rename_member(
+        self, actor: Actor, group_id: Id, member_id: Id, *, name: str, idempotency_key: str
+    ) -> GroupMember:
+        self.calls.append("renameMember")
+        self.writes.append(
+            Write(
+                {"name": name},
+                idempotency_key,
+                group_id=str(group_id.root),
+                member_id=str(member_id.root),
+            )
+        )
+        if isinstance(self._renamed_member, Exception):
+            raise self._renamed_member
+        return self._renamed_member
+
+    async def get_invite_code(self, actor: Actor, group_id: Id) -> SecretStr:
+        self.calls.append("getInviteCode")
+        if isinstance(self._invite_codes, Exception):
+            raise self._invite_codes
+        if str(group_id.root) not in self._invite_codes:
+            raise failure(problem(404, "not_found"))
+        return self._invite_codes[str(group_id.root)]
+
+    async def create_chat_link_code(
+        self, actor: Actor, group_id: Id, *, idempotency_key: str
+    ) -> SecretStr:
+        self.calls.append("createChatLinkCode")
+        self.writes.append(Write(None, idempotency_key, group_id=str(group_id.root)))
+        if isinstance(self._link_codes, Exception):
+            raise self._link_codes
+        if str(group_id.root) not in self._link_codes:
+            raise failure(problem(404, "not_found"))
+        return self._link_codes[str(group_id.root)]
+
+    async def join_group(
+        self,
+        actor: Actor,
+        *,
+        invite_code: SecretStr,
+        first_name: str,
+        last_initial: str | None,
+        idempotency_key: str,
+    ) -> Membership:
+        self.calls.append("joinGroup")
+        body: dict[str, object] = {
+            "invite_code": invite_code.get_secret_value(),
+            "first_name": first_name,
+            "last_initial": last_initial,
+        }
+        self.writes.append(Write(body, idempotency_key))
+        if isinstance(self._membership, Exception):
+            raise self._membership
+        return self._membership
+
+    async def lease_notifications(self, *, limit: int) -> list[LeasedNotification]:
+        self.calls.append("leaseNotifications")
+        await self._answers_pulls.wait()
+        if self._pull_errors:
+            raise self._pull_errors.pop(0)
+        now = self.clock()
+        due = [item for item in self._outbox if self._lease_ends.get(item.id.root, now) <= now]
+        self._lease_ends |= {item.id.root: now + LEASE_SECONDS for item in due[:limit]}
+        self._taken -= {item.id.root for item in due[:limit]}
+        return due[:limit]
+
+    async def renew_leases(self, ids: Sequence[Id], *, idempotency_key: str) -> LeaseRenewal:
+        self.calls.append("renewNotificationLeases")
+        body: dict[str, object] = {"ids": [str(id_.root) for id_ in ids]}
+        self.writes.append(Write(body, idempotency_key))
+        if self._renewal_errors:
+            raise self._renewal_errors.pop(0)
+        if self._delays_next_renewal:
+            self._delays_next_renewal = False
+            await self._answers_held_renewal.wait()
+        if idempotency_key not in self._renewals:
+            self._renewals[idempotency_key] = (body, self._renew([id_.root for id_ in ids]))
+        first_body, renewal = self._renewals[idempotency_key]
+        if body != first_body:
+            raise failure(problem(422, "idempotency_key_reused"))
+        if self._holds_next_renewal:
+            self._holds_next_renewal = False
+            await self._answers_held_renewal.wait()
+        if self._drops_next_renewal_answer:
+            self._drops_next_renewal_answer = False
+            raise BackendError("the backend gave no readable answer")
+        return renewal
+
+    def _renew(self, ids: Sequence[UUID]) -> LeaseRenewal:
+        now = self.clock()
+        waiting = {item.id.root for item in self._outbox} - self._taken
+        renewed = [id_ for id_ in ids if id_ in waiting and self._lease_ends.get(id_, now) > now]
+        self._lease_ends |= dict.fromkeys(renewed, now + LEASE_SECONDS)
+        response = lease_renewal(
+            renewed=[str(id_) for id_ in renewed],
+            lost=[str(id_) for id_ in ids if id_ not in renewed],
+        )
+        check_response("renewNotificationLeases", response)
+        return LeaseRenewal.model_validate_json(response.content)
+
+    async def ack_notifications(self, acks: Sequence[Ack]) -> None:
+        self.calls.append("ackNotifications")
+        if self._holds_next_ack:
+            self._holds_next_ack = False
+            await asyncio.Event().wait()
+        if self._ack_errors:
+            raise self._ack_errors.pop(0)
+        if self._refused_ack in {str(ack.id.root) for ack in acks}:
+            raise BackendError("the backend answered 400")
+        self.acks += [(str(ack.id.root), ack.result.value) for ack in acks]
+        acked = {ack.id.root for ack in acks}
+        self._outbox = [item for item in self._outbox if item.id.root not in acked]
+        for done in acked:
+            self._lease_ends.pop(done, None)

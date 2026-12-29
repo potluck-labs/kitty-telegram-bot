@@ -9,6 +9,7 @@ from uuid import UUID
 import httpx
 import pytest
 import respx
+from pydantic import SecretStr
 
 from kitty_bot.backend import (
     Actor,
@@ -21,31 +22,60 @@ from kitty_bot.backend import (
 )
 from kitty_bot.channel_api.models import (
     Account,
+    Ack,
+    ChannelId,
+    Chat,
+    CreateGroupByName,
+    CreateGroupForChat,
+    CreateGroupRequest,
     Id,
+    LeaseRenewal,
     NoticeVersion,
     PrivacyNotice,
+    Result,
     Transaction,
     TransactionRequest,
 )
 from tests.harness.backend import (
     ACCEPTED_NOTICE,
+    ACKED,
     BACKEND_URL,
     CHANGED_TIME_ZONE,
+    CHAT_ID,
     CREATED_USER,
     DELETED_ACCOUNT,
     DIRECTORY,
+    FLAT_GROUP_ID,
+    UNLINKED_CHAT,
     account,
     accounts,
+    answer,
+    chat_link,
     created_account,
+    created_group,
     created_transaction,
     expense,
+    group,
+    group_member,
     income,
+    invite_code,
+    joined,
+    lease_renewal,
+    leased,
+    link_code,
+    linked_chat,
+    member_joined,
+    new_group,
+    notification,
+    placeholder_id,
     problem,
     transfer,
     untracked_money,
     updated_account,
 )
 from tests.harness.contract import check_request, check_response
+from tests.harness.logs import LogOutput
+from tests.harness.private_values import ZELDAS_VALUES, assert_holds_no_private_value
 from tests.harness.time import FakeTime
 
 VERSION = {"Kitty-API-Version": "1.2.0"}
@@ -284,6 +314,53 @@ async def test_a_refused_time_zone_change_says_why(
         )
 
     assert refusal.value.field_codes == {"time_zone_unknown"}
+
+
+@pytest.mark.parametrize("last_initial", ["N", None])
+async def test_joining_a_group_sends_the_actor_the_key_the_code_and_the_names(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient, last_initial: str | None
+) -> None:
+    response = joined("Flat 3B", "Ana N.", warnings=["same_group_name"])
+    check_response("joinGroup", response)
+    route = respx_mock.post(f"{BACKEND_URL}/v1/memberships").mock(return_value=response)
+
+    membership = await http_backend.join_group(
+        ANA,
+        invite_code=SecretStr("Zk3_9-qWx"),
+        first_name="Ana",
+        last_initial=last_initial,
+        idempotency_key="tg:5550001:7",
+    )
+
+    request = route.calls.last.request
+    check_request("joinGroup", request)
+    assert_sent_for_ana(request, idempotency_key="tg:5550001:7")
+    # The contract requires `last_initial`, also when it is null.
+    assert json.loads(request.content) == {
+        "invite_code": "Zk3_9-qWx",
+        "first_name": "Ana",
+        "last_initial": last_initial,
+    }
+    assert membership.model_dump(mode="json") == response.json()
+
+
+async def test_a_refused_join_says_which_limit_it_goes_over(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    full = problem(409, "limit_reached", limit="group_members")
+    check_response("joinGroup", full)
+    respx_mock.post(f"{BACKEND_URL}/v1/memberships").mock(return_value=full)
+
+    with pytest.raises(BackendError) as refusal:
+        await http_backend.join_group(
+            ANA,
+            invite_code=SecretStr("Zk3_9-qWx"),
+            first_name="Ana",
+            last_initial=None,
+            idempotency_key="tg:5550001:7",
+        )
+
+    assert (refusal.value.code, refusal.value.limit) == ("limit_reached", "group_members")
 
 
 async def test_the_directory_is_read_for_the_actor(
@@ -833,3 +910,649 @@ async def test_a_refused_transaction_says_why(
 
     assert refusal.value.code == code
     assert refusal.value.field_codes == field_codes
+
+
+LISBON_TRIP = CreateGroupRequest(CreateGroupByName(name="Lisbon trip"))
+FLAT_ID = Id(UUID(FLAT_GROUP_ID))
+FLAT_URL = f"{BACKEND_URL}/v1/groups/{FLAT_GROUP_ID}"
+
+
+async def test_a_new_group_sends_the_actor_the_key_and_the_name(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    response = created_group(new_group("Lisbon trip"))
+    check_response("createGroup", response)
+    route = respx_mock.post(f"{BACKEND_URL}/v1/groups").mock(return_value=response)
+
+    created = await http_backend.create_group(ANA, LISBON_TRIP, idempotency_key="tg:5550001:7")
+
+    request = route.calls.last.request
+    check_request("createGroup", request)
+    assert_sent_for_ana(request, idempotency_key="tg:5550001:7")
+    assert json.loads(request.content) == {"name": "Lisbon trip"}
+    assert created.model_dump(mode="json") == response.json()
+
+
+@pytest.mark.parametrize("name_from_fallback", [False, True])
+async def test_a_new_group_for_a_chat_sends_the_id_and_the_title_of_the_chat(
+    name_from_fallback: bool, respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    item = new_group("Flat 3B") | {"chat": {"chat_id": CHAT_ID, "title": "Flat 3B"}}
+    response = created_group(item, name_from_fallback=name_from_fallback)
+    check_response("createGroup", response)
+    route = respx_mock.post(f"{BACKEND_URL}/v1/groups").mock(return_value=response)
+    chat = Chat(chat_id=ChannelId("-1001234567890"), title="Flat 3B")
+    for_chat = CreateGroupRequest(CreateGroupForChat(chat=chat))
+
+    created = await http_backend.create_group(ANA, for_chat, idempotency_key="tg:-1001234567890:7")
+
+    request = route.calls.last.request
+    check_request("createGroup", request)
+    assert_sent_for_ana(request, idempotency_key="tg:-1001234567890:7")
+    assert json.loads(request.content) == {
+        "chat": {"chat_id": "-1001234567890", "title": "Flat 3B"}
+    }
+    assert created.name_from_fallback is name_from_fallback
+
+
+async def test_the_link_of_a_chat_is_read_for_the_actor(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    response = chat_link("Flat 3B")
+    check_response("getChat", response)
+    route = respx_mock.get(f"{BACKEND_URL}/v1/chats/-1001234567890").mock(return_value=response)
+
+    link = await http_backend.get_chat(ANA, "-1001234567890")
+
+    request = route.calls.last.request
+    check_request("getChat", request)
+    assert_sent_for_ana(request)
+    assert link.model_dump(mode="json") == response.json()
+
+
+async def test_a_chat_with_no_link_says_so(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    response = problem(404, "chat_not_linked")
+    check_response("getChat", response)
+    respx_mock.get(f"{BACKEND_URL}/v1/chats/-1001234567890").mock(return_value=response)
+
+    with pytest.raises(BackendError) as refusal:
+        await http_backend.get_chat(ANA, "-1001234567890")
+
+    assert refusal.value.code == "chat_not_linked"
+
+
+@pytest.mark.parametrize(
+    ("response", "code", "field_codes"),
+    [
+        pytest.param(
+            problem(409, "chat_already_linked"), "chat_already_linked", set(), id="linked chat"
+        ),
+        pytest.param(
+            problem(409, "limit_reached", limit="user_groups"), "limit_reached", set(), id="limit"
+        ),
+        pytest.param(
+            problem(422, "validation_failed", {"name": "name_reserved"}),
+            "validation_failed",
+            {"name_reserved"},
+            id="reserved",
+        ),
+    ],
+)
+async def test_a_refused_new_group_says_why(
+    respx_mock: respx.MockRouter,
+    http_backend: HttpBackendClient,
+    response: httpx.Response,
+    code: str,
+    field_codes: set[str],
+) -> None:
+    check_response("createGroup", response)
+    respx_mock.post(f"{BACKEND_URL}/v1/groups").mock(return_value=response)
+
+    with pytest.raises(BackendError) as refusal:
+        await http_backend.create_group(ANA, LISBON_TRIP, idempotency_key="tg:5550001:7")
+
+    assert refusal.value.code == code
+    assert refusal.value.field_codes == field_codes
+
+
+@pytest.mark.parametrize("chat_title", ["Flatmates", None])
+async def test_a_group_is_read_for_the_actor(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient, chat_title: str | None
+) -> None:
+    response = answer(200, group("Flat 3B", placeholders=["Dad"], chat_title=chat_title))
+    check_response("getGroup", response)
+    route = respx_mock.get(FLAT_URL).mock(return_value=response)
+
+    found = await http_backend.get_group(ANA, FLAT_ID)
+
+    request = route.calls.last.request
+    check_request("getGroup", request)
+    assert_sent_for_ana(request)
+    assert found.model_dump(mode="json") == response.json()
+
+
+async def test_a_renamed_group_sends_the_actor_the_key_and_the_name(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    response = answer(200, group("Flat 3C", chat_title="Flat 3B"))
+    check_response("renameGroup", response)
+    route = respx_mock.patch(FLAT_URL).mock(return_value=response)
+
+    renamed = await http_backend.rename_group(
+        ANA, FLAT_ID, name="Flat 3C", idempotency_key="tg:-1001234567890:7"
+    )
+
+    request = route.calls.last.request
+    check_request("renameGroup", request)
+    assert_sent_for_ana(request, idempotency_key="tg:-1001234567890:7")
+    assert json.loads(request.content) == {"name": "Flat 3C"}
+    assert renamed.model_dump(mode="json") == response.json()
+
+
+@pytest.mark.parametrize(
+    ("response", "code", "field_codes"),
+    [
+        pytest.param(
+            problem(409, "personal_group_restricted"),
+            "personal_group_restricted",
+            set(),
+            id="Personal Group",
+        ),
+        pytest.param(
+            problem(422, "validation_failed", {"name": "name_invalid"}),
+            "validation_failed",
+            {"name_invalid"},
+            id="invalid",
+        ),
+    ],
+)
+async def test_a_refused_group_rename_says_why(
+    respx_mock: respx.MockRouter,
+    http_backend: HttpBackendClient,
+    response: httpx.Response,
+    code: str,
+    field_codes: set[str],
+) -> None:
+    check_response("renameGroup", response)
+    respx_mock.patch(FLAT_URL).mock(return_value=response)
+
+    with pytest.raises(BackendError) as refusal:
+        await http_backend.rename_group(
+            ANA, FLAT_ID, name="Flat 3C", idempotency_key="tg:5550001:7"
+        )
+
+    assert refusal.value.code == code
+    assert refusal.value.field_codes == field_codes
+
+
+DAD = group_member(placeholder_id("Dad"), "Dad", is_placeholder=True)
+DAD_ID = Id(UUID(placeholder_id("Dad")))
+DAD_URL = f"{FLAT_URL}/members/{placeholder_id('Dad')}"
+
+
+async def test_a_new_placeholder_member_sends_the_actor_the_key_and_the_name(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    response = answer(201, DAD)
+    check_response("addPlaceholderMember", response)
+    route = respx_mock.post(f"{FLAT_URL}/members").mock(return_value=response)
+
+    added = await http_backend.add_placeholder_member(
+        ANA, FLAT_ID, name="Dad", idempotency_key="tg:-1001234567890:7"
+    )
+
+    request = route.calls.last.request
+    check_request("addPlaceholderMember", request)
+    assert_sent_for_ana(request, idempotency_key="tg:-1001234567890:7")
+    assert json.loads(request.content) == {"name": "Dad"}
+    assert added.model_dump(mode="json") == response.json()
+
+
+@pytest.mark.parametrize(
+    ("response", "code", "field_codes"),
+    [
+        pytest.param(problem(409, "name_taken"), "name_taken", set(), id="taken"),
+        pytest.param(
+            problem(409, "personal_group_restricted"),
+            "personal_group_restricted",
+            set(),
+            id="Personal Group",
+        ),
+        pytest.param(
+            problem(409, "limit_reached", limit="group_members"), "limit_reached", set(), id="limit"
+        ),
+        pytest.param(
+            problem(422, "validation_failed", {"name": "name_reserved"}),
+            "validation_failed",
+            {"name_reserved"},
+            id="reserved",
+        ),
+    ],
+)
+async def test_a_refused_placeholder_member_says_why(
+    respx_mock: respx.MockRouter,
+    http_backend: HttpBackendClient,
+    response: httpx.Response,
+    code: str,
+    field_codes: set[str],
+) -> None:
+    check_response("addPlaceholderMember", response)
+    respx_mock.post(f"{FLAT_URL}/members").mock(return_value=response)
+
+    with pytest.raises(BackendError) as refusal:
+        await http_backend.add_placeholder_member(
+            ANA, FLAT_ID, name="Dad", idempotency_key="tg:5550001:7"
+        )
+
+    assert refusal.value.code == code
+    assert refusal.value.field_codes == field_codes
+
+
+async def test_a_renamed_member_sends_the_actor_the_key_and_the_name(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    response = answer(200, DAD | {"name": "Father"})
+    check_response("renameMember", response)
+    route = respx_mock.patch(DAD_URL).mock(return_value=response)
+
+    renamed = await http_backend.rename_member(
+        ANA, FLAT_ID, DAD_ID, name="Father", idempotency_key="tg:-1001234567890:7"
+    )
+
+    request = route.calls.last.request
+    check_request("renameMember", request)
+    assert_sent_for_ana(request, idempotency_key="tg:-1001234567890:7")
+    assert json.loads(request.content) == {"name": "Father"}
+    assert renamed.model_dump(mode="json") == response.json()
+
+
+@pytest.mark.parametrize(
+    ("response", "code", "field_codes"),
+    [
+        pytest.param(problem(403, "not_permitted"), "not_permitted", set(), id="another User"),
+        pytest.param(problem(409, "name_taken"), "name_taken", set(), id="taken"),
+        pytest.param(
+            problem(422, "validation_failed", {"name": "name_invalid"}),
+            "validation_failed",
+            {"name_invalid"},
+            id="invalid",
+        ),
+    ],
+)
+async def test_a_refused_member_rename_says_why(
+    respx_mock: respx.MockRouter,
+    http_backend: HttpBackendClient,
+    response: httpx.Response,
+    code: str,
+    field_codes: set[str],
+) -> None:
+    check_response("renameMember", response)
+    respx_mock.patch(DAD_URL).mock(return_value=response)
+
+    with pytest.raises(BackendError) as refusal:
+        await http_backend.rename_member(
+            ANA, FLAT_ID, DAD_ID, name="Father", idempotency_key="tg:5550001:7"
+        )
+
+    assert refusal.value.code == code
+    assert refusal.value.field_codes == field_codes
+
+
+async def test_an_invite_code_is_read_for_the_actor_and_its_repr_hides_it(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    response = invite_code("x7Kq_2-mPz")
+    check_response("getInviteCode", response)
+    route = respx_mock.get(f"{FLAT_URL}/invite-code").mock(return_value=response)
+
+    code = await http_backend.get_invite_code(ANA, FLAT_ID)
+
+    request = route.calls.last.request
+    check_request("getInviteCode", request)
+    assert_sent_for_ana(request)
+    assert code.get_secret_value() == "x7Kq_2-mPz"
+    assert "x7Kq" not in f"{code!r} {code}"
+
+
+@pytest.mark.parametrize(
+    ("operation", "path", "response"),
+    [
+        ("getGroup", "", problem(404, "not_found")),
+        ("getInviteCode", "/invite-code", problem(404, "not_found")),
+        ("getInviteCode", "/invite-code", problem(409, "personal_group_restricted")),
+    ],
+)
+async def test_a_refused_read_of_a_group_says_why(
+    operation: str,
+    path: str,
+    response: httpx.Response,
+    respx_mock: respx.MockRouter,
+    http_backend: HttpBackendClient,
+) -> None:
+    check_response(operation, response)
+    respx_mock.get(f"{FLAT_URL}{path}").mock(return_value=response)
+    reads: dict[str, Callable[[Actor, Id], Awaitable[object]]] = {
+        "getGroup": http_backend.get_group,
+        "getInviteCode": http_backend.get_invite_code,
+    }
+
+    with pytest.raises(BackendError) as refusal:
+        await reads[operation](ANA, FLAT_ID)
+
+    assert refusal.value.code == response.json()["code"]
+
+
+async def test_a_link_code_is_made_for_the_actor_and_its_repr_hides_it(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    response = link_code("Lk7_t-9Zp")
+    check_response("createChatLinkCode", response)
+    route = respx_mock.post(f"{FLAT_URL}/chat-link-codes").mock(return_value=response)
+
+    code = await http_backend.create_chat_link_code(ANA, FLAT_ID, idempotency_key="tg:5550001:7")
+
+    request = route.calls.last.request
+    check_request("createChatLinkCode", request)
+    assert_sent_for_ana(request, idempotency_key="tg:5550001:7")
+    assert request.content == b""
+    assert code.get_secret_value() == "Lk7_t-9Zp"
+    assert "Lk7" not in f"{code!r} {code}"
+
+
+@pytest.mark.parametrize("code", ["personal_group_restricted", "group_already_linked"])
+async def test_a_refused_link_code_says_why(
+    code: str, respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    response = problem(409, code)
+    check_response("createChatLinkCode", response)
+    respx_mock.post(f"{FLAT_URL}/chat-link-codes").mock(return_value=response)
+
+    with pytest.raises(BackendError) as refusal:
+        await http_backend.create_chat_link_code(ANA, FLAT_ID, idempotency_key="tg:5550001:7")
+
+    assert refusal.value.code == code
+
+
+async def link_the_flat_chat(http_backend: HttpBackendClient) -> None:
+    await http_backend.link_chat(
+        ANA,
+        link_code=SecretStr("Lk7_t-9Zp"),
+        chat_id=CHAT_ID,
+        title="Portugal 🇵🇹",
+        idempotency_key="tg:-1001234567890:7",
+    )
+
+
+async def test_linking_a_chat_sends_the_actor_the_key_the_code_and_the_chat(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    response = linked_chat("Lisbon trip")
+    check_response("linkChat", response)
+    route = respx_mock.post(f"{BACKEND_URL}/v1/chats").mock(return_value=response)
+
+    await link_the_flat_chat(http_backend)
+
+    request = route.calls.last.request
+    check_request("linkChat", request)
+    assert_sent_for_ana(request, idempotency_key="tg:-1001234567890:7")
+    assert json.loads(request.content) == {
+        "link_code": "Lk7_t-9Zp",
+        "chat_id": "-1001234567890",
+        "title": "Portugal 🇵🇹",
+    }
+
+
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [
+        (403, "not_permitted"),
+        (404, "link_code_unknown"),
+        (409, "link_code_used"),
+        (409, "link_code_expired"),
+        (409, "chat_already_linked"),
+        (409, "group_already_linked"),
+    ],
+)
+async def test_a_refused_link_says_why(
+    status: int, code: str, respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    response = problem(status, code)
+    check_response("linkChat", response)
+    respx_mock.post(f"{BACKEND_URL}/v1/chats").mock(return_value=response)
+
+    with pytest.raises(BackendError) as refusal:
+        await link_the_flat_chat(http_backend)
+
+    assert refusal.value.code == code
+
+
+CHAT_URL = f"{BACKEND_URL}/v1/chats/{CHAT_ID}"
+
+
+async def test_unlinking_a_chat_sends_the_actor_and_the_key(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    check_response("unlinkChat", UNLINKED_CHAT)
+    route = respx_mock.delete(CHAT_URL).mock(return_value=UNLINKED_CHAT)
+
+    await http_backend.unlink_chat(ANA, CHAT_ID, idempotency_key="tg:-1001234567890:7")
+
+    request = route.calls.last.request
+    check_request("unlinkChat", request)
+    assert_sent_for_ana(request, idempotency_key="tg:-1001234567890:7")
+    assert request.content == b""
+
+
+@pytest.mark.parametrize(("status", "code"), [(403, "not_permitted"), (404, "chat_not_linked")])
+async def test_a_refused_unlink_says_why(
+    status: int, code: str, respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    response = problem(status, code)
+    check_response("unlinkChat", response)
+    respx_mock.delete(CHAT_URL).mock(return_value=response)
+
+    with pytest.raises(BackendError) as refusal:
+        await http_backend.unlink_chat(ANA, CHAT_ID, idempotency_key="tg:5550001:7")
+
+    assert refusal.value.code == code
+
+
+async def test_unlinking_a_chat_as_a_channel_call_names_no_actor(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    route = respx_mock.delete(CHAT_URL).mock(return_value=UNLINKED_CHAT)
+
+    await http_backend.unlink_chat(None, CHAT_ID, idempotency_key="tg:upd:884213")
+
+    request = route.calls.last.request
+    check_request("unlinkChat", request)
+    assert_channel_call(request, idempotency_key="tg:upd:884213")
+    assert request.content == b""
+
+
+def pull_route(respx_mock: respx.MockRouter) -> respx.Route:
+    return respx_mock.get(f"{BACKEND_URL}/v1/notifications")
+
+
+def assert_channel_call(request: httpx.Request, *, idempotency_key: str | None = None) -> None:
+    """Check that the bot makes this request for itself, and not for a User."""
+    assert request.headers["Authorization"] == "Bearer channel-key"
+    for header in ("Kitty-Actor", "Kitty-Actor-Username"):
+        assert header not in request.headers
+    assert request.headers.get("Idempotency-Key") == idempotency_key
+
+
+NEW_CHAT_ID = "-1009876501234"
+
+
+async def migrate_the_flat_chat(backend: HttpBackendClient) -> None:
+    await backend.migrate_chat(CHAT_ID, new_chat_id=NEW_CHAT_ID, idempotency_key="tg:upd:42")
+
+
+async def test_moving_a_link_sends_the_new_chat_id_and_the_key_and_names_no_actor(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    response = chat_link("Flat 3B", chat_id=NEW_CHAT_ID)
+    check_response("migrateChat", response)
+    route = respx_mock.put(CHAT_URL).mock(return_value=response)
+
+    await migrate_the_flat_chat(http_backend)
+
+    request = route.calls.last.request
+    check_request("migrateChat", request)
+    assert_channel_call(request, idempotency_key="tg:upd:42")
+    assert json.loads(request.content) == {"new_chat_id": NEW_CHAT_ID}
+
+
+async def test_a_move_of_a_chat_with_no_link_says_so(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    response = problem(404, "chat_not_linked")
+    check_response("migrateChat", response)
+    respx_mock.put(CHAT_URL).mock(return_value=response)
+
+    with pytest.raises(BackendError) as refusal:
+        await migrate_the_flat_chat(http_backend)
+
+    assert refusal.value.code == "chat_not_linked"
+
+
+async def test_a_pull_leases_up_to_the_limit_and_names_no_actor(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    response = leased(member_joined(user="5550001"), member_joined(chat=CHAT_ID))
+    check_response("leaseNotifications", response)
+    route = pull_route(respx_mock).mock(return_value=response)
+
+    pulled = await http_backend.lease_notifications(limit=50)
+
+    request = route.calls.last.request
+    check_request("leaseNotifications", request)
+    assert_channel_call(request)
+    assert dict(request.url.params) == {"limit": "50"}
+    assert [str(item.id.root) for item in pulled] == [item["id"] for item in response.json()]
+    assert [item.chat_id for item in pulled] == ["5550001", CHAT_ID]
+    contents = [item.content and item.content.model_dump(mode="json") for item in pulled]
+    assert contents == response.json()
+
+
+async def test_a_pull_reads_the_others_when_it_does_not_know_one_type(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    unknown = notification("moon_landed", {"moon": "Europa"}, user="5550001")
+    # A type that the bot knows, with something in `data` that a newer contract changed.
+    changed = member_joined(user="5550001") | {"data": {"joined": "Ben"}}
+    pull_route(respx_mock).mock(
+        return_value=leased(unknown, changed, member_joined(user="5550001"))
+    )
+
+    pulled = await http_backend.lease_notifications(limit=50)
+
+    assert [item.content is None for item in pulled] == [True, True, False]
+    assert [item.type for item in pulled] == ["moon_landed", "member_joined", "member_joined"]
+
+
+async def test_a_pull_leaves_out_an_item_that_goes_to_no_one_the_bot_knows(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient, logs: LogOutput
+) -> None:
+    to_no_one = member_joined("Zeldamina", user="7345550199") | {
+        "recipient": {"kind": "pigeon", "external_id": "7345550199"}
+    }
+    to_ana = member_joined(user="5550001")
+    pull_route(respx_mock).mock(return_value=leased(to_no_one, to_ana))
+
+    [pulled] = await http_backend.lease_notifications(limit=50)
+
+    assert str(pulled.id.root) == to_ana["id"]
+    assert len(logs.messages("WARNING")) == 1
+    assert_holds_no_private_value(logs.getvalue(), ZELDAS_VALUES)
+
+
+async def test_a_refused_pull_is_a_backend_error(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    check_response("leaseNotifications", INVALID_API_KEY)
+    pull_route(respx_mock).mock(return_value=INVALID_API_KEY)
+
+    with pytest.raises(BackendError):
+        await http_backend.lease_notifications(limit=50)
+
+
+NOTIFICATION_IDS = [
+    "01890a5d-ac96-774b-bcce-b302099a8071",
+    "01890a5d-ac96-774b-bcce-b302099a8072",
+]
+ACKS = [
+    Ack(id=Id(UUID(NOTIFICATION_IDS[0])), result=Result.delivered),
+    Ack(id=Id(UUID(NOTIFICATION_IDS[1])), result=Result.unreachable),
+]
+
+
+async def test_acks_go_out_with_no_actor_and_no_idempotency_key(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    check_response("ackNotifications", ACKED)
+    route = respx_mock.post(f"{BACKEND_URL}/v1/notifications/acks").mock(return_value=ACKED)
+
+    await http_backend.ack_notifications(ACKS)
+
+    request = route.calls.last.request
+    check_request("ackNotifications", request)
+    assert_channel_call(request)
+    assert json.loads(request.content) == {
+        "acks": [
+            {"id": NOTIFICATION_IDS[0], "result": "delivered"},
+            {"id": NOTIFICATION_IDS[1], "result": "unreachable"},
+        ]
+    }
+
+
+async def test_refused_acks_are_a_backend_error(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    check_response("ackNotifications", INVALID_API_KEY)
+    respx_mock.post(f"{BACKEND_URL}/v1/notifications/acks").mock(return_value=INVALID_API_KEY)
+
+    with pytest.raises(BackendError):
+        await http_backend.ack_notifications(ACKS)
+
+
+RENEWAL_KEY = str(UUID(int=1))
+
+
+async def renew_leases(backend: HttpBackendClient) -> LeaseRenewal:
+    ids = [Id(UUID(id_)) for id_ in NOTIFICATION_IDS]
+    return await backend.renew_leases(ids, idempotency_key=RENEWAL_KEY)
+
+
+async def test_a_lease_renewal_sends_the_key_and_the_ids_and_says_which_are_lost(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    kept, lost = NOTIFICATION_IDS
+    response = lease_renewal(renewed=[kept], lost=[lost])
+    check_response("renewNotificationLeases", response)
+    route = respx_mock.post(f"{BACKEND_URL}/v1/notifications/lease-renewals").mock(
+        return_value=response
+    )
+
+    renewal = await renew_leases(http_backend)
+
+    assert renewal == LeaseRenewal(renewed=[Id(UUID(kept))], lost=[Id(UUID(lost))])
+    request = route.calls.last.request
+    check_request("renewNotificationLeases", request)
+    assert_channel_call(request, idempotency_key=RENEWAL_KEY)
+    assert json.loads(request.content) == {"ids": NOTIFICATION_IDS}
+
+
+async def test_a_refused_lease_renewal_is_a_backend_error(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    check_response("renewNotificationLeases", INVALID_API_KEY)
+    respx_mock.post(f"{BACKEND_URL}/v1/notifications/lease-renewals").mock(
+        return_value=INVALID_API_KEY
+    )
+
+    with pytest.raises(BackendError):
+        await renew_leases(http_backend)

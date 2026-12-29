@@ -1,10 +1,12 @@
 """Turns a command's text into a draft. It never looks up a name.
 
 /word fixed arguments key:value key:value note:the rest of the line
+
+Each parser gets the text after the command word, and the actions that the command has.
 """
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 from kitty_bot.amounts import (
     AmountProblem,
@@ -12,16 +14,18 @@ from kitty_bot.amounts import (
     read_opening_balance,
     read_transaction_amount,
 )
-from kitty_bot.commands import match_command
 from kitty_bot.drafts import (
     MOST_NOTE_CHARACTERS,
     AccountAction,
     AccountDraft,
     CommandProblemKind,
-    Draft,
     DraftProblem,
     ExpenseDraft,
+    GroupAction,
+    GroupDraft,
     IncomeDraft,
+    MemberAction,
+    MemberDraft,
     SplitDraft,
     TimezoneDraft,
     TransferDraft,
@@ -32,19 +36,8 @@ from kitty_bot.splits import read_split
 _KEY = re.compile(r"(?<!\S)([^\W\d_]+):")
 
 
-def parse_command(text: str) -> Draft | None:
-    """Read a command into its draft, or give `None` if the text isn't one of these commands.
-
-    Any name can follow the `@`. Whether a message is meant for this bot is for the first handler
-    to say, before anything reads the message.
-    """
-    command = match_command(text)
-    parse = _PARSERS.get(command[1]) if command else None
-    return parse(text[command.end() :]) if command and parse else None
-
-
-def _parse_expense(text: str) -> ExpenseDraft:
-    arguments = _Arguments(text, keys=("at", "by", "from", "split", "in", "on", "note"))
+def parse_expense(text: str, _: Sequence[str]) -> ExpenseDraft:
+    arguments = Arguments(text, keys=("at", "by", "from", "split", "in", "on", "note"))
     amount = arguments.amount(read_transaction_amount)
     return ExpenseDraft(
         amount=amount,
@@ -60,8 +53,8 @@ def _parse_expense(text: str) -> ExpenseDraft:
     )
 
 
-def _parse_transfer(text: str) -> TransferDraft:
-    arguments = _Arguments(text, keys=("on", "note"))
+def parse_transfer(text: str, _: Sequence[str]) -> TransferDraft:
+    arguments = Arguments(text, keys=("on", "note"))
     return TransferDraft(
         amount=arguments.amount(read_transaction_amount),
         from_account=arguments.word(),
@@ -72,8 +65,8 @@ def _parse_transfer(text: str) -> TransferDraft:
     )
 
 
-def _parse_income(text: str) -> IncomeDraft:
-    arguments = _Arguments(text, keys=("on", "note"))
+def parse_income(text: str, _: Sequence[str]) -> IncomeDraft:
+    arguments = Arguments(text, keys=("on", "note"))
     return IncomeDraft(
         amount=arguments.amount(read_transaction_amount),
         account=arguments.optional_word(),
@@ -83,9 +76,9 @@ def _parse_income(text: str) -> IncomeDraft:
     )
 
 
-def _parse_account(text: str) -> AccountDraft:
-    arguments = _Arguments(text)
-    action = arguments.action()
+def parse_account(text: str, actions: Sequence[str]) -> AccountDraft:
+    arguments = Arguments(text)
+    action = arguments.action(actions)
     account = new_name = opening_balance = None
     match action:
         case None:
@@ -110,34 +103,56 @@ def _parse_account(text: str) -> AccountDraft:
     )
 
 
-def _parse_timezone(text: str) -> TimezoneDraft:
-    arguments = _Arguments(text)
+def parse_group(text: str, actions: Sequence[str]) -> GroupDraft:
+    action = Arguments(text).action(actions)
+    makes_one = action == GroupAction.NEW
+    gives_name = action in (GroupAction.NEW, GroupAction.RENAME)
+    # The name of a new Group runs to the end of the line, also when it has `in:` in it.
+    arguments = Arguments(text, keys=None if makes_one else ("in",))
+    return GroupDraft(
+        action=arguments.action(actions),
+        group=None if makes_one else arguments.option("in"),
+        new_name=arguments.rest() if gives_name else None,
+        problems=arguments.problems(),
+    )
+
+
+def parse_member(text: str, actions: Sequence[str]) -> MemberDraft:
+    arguments = Arguments(text, keys=("in",))
+    action = arguments.action(actions)
+    member = arguments.word() if action == MemberAction.RENAME else None
+    return MemberDraft(
+        action=action,
+        group=arguments.option("in"),
+        member=member,
+        new_name=arguments.rest() if action else None,
+        problems=arguments.problems(),
+    )
+
+
+def parse_timezone(text: str, _: Sequence[str]) -> TimezoneDraft:
+    arguments = Arguments(text)
     return TimezoneDraft(zone=arguments.optional_rest(), problems=arguments.problems())
 
 
-_PARSERS: dict[str, Callable[[str], Draft]] = {
-    "expense": _parse_expense,
-    "transfer": _parse_transfer,
-    "income": _parse_income,
-    "account": _parse_account,
-    "timezone": _parse_timezone,
-}
+class Arguments:
+    """What follows the command word. The fixed arguments are taken one by one, in order.
 
+    `keys` has the options of the command. With `None`, a word such as `in:` is no option, but a
+    part of a fixed argument.
+    """
 
-class _Arguments:
-    """What follows the command word. The fixed arguments are taken one by one, in order."""
-
-    def __init__(self, text: str, keys: tuple[str, ...] = ()) -> None:
+    def __init__(self, text: str, keys: tuple[str, ...] | None = ()) -> None:
         line, *more_lines = text.splitlines() or [""]
-        first_key = _KEY.search(line)
+        first_key = None if keys is None else _KEY.search(line)
         self._words = line[: first_key.start() if first_key else None].split()
         self._more_lines = "\n".join(more_lines).strip()
         self._problems: list[DraftProblem] = []
         self._is_missing_one = False
         # Every key is in here, so `option()` fails for one that the command doesn't have.
-        self._options: dict[str, str | None] = dict.fromkeys(keys)
+        self._options: dict[str, str | None] = dict.fromkeys(keys or ())
         self._option_problems: list[DraftProblem] = []
-        self._read_options(line, first_key, keys)
+        self._read_options(line, first_key, keys or ())
 
     def optional_word(self) -> str | None:
         return self._words.pop(0) if self._words else None
@@ -172,23 +187,17 @@ class _Arguments:
         self._words.pop()
         return self._cents_or_record_problem(amount)
 
-    def action(self) -> AccountAction | None:
+    def action(self, actions: Sequence[str]) -> str | None:
+        """Take the first word if it is one of these actions. Any other word is a problem."""
         word = self.optional_word()
         if word is None:
             return None
-        try:
-            return AccountAction(word.lower())
-        except ValueError:
-            # Nobody can say what the words after an unknown action mean.
-            self._words = []
-            self._problems.append(
-                DraftProblem(
-                    kind=CommandProblemKind.UNKNOWN_ACTION,
-                    input=word,
-                    candidates=tuple(AccountAction),
-                )
-            )
-            return None
+        if word.lower() in actions:
+            return word.lower()
+        # Nobody can say what the words after an unknown action mean.
+        self._words = []
+        self._problems.append(DraftProblem(kind=CommandProblemKind.UNKNOWN_ACTION, input=word))
+        return None
 
     def option(self, key: str) -> str | None:
         return self._options[key]

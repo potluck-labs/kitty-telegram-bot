@@ -6,17 +6,16 @@ from datetime import datetime
 import pytest
 from aiogram.utils.formatting import sizeof
 
-from kitty_bot.drafts import DraftProblem, ExpenseDraft, NameProblemKind
+from kitty_bot.drafts import DraftProblem, NameProblemKind
 from kitty_bot.happened_at import DateProblem, read_happened_at
-from kitty_bot.parser import parse_command
-from kitty_bot.usage import usage_reply
+from tests.harness.commands import parse_command, usage_reply
 
 
 def reply_to(text: str) -> str:
     draft = parse_command(text)
     assert draft is not None
     assert draft.problems
-    return usage_reply(draft)
+    return usage_reply(text)
 
 
 @pytest.mark.parametrize(
@@ -53,6 +52,17 @@ def reply_to(text: str) -> str:
         ("/account close", "/account close <name>", "/account close revolut"),
         ("/account reopen", "/account reopen <name>", "/account reopen revolut"),
         ("/account delete", "/account delete <name>", "/account delete credit-card"),
+        ("/group new", "/group new <name>", "/group new Lisbon trip"),
+        ("/group invite new", "/group invite [in:]", "/group invite in:flat-3b"),
+        ("/group rename", "/group rename <name> [in:]", "/group rename Flat 3C"),
+        ("/group link x", "/group link [in:]", "/group link in:flat-3b"),
+        ("/member add", "/member add <name> [in:]", "/member add Dad"),
+        (
+            "/member rename dad",
+            "/member rename <name> <new name> [in:]",
+            "/member rename me Benny",
+        ),
+        ("/group unlink x", "/group unlink [in:]", "/group unlink in:flat-3b"),
     ],
 )
 def test_the_reply_ends_with_the_usage_line_and_an_example_that_works(
@@ -65,15 +75,19 @@ def test_the_reply_ends_with_the_usage_line_and_an_example_that_works(
     assert draft.problems == ()
 
 
-@pytest.mark.parametrize("command", ["/expense", "/transfer", "/income", "/timezone"])
+@pytest.mark.parametrize(
+    "command", ["/expense", "/transfer", "/income", "/group", "/member", "/timezone"]
+)
 def test_the_usage_line_names_every_option_of_the_command(command: str) -> None:
-    draft = parse_command(f"{command} x:1")
+    text = f"{command} x:1"
+    draft = parse_command(text)
     assert draft is not None
     [options] = [problem.candidates for problem in draft.problems if problem.input == "x:"]
 
-    [usage] = re.findall(r"^Usage: (.*)$", usage_reply(draft), re.MULTILINE)
+    _, _, usage = usage_reply(text).partition("\n\nUsage:")
 
-    assert tuple(re.findall(r"\[(\w+:)\]", usage)) == options
+    # Several actions of a command can have the same option.
+    assert tuple(dict.fromkeys(re.findall(r"\[(\w+:)\]", usage))) == options
 
 
 @pytest.mark.parametrize("text", ["/account bank", "/account when:now"])
@@ -130,6 +144,7 @@ Example: /account new bank 150"""
             '"from:" is not an option of this command. Its options are on: and note:.',
         ),
         ("/timezone lisbon on:today", '"on:" is not an option. This command has none.'),
+        ("/group on:today", '"on:" is not an option of this command. Its option is in:.'),
         ("/expense 12 rent at:a At:b", '"At:" is there more than once.'),
         ("/expense 12 rent from:", '"from:" has nothing after it.'),
         (
@@ -175,7 +190,7 @@ def test_the_reply_starts_with_what_is_wrong(text: str, explanation: str) -> Non
 
 
 def reply_about(*problems: DraftProblem) -> str:
-    return usage_reply(ExpenseDraft(problems=problems))
+    return usage_reply("/expense 12 rent", *problems)
 
 
 @pytest.mark.parametrize(
@@ -261,6 +276,24 @@ def reply_about(*problems: DraftProblem) -> str:
         ),
         (
             DraftProblem(
+                kind=NameProblemKind.SEVERAL_GROUPS, input="", candidates=("Flat 3B", "Lisbon trip")
+            ),
+            "You are in more than one Group: Flat 3B and Lisbon trip."
+            " Name one with in:, such as in:flat-3b.",
+        ),
+        (
+            DraftProblem(kind=NameProblemKind.ONLY_PERSONAL_GROUP, input=""),
+            "You have no Group besides your Personal Group. Make one with /group new <name>.",
+        ),
+        (
+            DraftProblem(
+                kind=NameProblemKind.NOT_THE_LINKED_GROUP, input="lisbon", candidates=("Flat 3B",)
+            ),
+            '"lisbon" is not the Group of this chat. Here you can manage only Flat 3B.'
+            " For another Group, send the command in our private chat.",
+        ),
+        (
+            DraftProblem(
                 kind=NameProblemKind.UNKNOWN_TIME_ZONE,
                 input="lisboa",
                 candidates=("Europe/Lisbon", "Africa/Lagos"),
@@ -312,6 +345,13 @@ def test_the_reply_says_what_is_wrong_with_a_date(text: str, explanation: str) -
                 candidates=("Flat", "flat"),
             ),
             '"@ben" fits more than one Group: Flat and flat.'
+            " Their names match, so one of them needs a new name.",
+        ),
+        (
+            DraftProblem(
+                kind=NameProblemKind.SEVERAL_GROUPS, input="", candidates=("Flat", "flat")
+            ),
+            "You are in more than one Group: Flat and flat."
             " Their names match, so one of them needs a new name.",
         ),
         # `in:flat` still fits two Groups, but `in:lisbon-trip` fits one.

@@ -20,7 +20,6 @@ from kitty_bot.drafts import (
 )
 from kitty_bot.happened_at import DateProblem, DateProblemKind, read_happened_at
 from kitty_bot.receipts import write_receipt
-from kitty_bot.usage import usage_reply
 
 logger = logging.getLogger(__name__)
 
@@ -70,10 +69,10 @@ async def record(
         # can't fix it.
         if call.draft.on is not None and "happened_at_in_future" in error.field_codes:
             in_future = DraftProblem(kind=DateProblemKind.IN_FUTURE, input=call.draft.on)
-            return usage_reply(call.draft, in_future)
+            return call.usage_reply(in_future)
         if "note_too_long" in error.field_codes:
             too_long = DraftProblem(kind=CommandProblemKind.NOTE_TOO_LONG, input="note:")
-            return usage_reply(call.draft, too_long)
+            return call.usage_reply(too_long)
         if reply := error.pick_reply(replies_by_code):
             return reply
         raise

@@ -1,8 +1,10 @@
 """Finds what the names in a draft mean, in the directory of the User who sent it.
 
 Each function that takes a name gives the one item that it means, or a problem with every
-candidate. It never picks one of several. `default_account` and `own_member` give what a command
-means when it names nothing. The functions that end in `_problem` only build a problem.
+candidate. It never picks one of several. The one exception is `check_linked_group`: the group chat
+already says which Group it means, so it takes that one, or gives a problem with that one alone.
+`default_account` and `own_member` give what a command means when it names nothing. The functions
+that end in `_problem` only build a problem.
 """
 
 from collections.abc import Callable, Iterable, Sequence
@@ -15,6 +17,7 @@ from kitty_bot.channel_api.models import (
     DirectoryAccount,
     DirectoryGroup,
     DirectoryMember,
+    GroupRef,
 )
 from kitty_bot.drafts import DraftProblem, NameProblemKind
 from kitty_bot.match_key import match_key, username_key
@@ -83,6 +86,11 @@ def own_member(group: DirectoryGroup) -> DirectoryMember:
     return next(member for member in group.members if member.is_me)
 
 
+def own_group(directory: Directory, linked: GroupRef) -> DirectoryGroup | None:
+    """Give the Group that a chat is linked to, or `None` if the sender isn't a Member of it."""
+    return next((group for group in directory.groups if group.id == linked.id), None)
+
+
 def find_member(group: DirectoryGroup, name: str) -> DirectoryMember | DraftProblem:
     """Find a Member by the whole Member name or Username, with or without `@`. `me` is the sender.
 
@@ -95,16 +103,15 @@ def find_member(group: DirectoryGroup, name: str) -> DirectoryMember | DraftProb
 def choose_group(
     directory: Directory, name: str | None, members: Iterable[str] = ()
 ) -> DirectoryGroup | DraftProblem:
-    """Choose the Group that a command in the private chat goes to.
+    """Choose the Group that a command in the private chat records in.
 
     `name` is what `in:` names. `members` has each Member that the command names, as typed. A
     Group that `in:` names can lack some of them, and then `find_member` gives the problem.
     """
     if name is not None:
-        matches = _by_key_or_prefix(name, directory.groups)
-        return _only_one(name, matches, directory.groups, NameProblemKind.UNKNOWN_GROUP)
+        return _find_group(directory, name)
 
-    typed_names = [name for name in dict.fromkeys(members) if not _is_me(name)]
+    typed_names = [name for name in dict.fromkeys(members) if not is_me(name)]
     for typed_name in typed_names:
         if not any(_members_named(typed_name, group) for group in directory.groups):
             everyone = [member for group in directory.groups for member in group.members]
@@ -138,6 +145,43 @@ def choose_group(
     return DraftProblem(kind=kind, input=", ".join(typed_names), candidates=_names(candidates))
 
 
+def choose_group_to_manage(directory: Directory, name: str | None) -> DirectoryGroup | DraftProblem:
+    """Choose the Group that `/group` or `/member` in the private chat is about.
+
+    `name` is what `in:` names. Unlike `choose_group`, this never falls back to the Personal Group.
+    """
+    if name is not None:
+        return _find_group(directory, name)
+    groups = [group for group in directory.groups if not group.is_personal]
+    if not groups:
+        return DraftProblem(kind=NameProblemKind.ONLY_PERSONAL_GROUP, input="")
+    if len(groups) > 1:
+        return DraftProblem(
+            kind=NameProblemKind.SEVERAL_GROUPS, input="", candidates=_names(groups)
+        )
+    return groups[0]
+
+
+def check_linked_group(
+    directory: Directory, linked: DirectoryGroup, name: str | None
+) -> DirectoryGroup | DraftProblem:
+    """Give the Group of a group chat, or a problem if `in:` names another one.
+
+    `name` is what `in:` names. If it fits several Groups, the chat says which one it means. The
+    problem doesn't say if the sender has a Group with that name, because the chat reads it.
+    """
+    if name is None or linked in _by_key_or_prefix(name, directory.groups):
+        return linked
+    return DraftProblem(
+        kind=NameProblemKind.NOT_THE_LINKED_GROUP, input=name, candidates=_names([linked])
+    )
+
+
+def _find_group(directory: Directory, name: str) -> DirectoryGroup | DraftProblem:
+    matches = _by_key_or_prefix(name, directory.groups)
+    return _only_one(name, matches, directory.groups, NameProblemKind.UNKNOWN_GROUP)
+
+
 def _find_account(
     directory: Directory, name: str, *, can_use: Callable[[DirectoryAccount], bool]
 ) -> DirectoryAccount | DraftProblem:
@@ -150,13 +194,14 @@ def _find_account(
     return _only_one(name, matches, accounts, NameProblemKind.UNKNOWN_ACCOUNT)
 
 
-def _is_me(typed: str) -> bool:
+def is_me(typed: str) -> bool:
+    """Say if a name means the sender. The backend gives it to no Member."""
     return match_key(typed) == _ME
 
 
 def _members_named(typed: str, group: DirectoryGroup) -> list[DirectoryMember]:
     """List each Member that a name fits. One Member's Username can be another one's name."""
-    if _is_me(typed):
+    if is_me(typed):
         return [member for member in group.members if member.is_me]
     username = username_key(typed)
     by_name = _by_key(typed, group.members)

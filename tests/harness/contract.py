@@ -139,6 +139,8 @@ def _check_query(name: str, declared: dict[str, Any], pointer: str, text: str | 
     if schema.get("type") == "boolean":
         # In a query every value is text, and any other text than these two is no boolean.
         value = {"true": True, "false": False}.get(text, text)
+    elif schema.get("type") == "integer" and re.fullmatch(r"-?\d+", text, re.ASCII):
+        value = int(text)
     _validate(value, f"{pointer}/schema", name)
 
 

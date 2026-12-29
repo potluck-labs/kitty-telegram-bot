@@ -1,4 +1,4 @@
-"""What the bot does with every command that works in the private chat, before its own handler."""
+"""What the bot does with every command, before its own handler."""
 
 import pytest
 from aiogram import Bot
@@ -7,8 +7,9 @@ from aiogram.types import Message
 
 from kitty_bot.accounts import show_accounts
 from kitty_bot.command_call import CommandCall
+from kitty_bot.command_list import Action, Command
 from kitty_bot.drafts import AccountDraft
-from kitty_bot.private_commands import PrivateCommand
+from kitty_bot.parser import parse_account
 from tests.harness.backend import FakeBackend, problem
 from tests.harness.logs import LogOutput
 from tests.harness.telegram import FakeTelegram, buttons, start_up
@@ -21,7 +22,7 @@ def canned_answers(telegram: FakeTelegram) -> None:
 
 
 # One command with one action, so a later action doesn't change these tests.
-COMMANDS = (PrivateCommand("account", "See your Accounts", {None: show_accounts}),)
+COMMANDS = (Command("account", "See your Accounts", parse_account, {None: Action(show_accounts)}),)
 
 
 async def test_a_command_that_names_this_bot_runs(
@@ -41,7 +42,7 @@ async def test_a_handler_gets_an_idempotency_key_made_from_the_chat_and_the_mess
     async def show_key(call: CommandCall[AccountDraft]) -> str:
         return call.idempotency_key
 
-    command = PrivateCommand("account", "See your Accounts", {None: show_key})
+    command = Command("account", "See your Accounts", parse_account, {None: Action(show_key)})
 
     await send("/account", bot, backend, commands=(command,))
 

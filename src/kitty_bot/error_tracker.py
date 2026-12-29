@@ -1,7 +1,8 @@
 """Reports crashes to Sentry in the EU, without personal data.
 
 A crash is an exception that reaches an ERROR log line. aiogram logs one for a handler that
-throws, asyncio for a task, and `main` for the whole bot.
+throws, asyncio for a task, `main` for the whole bot, and the Notification loop for a bug that it
+survives.
 
 A failed poll isn't one. aiogram logs it without its exception and polls again, so an outage of
 Telegram sends no events, and neither does a bot token that Telegram no longer accepts.

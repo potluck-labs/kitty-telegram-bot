@@ -5,6 +5,8 @@ from pathlib import Path
 import pytest
 import sentry_sdk
 from aiogram import Bot
+from aiogram.methods import SendMessage
+from aiogram.types import Message
 
 from kitty_bot import health
 from kitty_bot.backend import HttpBackendClient, open_http
@@ -12,8 +14,9 @@ from kitty_bot.logs import configure_logging
 from tests.harness.backend import BACKEND_URL, FakeBackend
 from tests.harness.error_tracker import FakeSentry
 from tests.harness.logs import LogOutput
-from tests.harness.telegram import FakeTelegram
-from tests.harness.time import FakeTime
+from tests.harness.telegram import FakeTelegram, start_up
+from tests.harness.time import FakeTime, TimeByHand
+from tests.harness.updates import message
 
 
 @pytest.fixture(autouse=True)
@@ -33,6 +36,13 @@ def bot(telegram: FakeTelegram) -> Bot:
 
 
 @pytest.fixture
+async def started_bot(bot: Bot, telegram: FakeTelegram) -> None:
+    """Let the bot learn its username, as in production, and let Telegram accept its messages."""
+    telegram.answer(SendMessage, Message.model_validate(message(None)))
+    await start_up(bot, telegram)
+
+
+@pytest.fixture
 def backend() -> FakeBackend:
     return FakeBackend()
 
@@ -40,6 +50,12 @@ def backend() -> FakeBackend:
 @pytest.fixture
 def time() -> FakeTime:
     return FakeTime()
+
+
+@pytest.fixture
+async def hand_time() -> TimeByHand:
+    """Time for a test that says itself when each wait of the bot is over."""
+    return TimeByHand()
 
 
 @pytest.fixture

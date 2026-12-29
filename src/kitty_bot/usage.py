@@ -3,16 +3,15 @@
 The reply is plain text, so send it without a parse mode.
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import assert_never
 
 from kitty_bot.amounts import AmountProblemKind
 from kitty_bot.drafts import (
     MOST_NOTE_CHARACTERS,
-    AccountAction,
-    AccountDraft,
+    CommandDraft,
     CommandProblemKind,
-    Draft,
     DraftProblem,
     NameProblemKind,
     SplitProblemKind,
@@ -21,37 +20,9 @@ from kitty_bot.happened_at import DateProblemKind
 from kitty_bot.match_key import as_one_word, match_key
 from kitty_bot.utf16 import cut
 
-# Each one is the usage line and an example.
-_COMMANDS = {
-    "expense": (
-        "/expense <amount> <category> [at:] [by:] [from:] [split:] [in:] [on:] [note:]",
-        "/expense 36.90 eating-out at:Pizza Hut on:20.11 18:30",
-    ),
-    "transfer": (
-        "/transfer <amount> <from-account> <to-account> [on:] [note:]",
-        "/transfer 200 bank cash note:for the market",
-    ),
-    "income": (
-        "/income <amount> [account] [on:] [note:]",
-        "/income 2400 bank note:salary november",
-    ),
-    "timezone": ("/timezone [zone]", "/timezone lisbon"),
-}
-_ACCOUNT_ACTIONS = {
-    AccountAction.NEW: ("/account new <name> [opening balance]", "/account new bank 150"),
-    AccountAction.RENAME: (
-        "/account rename <name> <new name>",
-        "/account rename visa Credit card",
-    ),
-    AccountAction.OPENING: ("/account opening <name> <amount>", "/account opening cash 40"),
-    AccountAction.DEFAULT: ("/account default <name>", "/account default cash"),
-    AccountAction.CLOSE: ("/account close <name>", "/account close revolut"),
-    AccountAction.REOPEN: ("/account reopen <name>", "/account reopen revolut"),
-    AccountAction.DELETE: ("/account delete <name>", "/account delete credit-card"),
-}
-
 # A Telegram message can be 4096 UTF-16 code units, and a reply that repeats all of one wouldn't
-# fit. The 20 Accounts that a User can have do fit, because that list comes only once.
+# fit. Two lists show every name, and fit because each comes only once: the 20 Accounts of a User,
+# and the 49 Groups besides the Personal Group, which are in a reply with no other problem.
 _MOST_PROBLEMS = 5
 _MOST_UNITS = 40
 _MOST_NAMES = 10
@@ -62,27 +33,48 @@ _ADD_AN_ACCOUNT = "Add an Account with /account new."
 _RENAME_ONE = "Their names match, so one of them needs a new name."
 
 
-def usage_reply(draft: Draft, *found_later: DraftProblem) -> str:
-    """Say what is wrong with a draft, and how to type the command.
+@dataclass(frozen=True)
+class Usage:
+    """How to type a command, or one action of it. Both fields leave out the command and the action.
 
-    `found_later` has the problems that only a look at the names finds.
+    `/account new <name>` has the arguments `<name>`, and its example can be `bank`.
     """
-    if not isinstance(draft, AccountDraft):
-        usage, example = _COMMANDS[draft.command]
-    elif draft.action is not None:
-        usage, example = _ACCOUNT_ACTIONS[draft.action]
-    else:
-        usage = "\n".join(["\n/account", *(usage for usage, _ in _ACCOUNT_ACTIONS.values())])
-        _, example = _ACCOUNT_ACTIONS[AccountAction.NEW]
-    # Two names in one command can both mean Untracked money, and one explanation is enough.
-    problems = (*draft.problems, *found_later)[:_MOST_PROBLEMS]
-    lines = dict.fromkeys(_explain(problem) for problem in problems)
-    explanations = "\n".join(lines)
-    gap = "" if usage.startswith("\n") else " "
-    return f"{explanations}\n\nUsage:{gap}{usage}\nExample: {example}"
+
+    arguments: str = ""
+    example: str = ""
 
 
-def _explain(problem: DraftProblem) -> str:
+@dataclass(frozen=True)
+class CommandUsage:
+    """How to type a command, for the reply to someone who typed it wrong."""
+
+    # What the reply calls the command, such as `/account` or `/group@kitty_bot`.
+    command: str
+    # Only the actions that work in the chat. `None` is the command without an action.
+    usages: Mapping[str | None, Usage]
+
+    def reply(self, draft: CommandDraft, *found_later: DraftProblem) -> str:
+        """Say what is wrong with a draft, and how to type the command.
+
+        `found_later` has the problems that only a look at the names finds.
+        """
+        # Without an action, the reply lists every one, and its example is that of the first.
+        has_action = draft.action is not None and draft.action in self.usages
+        shown_actions = [draft.action] if has_action else [*self.usages]
+        lines = [self._line(action, self.usages[action].arguments) for action in shown_actions]
+        first = next((action for action in shown_actions if action is not None), None)
+        example = self._line(first, self.usages[first].example)
+        # Two names in one command can both mean Untracked money, and one explanation is enough.
+        problems = (*draft.problems, *found_later)[:_MOST_PROBLEMS]
+        explanations = "\n".join(dict.fromkeys(_explain(problem, self) for problem in problems))
+        usage = f" {lines[0]}" if len(lines) == 1 else "\n" + "\n".join(lines)
+        return f"{explanations}\n\nUsage:{usage}\nExample: {example}"
+
+    def _line(self, action: str | None, arguments: str) -> str:
+        return " ".join(word for word in (self.command, action, arguments) if word)
+
+
+def _explain(problem: DraftProblem, usage: CommandUsage) -> str:
     typed = _quote(problem.input)
     match problem.kind:
         case AmountProblemKind.NOT_AN_AMOUNT:
@@ -117,8 +109,9 @@ def _explain(problem: DraftProblem) -> str:
                 " Type a name with hyphens instead of spaces, such as eating-out."
             )
         case CommandProblemKind.UNKNOWN_OPTION if problem.candidates:
+            verb = "option is" if len(problem.candidates) == 1 else "options are"
             options = _list(problem.candidates)
-            return f"{typed} is not an option of this command. Its options are {options}."
+            return f"{typed} is not an option of this command. Its {verb} {options}."
         case CommandProblemKind.UNKNOWN_OPTION:
             return f"{typed} is not an option. This command has none."
         case CommandProblemKind.REPEATED_OPTION:
@@ -126,17 +119,16 @@ def _explain(problem: DraftProblem) -> str:
         case CommandProblemKind.EMPTY_OPTION:
             return f"{typed} has nothing after it."
         case CommandProblemKind.UNKNOWN_ACTION:
-            actions = _list(problem.candidates)
-            return f"{typed} is not something /account does. Its actions are {actions}."
+            explanation = f"{typed} is not something {usage.command} does."
+            actions = [action for action in usage.usages if action is not None]
+            if not actions:
+                return explanation
+            verb = "action is" if len(actions) == 1 else "actions are"
+            return f"{explanation} Its {verb} {_list(actions)}."
         case CommandProblemKind.MORE_LINES:
             return "A command is one line. Send each command as its own message."
         case CommandProblemKind.NOTE_TOO_LONG:
             return f"A Note has at most {MOST_NOTE_CHARACTERS} characters, and this one is longer."
-        case CommandProblemKind.ANOTHER_MEMBER_PAID:
-            return (
-                f"{typed} can't be the Payer, because you can only record an Expense that you paid."
-                " Leave out by:."
-            )
         case SplitProblemKind.MIXED:
             return (
                 "A Split can't mix amounts and percentages."
@@ -183,13 +175,26 @@ def _explain(problem: DraftProblem) -> str:
             return f"No Group has all of {typed}. Some of them are in {groups}."
         case NameProblemKind.SEVERAL_GROUPS_HAVE_ALL:
             names = problem.candidates
-            usable = _name_with_its_own_key(names)
-            instead = (
-                f"Name one with in:, such as in:{as_one_word(usable)}." if usable else _RENAME_ONE
+            return f"{typed} fits more than one Group: {_list(names)}. {_name_one(names)}"
+        case NameProblemKind.SEVERAL_GROUPS:
+            names = problem.candidates
+            return f"You are in more than one Group: {_list_all(names, 'and')}. {_name_one(names)}"
+        case NameProblemKind.ONLY_PERSONAL_GROUP:
+            return "You have no Group besides your Personal Group. Make one with /group new <name>."
+        case NameProblemKind.NOT_THE_LINKED_GROUP:
+            linked = _list(problem.candidates)
+            return (
+                f"{typed} is not the Group of this chat. Here you can manage only {linked}."
+                " For another Group, send the command in our private chat."
             )
-            return f"{typed} fits more than one Group: {_list(names)}. {instead}"
         case _:
             assert_never(problem.kind)
+
+
+def _name_one(groups: Sequence[str]) -> str:
+    """Say how to choose one of several Groups with `in:`."""
+    usable = _name_with_its_own_key(groups)
+    return f"Name one with in:, such as in:{as_one_word(usable)}." if usable else _RENAME_ONE
 
 
 def _name_with_its_own_key(names: Sequence[str]) -> str | None:

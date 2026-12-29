@@ -1,24 +1,30 @@
 """What the parser makes of a command's text."""
 
+from typing import Annotated
+
 import pytest
-from pydantic import TypeAdapter
+from pydantic import Field, TypeAdapter
 
 from kitty_bot.amounts import AmountProblemKind
 from kitty_bot.drafts import (
     AccountAction,
     AccountDraft,
+    CommandDraft,
     CommandProblemKind,
-    Draft,
     DraftProblem,
     ExpenseDraft,
+    GroupAction,
+    GroupDraft,
     IncomeDraft,
+    MemberAction,
+    MemberDraft,
     SplitDraft,
     SplitKind,
     SplitProblemKind,
     TimezoneDraft,
     TransferDraft,
 )
-from kitty_bot.parser import parse_command
+from tests.harness.commands import parse_command
 
 
 @pytest.mark.parametrize(
@@ -38,7 +44,7 @@ from kitty_bot.parser import parse_command
         ),
     ],
 )
-def test_an_expense_becomes_a_draft(text: str, draft: Draft) -> None:
+def test_an_expense_becomes_a_draft(text: str, draft: CommandDraft) -> None:
     assert parse_command(text) == draft
 
 
@@ -156,14 +162,44 @@ def test_a_wrong_expense_has_one_problem(text: str, problem: DraftProblem) -> No
         ("/account close bank", AccountDraft(action=AccountAction.CLOSE, account="bank")),
         ("/account reopen bank", AccountDraft(action=AccountAction.REOPEN, account="bank")),
         ("/account delete bank", AccountDraft(action=AccountAction.DELETE, account="bank")),
+        ("/group", GroupDraft()),
+        ("/group in:Lisbon trip", GroupDraft(group="Lisbon trip")),
+        ("/group link in:lisbon", GroupDraft(action=GroupAction.LINK, group="lisbon")),
+        ("/group unlink in:lisbon", GroupDraft(action=GroupAction.UNLINK, group="lisbon")),
+        (
+            "/group new Lisbon  trip",
+            GroupDraft(action=GroupAction.NEW, new_name="Lisbon trip"),
+        ),
+        ("/group invite", GroupDraft(action=GroupAction.INVITE)),
+        (
+            "/group invite in:Lisbon trip",
+            GroupDraft(action=GroupAction.INVITE, group="Lisbon trip"),
+        ),
+        (
+            "/group new Trip in:flat",
+            GroupDraft(action=GroupAction.NEW, new_name="Trip in:flat"),
+        ),
+        (
+            "/group rename Lisbon  trip in:flat 3b",
+            GroupDraft(action=GroupAction.RENAME, group="flat 3b", new_name="Lisbon trip"),
+        ),
+        ("/member", MemberDraft()),
+        ("/member in:Lisbon trip", MemberDraft(group="Lisbon trip")),
+        (
+            "/member add Uncle  Tom in:flat 3b",
+            MemberDraft(action=MemberAction.ADD, group="flat 3b", new_name="Uncle Tom"),
+        ),
+        (
+            "/member rename ben-n Big  Ben in:flat 3b",
+            MemberDraft(
+                action=MemberAction.RENAME, group="flat 3b", member="ben-n", new_name="Big Ben"
+            ),
+        ),
     ],
 )
-def test_every_command_becomes_a_draft_without_problems(text: str, draft: Draft) -> None:
+def test_every_command_becomes_a_draft_without_problems(text: str, draft: CommandDraft) -> None:
     assert parse_command(text) == draft
     assert draft.problems == ()
-
-
-ACTIONS = ("new", "rename", "opening", "default", "close", "reopen", "delete")
 
 
 @pytest.mark.parametrize(
@@ -183,7 +219,7 @@ ACTIONS = ("new", "rename", "opening", "default", "close", "reopen", "delete")
         ),
         (
             "/account bank 150",
-            DraftProblem(kind=CommandProblemKind.UNKNOWN_ACTION, input="bank", candidates=ACTIONS),
+            DraftProblem(kind=CommandProblemKind.UNKNOWN_ACTION, input="bank"),
         ),
         ("/account new", DraftProblem(kind=CommandProblemKind.MISSING_ARGUMENT, input="")),
         # The last word is the opening balance, so the name is what is missing.
@@ -377,6 +413,19 @@ def test_other_texts_give_no_draft(text: str) -> None:
     assert parse_command(text) is None
 
 
+# The field `command` says which draft to load.
+type AnyDraft = Annotated[
+    ExpenseDraft
+    | TransferDraft
+    | IncomeDraft
+    | AccountDraft
+    | GroupDraft
+    | MemberDraft
+    | TimezoneDraft,
+    Field(discriminator="command"),
+]
+
+
 @pytest.mark.parametrize(
     "text",
     [
@@ -388,12 +437,14 @@ def test_other_texts_give_no_draft(text: str) -> None:
         "/account",
         "/account new visa -320",
         "/account bank",
+        "/group new Lisbon trip",
+        "/member rename dad Father",
         "/timezone lisbon",
     ],
 )
 def test_a_draft_loads_back_unchanged(text: str) -> None:
     draft = parse_command(text)
-    drafts: TypeAdapter[Draft] = TypeAdapter(Draft)
+    drafts: TypeAdapter[AnyDraft] = TypeAdapter(AnyDraft)
 
     assert draft is not None
     assert drafts.validate_json(draft.model_dump_json()) == draft

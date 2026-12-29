@@ -14,7 +14,6 @@ from kitty_bot.resolver import (
     find_account,
     find_open_account,
 )
-from kitty_bot.usage import usage_reply
 
 NO_ACCOUNTS = "You have no Accounts yet. Add one with /account new <name> [opening balance]."
 NAME_RESERVED = "The name untracked is reserved for Untracked money. Choose another name."
@@ -173,8 +172,8 @@ async def choose_default_account(call: CommandCall[AccountDraft]) -> str:
         choose,
         untracked=UNTRACKED_NOT_DEFAULT,
         other_replies=lambda account: {
-            "account_closed": usage_reply(
-                call.draft, closed_account_problem(account, required(call.draft.account))
+            "account_closed": call.usage_reply(
+                closed_account_problem(account, required(call.draft.account))
             )
         },
     )
@@ -199,7 +198,7 @@ async def _change(
     if isinstance(found, DraftProblem):
         if found.kind is NameProblemKind.UNTRACKED_MONEY:
             return untracked
-        return usage_reply(call.draft, found)
+        return call.usage_reply(found)
     try:
         return await write(found, directory)
     except BackendError as error:

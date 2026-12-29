@@ -1,10 +1,12 @@
-"""Starts the bot: settings, startup checks, then long polling (ADR 0006)."""
+"""Starts the bot: settings, startup checks, then long polling (ADR 0006) and Notifications."""
 
 import asyncio
 import logging
 import sys
 import time
-from collections.abc import Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from contextlib import asynccontextmanager
+from uuid import uuid4
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.session.middlewares.base import NextRequestMiddlewareType
@@ -16,12 +18,13 @@ from sentry_sdk.transport import Transport
 
 from kitty_bot.backend import ApiVersion, BackendClient, BackendError, HttpBackendClient, open_http
 from kitty_bot.channel_api import CONTRACT_VERSION
+from kitty_bot.command_list import Chats, Command, commands_in
 from kitty_bot.config import Settings
 from kitty_bot.dispatcher import build_dispatcher
 from kitty_bot.error_tracker import start_error_tracker
 from kitty_bot.health import record_poll
 from kitty_bot.logs import configure_logging
-from kitty_bot.private_commands import PrivateCommand
+from kitty_bot.notification_loop import NotificationLoop
 from kitty_bot.telegram import TelegramSession
 
 logger = logging.getLogger(__name__)
@@ -60,8 +63,18 @@ async def _run_with(settings: Settings) -> int:
         return await run(bot, build_dispatcher(settings.allowed_users, backend), backend)
 
 
-async def run(bot: Bot, dispatcher: Dispatcher, backend: BackendClient) -> int:
-    """Check Telegram and the backend, set the menus, then poll until a signal stops the bot."""
+async def run(
+    bot: Bot,
+    dispatcher: Dispatcher,
+    backend: BackendClient,
+    *,
+    clock: Callable[[], float] = time.monotonic,
+    wait: Callable[[float], Awaitable[None]] = asyncio.sleep,
+) -> int:
+    """Check Telegram and the backend, and set the menus. Then poll until a signal stops the bot.
+
+    Next to polling, the bot delivers Notifications. `clock` and `wait` are for that loop.
+    """
     try:
         if (await bot.me()).can_read_all_group_messages:
             logger.error(
@@ -74,10 +87,24 @@ async def run(bot: Bot, dispatcher: Dispatcher, backend: BackendClient) -> int:
         await _set_menus(bot, dispatcher["commands"])
         bot.session.middleware(_record_answered_polls)
         logger.info("The bot starts polling", extra={"contract_version": CONTRACT_VERSION})
-        await dispatcher.start_polling(bot, close_bot_session=False)
+        # aiogram returns from polling when a signal stops it, and leaves the session open.
+        loop = NotificationLoop(bot, backend, clock=clock, wait=wait, new_uuid=uuid4)
+        async with _delivering(loop):
+            await dispatcher.start_polling(bot, close_bot_session=False)
         return 0
     finally:
         await bot.session.close()
+
+
+@asynccontextmanager
+async def _delivering(loop: NotificationLoop) -> AsyncIterator[None]:
+    """Run the loop inside this context. At the end, wait until it has acked what it sent."""
+    running = asyncio.create_task(loop.run())
+    try:
+        yield
+    finally:
+        loop.stop()
+        await running
 
 
 async def _record_answered_polls[T](
@@ -108,21 +135,21 @@ async def _check_backend(backend: BackendClient) -> None:
         )
 
 
-async def _set_menus(bot: Bot, private_chat_commands: Iterable[PrivateCommand]) -> None:
-    """Set the commands that Telegram suggests in private chats, and none in groups.
+async def _set_menus(bot: Bot, commands: Sequence[Command]) -> None:
+    """Set the commands that Telegram suggests in private chats and in group chats.
 
     Every command works without a menu, so a failure never stops the bot. The next start tries
     again.
     """
-    menu = [
-        BotCommand(command=command.name, description=command.description)
-        for command in private_chat_commands
-    ]
     try:
-        for commands, scope in (
-            (menu, BotCommandScopeAllPrivateChats()),
-            ([], BotCommandScopeAllGroupChats()),
+        for chat, scope in (
+            (Chats.PRIVATE, BotCommandScopeAllPrivateChats()),
+            (Chats.GROUP, BotCommandScopeAllGroupChats()),
         ):
-            await bot.set_my_commands(commands, scope, request_timeout=_MENU_TIMEOUT_SECONDS)
+            menu = [
+                BotCommand(command=command.name, description=command.description)
+                for command in commands_in(chat, commands)
+            ]
+            await bot.set_my_commands(menu, scope, request_timeout=_MENU_TIMEOUT_SECONDS)
     except AiogramError:
         logger.warning("The bot couldn't set the command menus", exc_info=True)

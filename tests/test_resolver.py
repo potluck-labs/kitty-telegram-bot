@@ -16,6 +16,7 @@ from kitty_bot.channel_api.models import (
 from kitty_bot.drafts import DraftProblem, NameProblemKind
 from kitty_bot.resolver import (
     choose_group,
+    choose_group_to_manage,
     find_account,
     find_category,
     find_member,
@@ -309,3 +310,58 @@ def test_another_member_with_the_senders_name_is_not_taken_for_the_sender() -> N
     assert choose_group(directory(PERSONAL, namesake), None, ["ana"]) == DraftProblem(
         kind=NameProblemKind.SEVERAL_GROUPS_HAVE_ALL, input="ana", candidates=("Personal", "Work")
     )
+
+
+TWIN = group("flat-3b", ana())
+
+
+@pytest.mark.parametrize(
+    ("groups", "typed", "chosen"),
+    [
+        pytest.param([PERSONAL, FLAT], None, FLAT, id="one Group"),
+        pytest.param([PERSONAL, FLAT, LISBON], "flat3b", FLAT, id="in: with a match"),
+        pytest.param([PERSONAL, FLAT, LISBON], "lis", LISBON, id="in: with a prefix"),
+        pytest.param([PERSONAL, FLAT, LISBON], "personal", PERSONAL, id="in:personal"),
+        pytest.param([PERSONAL], "personal", PERSONAL, id="in:personal and no other Group"),
+        pytest.param(
+            [PERSONAL, FLAT, LISBON],
+            None,
+            DraftProblem(
+                kind=NameProblemKind.SEVERAL_GROUPS,
+                input="",
+                candidates=("Flat 3B", "Lisbon trip"),
+            ),
+            id="several",
+        ),
+        pytest.param(
+            [PERSONAL],
+            None,
+            DraftProblem(kind=NameProblemKind.ONLY_PERSONAL_GROUP, input=""),
+            id="none",
+        ),
+        pytest.param(
+            [PERSONAL, FLAT, TWIN],
+            "flat3b",
+            DraftProblem(
+                kind=NameProblemKind.SEVERAL_MATCHES,
+                input="flat3b",
+                candidates=("Flat 3B", "flat-3b"),
+            ),
+            id="in: with two matches",
+        ),
+        pytest.param(
+            [PERSONAL, FLAT],
+            "lisbon",
+            DraftProblem(
+                kind=NameProblemKind.UNKNOWN_GROUP,
+                input="lisbon",
+                candidates=("Personal", "Flat 3B"),
+            ),
+            id="in: with no match",
+        ),
+    ],
+)
+def test_the_group_that_a_command_manages(
+    groups: list[DirectoryGroup], typed: str | None, chosen: DirectoryGroup | DraftProblem
+) -> None:
+    assert choose_group_to_manage(directory(*groups), typed) == chosen

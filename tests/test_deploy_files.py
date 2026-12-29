@@ -6,6 +6,9 @@ from typing import Any
 import pytest
 import yaml
 
+from kitty_bot.backend import RETRY_SECONDS
+from kitty_bot.notification_loop import SEND_SECONDS
+
 STACK: dict[str, Any] = yaml.safe_load(
     (Path(__file__).parents[1] / "deploy" / "compose.yaml").read_text()
 )
@@ -46,3 +49,11 @@ def test_the_bot_gets_each_secret_as_a_file_and_reaches_the_backend_by_name() ->
     environment = SERVICES["bot"]["environment"]
     assert names.isdisjoint(name.lower() for name in environment)
     assert environment["BACKEND_URL"] == "http://backend:3000"
+
+
+def test_the_bot_gets_time_to_finish_its_messages_and_ack_them() -> None:
+    # Without this, Docker kills the bot 10 seconds after it asks it to stop.
+    seconds = int(SERVICES["bot"]["stop_grace_period"].removesuffix("s"))
+
+    # Python and polling need a few seconds to stop too.
+    assert seconds >= SEND_SECONDS + RETRY_SECONDS + 10

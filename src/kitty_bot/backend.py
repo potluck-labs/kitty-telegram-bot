@@ -1,22 +1,44 @@
 """The client adapter for the Kitty backend, as contracts/channel-api.yaml describes it."""
 
 import asyncio
+import logging
 import re
-from collections.abc import Awaitable, Callable, Generator, Mapping
+from collections.abc import Awaitable, Callable, Generator, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import NamedTuple, Protocol, Self
+from typing import Annotated, NamedTuple, Protocol, Self
 
 import httpx
-from pydantic import BaseModel, TypeAdapter, ValidationError
+from pydantic import BaseModel, Field, SecretStr, TypeAdapter, ValidationError
 
 from kitty_bot.channel_api.models import (
     AcceptNoticeRequest,
     Account,
+    Ack,
+    AckRequest,
+    ChannelId,
+    ChatLink,
     CreateAccountRequest,
+    CreatedGroup,
+    CreateGroupRequest,
     CreateUserRequest,
     Directory,
+    ExpiringCode,
+    Group,
+    GroupMember,
+    GroupRecipient,
     Id,
+    InviteCode,
+    JoinGroupRequest,
+    LeaseRenewal,
+    LeaseRenewalRequest,
+    LimitName,
+    LinkChatRequest,
+    Membership,
+    MigrateChatRequest,
+    NameRequest,
     NoticeVersion,
+    Notification,
+    NotificationRecipient,
     PrivacyNotice,
     Problem,
     SetDefaultAccountRequest,
@@ -24,7 +46,10 @@ from kitty_bot.channel_api.models import (
     Transaction,
     TransactionRequest,
     UpdateAccountRequest,
+    UserRecipient,
 )
+
+logger = logging.getLogger(__name__)
 
 TIMEOUT_SECONDS = 10.0
 
@@ -41,7 +66,8 @@ _UNCONFIRMED_CODES = ("request_in_progress", "idempotency_key_reused")
 class BackendError(Exception):
     """The backend didn't answer, refused, or answered something the contract doesn't allow.
 
-    A refusal has the `code` of its Problem Details, and the codes of the fields that failed.
+    A refusal has the `code` of its Problem Details, and the codes of the fields that failed. With
+    `limit_reached`, `limit` names the limit.
     `is_unconfirmed` says that a write may have worked, or may still work.
     """
 
@@ -50,6 +76,7 @@ class BackendError(Exception):
     ) -> None:
         super().__init__(message)
         self.code = problem.code if problem else None
+        self.limit: LimitName | None = problem.limit if problem else None
         self.field_codes = {error.code for error in (problem and problem.errors) or []}
         self.is_unconfirmed = (
             is_server_error or self.code is None or self.code in _UNCONFIRMED_CODES
@@ -65,7 +92,8 @@ class NoticeNotAccepted(Exception):
     """The User must accept the current privacy notice before the backend answers this call.
 
     It isn't a BackendError, so a handler that catches those lets this one through. The
-    dispatcher then shows the notice, for every handler (see privacy_notice.py).
+    dispatcher then shows the notice, for every handler (see privacy_notice.py). In a group chat,
+    it points to the private chat instead (see group_chats.py).
     """
 
 
@@ -73,7 +101,8 @@ class ActorNotRegistered(Exception):
     """The sender must sign up before the backend answers this call.
 
     Like NoticeNotAccepted, it isn't a BackendError. The dispatcher then shows the notice with
-    the button that signs the sender up (see sign_up.py).
+    the button that signs the sender up (see sign_up.py), or points to the private chat from a
+    group chat (see group_chats.py).
     """
 
 
@@ -110,6 +139,20 @@ class Actor:
 
     channel_user_id: str = field(repr=False)
     username: str | None = field(repr=False)
+
+
+@dataclass(frozen=True)
+class LeasedNotification:
+    """A Notification that the bot has to send, and the Telegram chat it goes to.
+
+    `content` is `None` when the bot can't read it, such as one of a type that is newer than the
+    bot. The chat and the content are personal data, so `repr` leaves them out.
+    """
+
+    id: Id
+    type: str
+    chat_id: str = field(repr=False)
+    content: Notification | None = field(repr=False)
 
 
 class BackendClient(Protocol):
@@ -168,6 +211,66 @@ class BackendClient(Protocol):
     async def create_transaction(
         self, actor: Actor, request: TransactionRequest, *, idempotency_key: str
     ) -> Transaction: ...
+
+    async def get_chat(self, actor: Actor, chat_id: str) -> ChatLink: ...
+
+    async def link_chat(
+        self,
+        actor: Actor,
+        *,
+        link_code: SecretStr,
+        chat_id: str,
+        title: str,
+        idempotency_key: str,
+    ) -> None: ...
+
+    async def unlink_chat(
+        self, actor: Actor | None, chat_id: str, *, idempotency_key: str
+    ) -> None: ...
+
+    async def migrate_chat(
+        self, chat_id: str, *, new_chat_id: str, idempotency_key: str
+    ) -> None: ...
+
+    async def create_group(
+        self, actor: Actor, request: CreateGroupRequest, *, idempotency_key: str
+    ) -> CreatedGroup: ...
+
+    async def get_group(self, actor: Actor, group_id: Id) -> Group: ...
+
+    async def rename_group(
+        self, actor: Actor, group_id: Id, *, name: str, idempotency_key: str
+    ) -> Group: ...
+
+    async def add_placeholder_member(
+        self, actor: Actor, group_id: Id, *, name: str, idempotency_key: str
+    ) -> GroupMember: ...
+
+    async def rename_member(
+        self, actor: Actor, group_id: Id, member_id: Id, *, name: str, idempotency_key: str
+    ) -> GroupMember: ...
+
+    async def get_invite_code(self, actor: Actor, group_id: Id) -> SecretStr: ...
+
+    async def create_chat_link_code(
+        self, actor: Actor, group_id: Id, *, idempotency_key: str
+    ) -> SecretStr: ...
+
+    async def join_group(
+        self,
+        actor: Actor,
+        *,
+        invite_code: SecretStr,
+        first_name: str,
+        last_initial: str | None,
+        idempotency_key: str,
+    ) -> Membership: ...
+
+    async def lease_notifications(self, *, limit: int) -> list[LeasedNotification]: ...
+
+    async def renew_leases(self, ids: Sequence[Id], *, idempotency_key: str) -> LeaseRenewal: ...
+
+    async def ack_notifications(self, acks: Sequence[Ack]) -> None: ...
 
 
 class _ChannelApiKey(httpx.Auth):
@@ -343,6 +446,175 @@ class HttpBackendClient:
         )
         return _parse(Transaction, response)
 
+    async def get_chat(self, actor: Actor, chat_id: str) -> ChatLink:
+        """Read which Group a chat is linked to. The User may not be a Member of it."""
+        return await self._read(ChatLink, f"/v1/chats/{chat_id}", headers=_actor_headers(actor))
+
+    async def link_chat(
+        self,
+        actor: Actor,
+        *,
+        link_code: SecretStr,
+        chat_id: str,
+        title: str,
+        idempotency_key: str,
+    ) -> None:
+        """Link a chat to the Group that the Link code belongs to."""
+        body = LinkChatRequest(
+            link_code=link_code.get_secret_value(), chat_id=ChannelId(chat_id), title=title
+        )
+        await self._write("POST", "/v1/chats", body, actor, idempotency_key, expected_status=201)
+
+    async def unlink_chat(self, actor: Actor | None, chat_id: str, *, idempotency_key: str) -> None:
+        """Remove the link between a chat and its Group. The Group and its Transactions stay.
+
+        `None` as the actor makes it a Channel call, for a chat that the bot was removed from.
+        """
+        await self._write(
+            "DELETE", f"/v1/chats/{chat_id}", None, actor, idempotency_key, expected_status=204
+        )
+
+    async def migrate_chat(self, chat_id: str, *, new_chat_id: str, idempotency_key: str) -> None:
+        """Move the link of a chat to the id that the chat has now. The Group stays the same."""
+        body = MigrateChatRequest(new_chat_id=ChannelId(new_chat_id))
+        await self._write(
+            "PUT", f"/v1/chats/{chat_id}", body, None, idempotency_key, expected_status=200
+        )
+
+    async def create_group(
+        self, actor: Actor, request: CreateGroupRequest, *, idempotency_key: str
+    ) -> CreatedGroup:
+        """Make a Group with a name, or one for a chat. The sender is its only Member."""
+        response = await self._write(
+            "POST", "/v1/groups", request, actor, idempotency_key, expected_status=201
+        )
+        return _parse(CreatedGroup, response)
+
+    async def get_group(self, actor: Actor, group_id: Id) -> Group:
+        """Read a Group of the User with its current Members and its linked chat."""
+        return await self._read(Group, f"/v1/groups/{group_id.root}", headers=_actor_headers(actor))
+
+    async def rename_group(
+        self, actor: Actor, group_id: Id, *, name: str, idempotency_key: str
+    ) -> Group:
+        """Give a Group a new name. The same name again changes nothing and tells no one."""
+        response = await self._write(
+            "PATCH",
+            f"/v1/groups/{group_id.root}",
+            NameRequest(name=name),
+            actor,
+            idempotency_key,
+            expected_status=200,
+        )
+        return _parse(Group, response)
+
+    async def add_placeholder_member(
+        self, actor: Actor, group_id: Id, *, name: str, idempotency_key: str
+    ) -> GroupMember:
+        """Add a Placeholder Member to a Group. It tells no one."""
+        response = await self._write(
+            "POST",
+            f"/v1/groups/{group_id.root}/members",
+            NameRequest(name=name),
+            actor,
+            idempotency_key,
+            expected_status=201,
+        )
+        return _parse(GroupMember, response)
+
+    async def rename_member(
+        self, actor: Actor, group_id: Id, member_id: Id, *, name: str, idempotency_key: str
+    ) -> GroupMember:
+        """Give a Member a new name in this Group. It tells no one."""
+        response = await self._write(
+            "PATCH",
+            f"/v1/groups/{group_id.root}/members/{member_id.root}",
+            NameRequest(name=name),
+            actor,
+            idempotency_key,
+            expected_status=200,
+        )
+        return _parse(GroupMember, response)
+
+    async def get_invite_code(self, actor: Actor, group_id: Id) -> SecretStr:
+        """Read the Invite code of a Group. It lets anyone in, so its `repr` hides it."""
+        answer = await self._read(
+            InviteCode, f"/v1/groups/{group_id.root}/invite-code", headers=_actor_headers(actor)
+        )
+        return SecretStr(answer.code.root)
+
+    async def create_chat_link_code(
+        self, actor: Actor, group_id: Id, *, idempotency_key: str
+    ) -> SecretStr:
+        """Make a Link code for a Group, which cancels the one before. Its `repr` hides it."""
+        response = await self._write(
+            "POST",
+            f"/v1/groups/{group_id.root}/chat-link-codes",
+            None,
+            actor,
+            idempotency_key,
+            expected_status=201,
+        )
+        return SecretStr(_parse(ExpiringCode, response).code.root)
+
+    async def join_group(
+        self,
+        actor: Actor,
+        *,
+        invite_code: SecretStr,
+        first_name: str,
+        last_initial: str | None,
+        idempotency_key: str,
+    ) -> Membership:
+        """Make the User a Member of the Group that the Invite code belongs to."""
+        body = JoinGroupRequest(
+            invite_code=invite_code.get_secret_value(),
+            first_name=first_name,
+            last_initial=last_initial,
+        )
+        response = await self._write(
+            "POST",
+            "/v1/memberships",
+            body,
+            actor,
+            idempotency_key,
+            expected_status=201,
+            send_nulls=True,
+        )
+        return _parse(Membership, response)
+
+    async def lease_notifications(self, *, limit: int) -> list[LeasedNotification]:
+        """Lease the Notifications that wait for this Channel. An empty list means there are none.
+
+        A lease lasts 5 minutes. A Notification that isn't acked by then comes back.
+        """
+        response = await self._send("GET", "/v1/notifications", params={"limit": str(limit)})
+        if response.status_code != 200:
+            raise failure(response)
+        return read_notifications(response)
+
+    async def renew_leases(self, ids: Sequence[Id], *, idempotency_key: str) -> LeaseRenewal:
+        """Lease these Notifications for another 5 minutes, except those that come back as lost."""
+        response = await self._send(
+            "POST",
+            "/v1/notifications/lease-renewals",
+            headers={"Idempotency-Key": idempotency_key},
+            json=LeaseRenewalRequest(ids=list(ids)).model_dump(mode="json"),
+        )
+        if response.status_code != 200:
+            raise failure(response)
+        return _parse(LeaseRenewal, response)
+
+    async def ack_notifications(self, acks: Sequence[Ack]) -> None:
+        """Say which Notifications are done with. A second ack of one changes nothing."""
+        response = await self._send(
+            "POST",
+            "/v1/notifications/acks",
+            json=AckRequest(acks=list(acks)).model_dump(mode="json"),
+        )
+        if response.status_code != 204:
+            raise failure(response)
+
     async def _read[T](
         self,
         answer_type: type[T],
@@ -361,17 +633,24 @@ class HttpBackendClient:
         method: str,
         path: str,
         body: BaseModel | None,
-        actor: Actor,
+        actor: Actor | None,
         idempotency_key: str,
         *,
         expected_status: int,
+        send_nulls: bool = False,
     ) -> httpx.Response:
-        """Send a change for a User. A body, or a field of it, that is `None` isn't sent."""
+        """Send a change for a User, or as a Channel call if `actor` is `None`.
+
+        A body that is `None` isn't sent. A field of it that is `None` isn't sent either, unless
+        `send_nulls` is set.
+        """
         response = await self._send(
             method,
             path,
-            headers=_actor_headers(actor) | {"Idempotency-Key": idempotency_key},
-            json=None if body is None else body.model_dump(mode="json", exclude_none=True),
+            headers=(_actor_headers(actor) if actor else {}) | {"Idempotency-Key": idempotency_key},
+            json=None
+            if body is None
+            else body.model_dump(mode="json", exclude_none=not send_nulls),
         )
         if response.status_code != expected_status:
             raise failure(response)
@@ -411,6 +690,43 @@ def _parse[T](answer_type: type[T], response: httpx.Response) -> T:
         return TypeAdapter(answer_type).validate_json(response.content)
     except ValidationError as error:
         raise BackendError(f"the body doesn't fit {answer_type}") from error
+
+
+class _UnreadableNotification(BaseModel):
+    """What a Notification of every type has. `data` stays out, because the bot can't read it."""
+
+    id: Id
+    type: str
+    recipient: NotificationRecipient
+
+
+# Each item falls back alone, so one that the bot can't read never costs it the others.
+type _PulledItem = Annotated[
+    Notification | _UnreadableNotification | object, Field(union_mode="left_to_right")
+]
+
+
+def read_notifications(response: httpx.Response) -> list[LeasedNotification]:
+    """Read the answer to a pull. An item that names no known recipient is left out."""
+    leased = []
+    for item in _parse(list[_PulledItem], response):
+        match item:
+            case Notification(root=known):
+                chat_id = _chat_of(known.recipient)
+                leased.append(LeasedNotification(known.id, known.type, chat_id, item))
+            case _UnreadableNotification():
+                chat_id = _chat_of(item.recipient)
+                leased.append(LeasedNotification(item.id, item.type, chat_id, None))
+            case _:
+                logger.warning("The bot can't read who a Notification is for, so it skips it")
+    return leased
+
+
+def _chat_of(recipient: NotificationRecipient) -> str:
+    """Give the chat to send to. The private chat with a User has the same id as the User."""
+    match recipient.root:
+        case UserRecipient(external_id=chat_id) | GroupRecipient(external_chat_id=chat_id):
+            return chat_id.root
 
 
 def _can_succeed_later(response: httpx.Response) -> bool:
