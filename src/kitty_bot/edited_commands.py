@@ -8,9 +8,15 @@ from aiogram.types import Message
 
 from kitty_bot.command_list import Command, read_command
 from kitty_bot.commands import command_name
+from kitty_bot.editable_kinds import RECORDING_COMMANDS
 from kitty_bot.start_in_group_chat import is_group_start
 
 EDIT_CHANGES_NOTHING = "Editing a sent command changes nothing. Send it again as a new message."
+# A command with a problem has no receipt, and the bot doesn't know if this one had any.
+TAP_EDIT_INSTEAD = (
+    "Editing a sent command changes nothing. To change what it recorded, tap Edit under the"
+    " receipt. If it recorded nothing, send it again as a new message."
+)
 
 
 def is_edit_to_answer(edited: Message, commands: Iterable[Command]) -> bool:
@@ -31,4 +37,5 @@ def edited_commands_router() -> Router:
 
 async def say_that_an_edit_changes_nothing(edited: Message) -> None:
     """Reply to the edited command, without a request to the backend."""
-    await edited.reply(EDIT_CHANGES_NOTHING)
+    records = command_name(edited) in RECORDING_COMMANDS
+    await edited.reply(TAP_EDIT_INSTEAD if records else EDIT_CHANGES_NOTHING)
