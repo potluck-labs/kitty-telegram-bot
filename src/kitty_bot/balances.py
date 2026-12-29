@@ -16,7 +16,7 @@ from kitty_bot.channel_api.models import (
 from kitty_bot.command_call import CommandCall
 from kitty_bot.drafts import BalanceDraft
 from kitty_bot.group_chats import is_in_group_chat
-from kitty_bot.group_to_manage import find_group_to_manage
+from kitty_bot.group_of_command import find_group_to_manage
 from kitty_bot.resolver import own_member
 from kitty_bot.utf16 import MOST_MESSAGE_UNITS
 

@@ -14,7 +14,7 @@ from kitty_bot.drafts import (
     SplitProblemKind,
     required,
 )
-from kitty_bot.group_to_manage import (
+from kitty_bot.group_of_command import (
     GroupToRecordIn,
     find_group_to_edit_in,
     find_group_to_record_in,
