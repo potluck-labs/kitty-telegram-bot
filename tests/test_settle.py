@@ -7,6 +7,7 @@ is Cash.
 import pytest
 from aiogram import Bot
 from aiogram.methods import SendMessage
+from aiogram.utils.formatting import sizeof
 
 from tests.harness.backend import (
     BANK,
@@ -283,7 +284,7 @@ SETTLE = "/settle@kitty_test_bot"
             "Ana",
             "/settle 20 @ben",
             BEN_OWES_SHARED,
-            "You owe Ben nothing in Flat 3B, so this would make a new debt."
+            "You owe Ben nothing in Flat 3B, so this would open a new balance."
             " Nothing was recorded.\nBen owes you €20.00\n\n"
             f"If Ben paid you, send:\n{SETTLE} 20 me by:@ben",
             id="the payee owes",
@@ -292,7 +293,7 @@ SETTLE = "/settle@kitty_test_bot"
             "Ben",
             "/settle 20 me by:@ana",
             BEN_OWES_SHARED,
-            "Ana owes you nothing in Flat 3B, so this would make a new debt."
+            "Ana owes you nothing in Flat 3B, so this would open a new balance."
             " Nothing was recorded.\nYou owe Ana €20.00\n\n"
             f"If you paid Ana, send:\n{SETTLE} 20 @ana",
             id="the payee owes, with by",
@@ -301,7 +302,7 @@ SETTLE = "/settle@kitty_test_bot"
             "Ana",
             "/settle 20 @ben from:my bank in:Flat 3B on:23.11 note:thanks",
             BEN_OWES_SHARED,
-            "You owe Ben nothing in Flat 3B, so this would make a new debt."
+            "You owe Ben nothing in Flat 3B, so this would open a new balance."
             " Nothing was recorded.\nBen owes you €20.00\n\n"
             "If Ben paid you, send:\n"
             f"{SETTLE} 20 me by:@ben into:my-bank in:flat-3b on:23.11 note:thanks",
@@ -312,7 +313,7 @@ SETTLE = "/settle@kitty_test_bot"
             "Ana",
             "/settle 20 @ben",
             BEN_OWES_ON_BOTH,
-            "You owe Ben nothing in Flat 3B, so this would make a new debt."
+            "You owe Ben nothing in Flat 3B, so this would open a new balance."
             " Nothing was recorded.\nBen owes you €12.34\nBen owes you €50.00 in Loans\n\n"
             "If Ben paid you, send the one that you mean:\n"
             f"{SETTLE} 20 me shared by:@ben\n{SETTLE} 20 me loan by:@ben",
@@ -322,7 +323,7 @@ SETTLE = "/settle@kitty_test_bot"
             "Ben",
             "/settle 20 @ana",
             BEN_OWES_CARA,
-            "You and Ana owe each other nothing in Flat 3B, so this would make a new debt."
+            "You and Ana owe each other nothing in Flat 3B, so this would open a new balance."
             " Nothing was recorded.\n\nTo record it anyway, name the balance:\n"
             f"{SETTLE} 20 @ana shared\n{SETTLE} 20 @ana loan",
             id="nobody owes",
@@ -331,7 +332,7 @@ SETTLE = "/settle@kitty_test_bot"
             "Ana",
             "/settle 20 me by:@ben",
             [],
-            "You and Ben owe each other nothing in Flat 3B, so this would make a new debt."
+            "You and Ben owe each other nothing in Flat 3B, so this would open a new balance."
             " Nothing was recorded.\n\nTo record it anyway, name the balance:\n"
             f"{SETTLE} 20 me shared by:@ben\n{SETTLE} 20 me loan by:@ben",
             id="nobody owes, with by",
@@ -438,6 +439,38 @@ async def test_a_copied_command_from_the_reply_works_for_a_member_without_a_user
 
     body = request_body(payer, payee, 123450, balance, origin_chat_id=str(chat["id"]))
     assert [write.body for write in backend.writes] == [body]
+
+
+# Each name still finds the same thing, because the match key ignores what makes it long.
+@pytest.mark.parametrize(
+    ("text", "command"),
+    [
+        pytest.param(f"by:b{'-' * 3700}en", "me by:ben", id="hyphens in a Member"),
+        pytest.param(f"by:b{chr(0x301) * 3700}en", "me by:ben", id="accents in a Member"),
+        pytest.param(
+            f"by:@ben into:ba{chr(0x301) * 3700}nk", "me by:@ben into:bank", id="an Account"
+        ),
+        # Everyone in a group chat reads the reply, so it never completes the name of an Account.
+        pytest.param(
+            f"by:@ben into:c{chr(0x301) * 3700}a", "me by:@ben into:ca", id="a part of an Account"
+        ),
+        pytest.param(f"by:@ben in:flat{chr(0x301) * 3700}3b", "me by:@ben in:flat3b", id="a Group"),
+        pytest.param(
+            f"by:@ben on:23.11{' ' * 3700}18:30", "me by:@ben on:23.11 18:30", id="a date"
+        ),
+    ],
+)
+async def test_the_commands_in_the_reply_fit_in_one_message_with_a_very_long_input(
+    text: str, command: str, bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    await send(f"/settle 20 me {text}", bot, backend, TELEGRAM_GROUP)
+
+    reply = sent_to_group(telegram).text
+    assert sizeof(reply) <= 4096
+    start, _, options = command.partition(" ")
+    assert reply.splitlines()[-2:] == [
+        f"{SETTLE} 20 {start} {balance} {options}" for balance in ("shared", "loan")
+    ]
 
 
 async def test_a_settlement_is_not_recorded_when_the_balances_do_not_load(
