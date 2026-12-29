@@ -105,14 +105,9 @@ def bot_added(sender: dict[str, Any] = ANA, chat: dict[str, Any] = TELEGRAM_GROU
     return service_message({"new_chat_members": [KITTY]}, sender, chat)
 
 
-async def feed(
-    update: Update,
-    bot: Bot,
-    backend: BackendClient,
-    allowed_users: frozenset[int] = frozenset({5550001}),
-) -> None:
-    """Feed an update to a bot that has Ana on its allowlist."""
-    await build_dispatcher(allowed_users, backend).feed_update(bot, update)
+async def feed(update: Update, bot: Bot, backend: BackendClient) -> None:
+    """Feed an update to a bot that has only Ana on its allowlist."""
+    await build_dispatcher(frozenset({5550001}), backend).feed_update(bot, update)
 
 
 async def send(
