@@ -42,6 +42,11 @@ GROUP_ANONYMOUS_BOT = {
 }
 
 
+# What Telegram adds to a message in a topic of a supergroup.
+IN_TOPIC = {"message_thread_id": 31, "is_topic_message": True}
+# A reply in a supergroup without topics has a thread too, but the bot can't send to that one.
+IN_REPLY_THREAD = {"message_thread_id": 7}
+
 # The person that every tap-to-mention names. Kitty doesn't use the id.
 MENTIONED_ID = 5550642
 
@@ -80,14 +85,19 @@ def tap(
     chat: dict[str, Any] | None = None,
     *,
     query_id: str = "4382bfdwdsb323b2d9",
+    place: dict[str, Any] | None = None,
 ) -> Update:
-    """Build the update of a tap on a button. Without `chat`, it is in the sender's private chat."""
+    """Build the update of a tap on a button. Without `chat`, it is in the sender's private chat.
+
+    `place` can be `IN_TOPIC` or `IN_REPLY_THREAD`.
+    """
+    in_chat = message(None, chat or {"id": sender["id"], "type": "private"})
     query = {
         "id": query_id,
         "from": sender,
         "chat_instance": "1",
         "data": data,
-        "message": message(None, chat or {"id": sender["id"], "type": "private"}),
+        "message": in_chat | (place or {}),
     }
     return Update.model_validate({"update_id": 1, "callback_query": query})
 

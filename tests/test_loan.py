@@ -17,18 +17,15 @@ from tests.harness.backend import (
     SENT_AT,
     FakeBackend,
     Write,
-    chat_link,
     flat_group,
     flat_member_id,
     loan,
     problem,
-    untracked_money,
 )
 from tests.harness.logs import LogOutput
 from tests.harness.telegram import FakeTelegram
+from tests.harness.two_members import EVERYONE, GROUP_KEY, PEOPLE, UNTRACKED
 from tests.harness.updates import (
-    ANA,
-    BEN,
     TELEGRAM_GROUP,
     send,
     sent,
@@ -36,21 +33,7 @@ from tests.harness.updates import (
     sent_to_group_and_sender,
 )
 
-pytestmark = pytest.mark.usefixtures("started_bot", "groups")
-
-UNTRACKED = untracked_money(0)
-PEOPLE = {"Ana": ANA, "Ben": BEN}
-EVERYONE = frozenset({5550001, 5550002})
-GROUP_KEY = "tg:-1001234567890:7"
-
-
-@pytest.fixture
-def groups(backend: FakeBackend) -> None:
-    """Link the chat to Flat 3B. The sender is Ana."""
-    backend.answer_chat(chat_link("Flat 3B"))
-    backend.answer_directory(
-        CASH, BANK, REVOLUT, UNTRACKED, more_groups=[flat_group(), LISBON_GROUP]
-    )
+pytestmark = pytest.mark.usefixtures("started_bot", "two_groups")
 
 
 def request_body(lender: str, borrower: str, **others: object) -> dict[str, object]:
@@ -329,7 +312,7 @@ SEE_ACCOUNTS = "Send /account in our private chat to see your Accounts."
         ),
         pytest.param(
             "/loan 50 @ben in:lisbon",
-            '"lisbon" is not the Group of this chat. Here you can manage only Flat 3B.'
+            '"lisbon" is not the Group of this chat. This chat is only for Flat 3B.'
             " For another Group, send the command in our private chat.",
             id="another group",
         ),

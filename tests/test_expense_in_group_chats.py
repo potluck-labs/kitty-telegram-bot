@@ -553,7 +553,7 @@ IN_FLAT_CHAT = ["getChat", "getDirectory"]
         pytest.param(
             "/expense 36.90 groceries in:lisbon",
             IN_FLAT_CHAT,
-            '"lisbon" is not the Group of this chat. Here you can manage only Flat 3B.'
+            '"lisbon" is not the Group of this chat. This chat is only for Flat 3B.'
             " For another Group, send the command in our private chat.",
             id="another group",
         ),
@@ -661,7 +661,8 @@ async def test_an_expense_that_the_backend_may_have_recorded_says_to_check_first
     # Nobody knows yet if Ana paid from Bank, so there is no private line.
     assert sent_to_group(telegram).text == (
         "I couldn't confirm that this was recorded."
-        " Check /balance or /account before you send it again."
+        " Check /balance@kitty_test_bot here, or /account in our private chat, before you send it"
+        " again."
     )
 
 

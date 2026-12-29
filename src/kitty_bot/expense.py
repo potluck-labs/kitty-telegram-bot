@@ -14,7 +14,7 @@ from kitty_bot.drafts import (
     SplitProblemKind,
     required,
 )
-from kitty_bot.group_to_manage import (
+from kitty_bot.group_of_command import (
     GroupToRecordIn,
     find_group_to_edit_in,
     find_group_to_record_in,
@@ -36,6 +36,10 @@ from kitty_bot.resolver import (
 )
 from kitty_bot.usage import HOW_A_SPLIT_ADDS_UP, HOW_TO_TYPE_A_PERCENTAGE
 
+MEMBERS_CHANGED = (
+    "The Members of the Group have changed since you tapped Edit, so your edit wasn't saved."
+    " Tap Edit again to get the right command."
+)
 # The bot checks these three itself, so the backend refuses one only if the two disagree.
 _SPLIT_REPLIES = {
     "split_does_not_add_up": f"The Split doesn't add up. {HOW_A_SPLIT_ADDS_UP}",
@@ -56,15 +60,21 @@ async def record_expense(call: CommandCall[ExpenseDraft]) -> str | Reply:
 
 
 async def read_expense_edit(
-    call: CommandCall[ExpenseDraft], expense: ExpenseTransaction
-) -> ReadyRequest | str:
+    call: CommandCall[ExpenseDraft], expense: ExpenseTransaction, member_count: int
+) -> ReadyRequest | str | Reply:
     """Read the command as an edit of this Expense, or give the reply that says why not.
 
-    Without `on:` the date stays, and without `from:` the Payer keeps their Account.
+    Without `on:` the date stays, and without `from:` the Payer keeps their Account. Without
+    `split:` every Member shares, so the Group must still have `member_count` Members, as when the
+    sender got the command. Someone who joined since would get a Share by accident.
     """
     found = await find_group_to_edit_in(call, expense.group, call.draft.group)
     if isinstance(found, str):
         return found
+    group = found.group
+    everyone_shares = call.draft.split is None
+    if everyone_shares and isinstance(group, DirectoryGroup) and len(group.members) != member_count:
+        return Reply(MEMBERS_CHANGED)
     ready = _read(call, found, read_new_moment(call, found.directory))
     if isinstance(ready, str):
         return ready

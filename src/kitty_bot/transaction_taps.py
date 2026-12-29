@@ -1,15 +1,15 @@
-"""What every press on a button of a Transaction does first, and what it says when it can't go on.
+"""What every tap on a button of a Transaction does first, and what it says when it can't go on.
 
-Each press reads the Transaction for the person who pressed. The Group comes from the Transaction
+Each tap reads the Transaction for the person who tapped. The Group comes from the Transaction
 and never from the chat, so an old receipt works after the chat moves or is unlinked.
 
-A presser who can't go on gets a popup that nobody else sees. The bot then posts nothing and changes
-no message. This holds for the sign-up and the privacy notice too, so a press never reaches the
+Someone who can't go on gets a popup that nobody else sees. The bot then posts nothing and changes
+no message. This holds for the sign-up and the privacy notice too, so a tap never reaches the
 error handlers that answer a command (see sign_up.py, privacy_notice.py, and group_chats.py).
 """
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 
 from aiogram import Bot
@@ -25,9 +25,10 @@ from kitty_bot.backend import (
 )
 from kitty_bot.channel_api.models import IncomeTransaction, Transaction, TransferTransaction
 from kitty_bot.group_chats import is_group_chat
-from kitty_bot.receipt_messages import ReceiptMessage
+from kitty_bot.receipt_messages import ReceiptMessage, topic_of
 from kitty_bot.taps import answer_tap, idempotency_key_of
 from kitty_bot.transaction_buttons import TransactionButton
+from kitty_bot.transactions import is_deleted
 
 logger = logging.getLogger(__name__)
 
@@ -45,17 +46,18 @@ NEW_NOTICE = (
     "Kitty has a new privacy notice. Open our private chat and send /start to read it."
     " When you have agreed to it, tap the button again."
 )
-PRESS_FAILED = "Something went wrong on our side. Please tap the button again shortly."
-_POPUPS_BY_CODE = {"not_permitted": NOT_PERMITTED, "not_found": NOT_FOUND}
+TAP_FAILED = "Something went wrong on our side. Please tap the button again shortly."
+# An edit reply says the same as a popup.
+REPLIES_BY_CODE = {"not_permitted": NOT_PERMITTED, "not_found": NOT_FOUND}
 
-# What a press catches from every call to the backend.
+# What a tap catches from every call to the backend.
 REFUSALS = (BackendError, ActorNotRegistered, NoticeNotAccepted)
 type Refusal = BackendError | ActorNotRegistered | NoticeNotAccepted
 
 
 @dataclass(frozen=True, repr=False)
-class Press:
-    """One press on a button of a Transaction. It holds personal data, so `repr` shows none."""
+class Tap:
+    """One tap on a button of a Transaction. It holds personal data, so `repr` shows none."""
 
     query: CallbackQuery
     button: TransactionButton
@@ -64,25 +66,25 @@ class Press:
 
     @property
     def actor(self) -> Actor:
-        """Name the person who pressed. Someone else can have sent the command."""
+        """Name the person who tapped. Someone else can have sent the command."""
         return actor_of(self.query.from_user)
 
     @property
     def idempotency_key(self) -> str:
-        """Make the key that the contract asks for on a button press."""
+        """Make the key that the contract asks for on a button tap."""
         return idempotency_key_of(self.query)
 
     async def answer(self, popup: str | None = None) -> None:
-        """Let the button stop loading, and show the presser a popup if there is one.
+        """Let the button stop loading, and show a popup if there is one.
 
-        Telegram takes one answer for each press.
+        Telegram takes one answer for each tap.
         """
         await answer_tap(self.query, popup)
 
     async def read_to_change(self) -> Transaction | None:
-        """Read the Transaction, if the presser may change the revision that the message shows.
+        """Read the Transaction, if this person may change the revision that the message shows.
 
-        Without one, this has answered the press already, and there is nothing left to do.
+        Without one, this has answered the tap already, and there is nothing left to do.
         """
         try:
             transaction = await self.backend.get_transaction(self.actor, self.button.transaction_id)
@@ -98,7 +100,7 @@ class Press:
             await self.answer(NOT_FOUND)
             return None
         # This comes first, because it is true for everyone who can see the Transaction.
-        if current.deleted_at is not None and current.deleted_at.root is not None:
+        if is_deleted(transaction):
             await self.answer()
             await self.message.show_deleted(transaction)
         elif not current.can_change.root:
@@ -113,7 +115,7 @@ class Press:
     async def refuse(self, refusal: Refusal, popups_by_code: Mapping[str, str] = {}) -> None:
         """Say in a popup why the backend refused, and log a refusal that has no words here.
 
-        `popups_by_code` has what only this button explains. A press that failed is safe to repeat,
+        `popups_by_code` has what only this button explains. A tap that failed is safe to repeat,
         because the next one reads the Transaction again.
         """
         match refusal:
@@ -122,24 +124,35 @@ class Press:
             case NoticeNotAccepted():
                 popup = NEW_NOTICE
             case BackendError() as error:
-                known = error.pick_reply({**_POPUPS_BY_CODE, **popups_by_code})
+                known = error.pick_reply({**REPLIES_BY_CODE, **popups_by_code})
                 if known is None:
                     logger.warning(
-                        "A press on a button failed",
+                        "A tap on a button failed",
                         exc_info=error,
                         extra={"backend_code": error.code},
                     )
-                popup = known or PRESS_FAILED
+                popup = known or TAP_FAILED
         await self.answer(popup)
 
 
-def read_press(
-    query: CallbackQuery, callback_data: TransactionButton, bot: Bot, backend: BackendClient
-) -> dict[str, Press]:
-    """Read a press into the argument `press`, after the filter of the button."""
+def read_tap(
+    query: CallbackQuery,
+    callback_data: TransactionButton,
+    bot: Bot,
+    backend: BackendClient,
+    wait: Callable[[float], Awaitable[None]],
+) -> dict[str, Tap]:
+    """Read a tap into the argument `tap`, after the filter of the button."""
     if query.message is None:
         # Only a message that a bot sent in inline mode has none, and this bot sends no such ones.
         return {}
     chat = query.message.chat
-    message = ReceiptMessage(bot, chat.id, query.message.message_id, is_group_chat(chat))
-    return {"press": Press(query, callback_data, message, backend)}
+    message = ReceiptMessage(
+        bot,
+        chat.id,
+        query.message.message_id,
+        in_group_chat=is_group_chat(chat),
+        topic=topic_of(query.message),
+        wait=wait,
+    )
+    return {"tap": Tap(query, callback_data, message, backend)}

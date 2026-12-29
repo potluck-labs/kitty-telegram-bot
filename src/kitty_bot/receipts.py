@@ -17,7 +17,8 @@ from kitty_bot.channel_api.models import (
     TransferTransaction,
 )
 from kitty_bot.channel_api.models import Share2 as Share
-from kitty_bot.utf16 import MOST_MESSAGE_UNITS, cut
+from kitty_bot.transactions import own_account
+from kitty_bot.utf16 import MOST_MESSAGE_UNITS, cut, cut_list
 
 ADD_ACCOUNTS = "Add your Accounts with /account new."
 FROM_UNTRACKED = f"From Untracked money. {ADD_ACCOUNTS}"
@@ -47,7 +48,7 @@ def write_receipt(
     shares: Sequence[Share] = ()
     match transaction.root:
         case ExpenseTransaction() as expense:
-            account = None if for_group_chat else _own_account(expense)
+            account = None if for_group_chat else own_account(transaction)
             lines = [_expense(expense, account)]
             if expense.group.name != _PERSONAL_GROUP:
                 if not for_group_chat:
@@ -57,7 +58,7 @@ def write_receipt(
             if account and account.is_untracked:
                 hints.append(FROM_UNTRACKED)
         case (LoanTransaction() | SettlementTransaction()) as between_two:
-            account = None if for_group_chat else _own_account(between_two)
+            account = None if for_group_chat else own_account(transaction)
             title, *sides = _between_two(between_two)
             lines = [title]
             if not for_group_chat:
@@ -82,7 +83,7 @@ def write_receipt(
     if shares:
         # The Shares take the room that everything else leaves, with a line break before them.
         room = most_units - sizeof("\n".join([*lines, *end])) - 1
-        lines += _shares(shares, room)
+        lines.append(cut_list(shares, _share_lines, room))
     return "\n".join([*lines, *end])
 
 
@@ -99,17 +100,6 @@ def spent_on(expense: ExpenseTransaction) -> str:
     if not expense.merchant:
         return expense.category.name
     return f"{expense.category.name} at {cut(expense.merchant, _MOST_MERCHANT_UNITS)}"
-
-
-def _shares(shares: Sequence[Share], most_units: int) -> list[str]:
-    """List the Shares in at most this many UTF-16 code units, and say how many more there are."""
-    for shown in range(len(shares), 0, -1):
-        lines = _share_lines(shares[:shown])
-        if left_out := len(shares) - shown:
-            lines.append(f"and {left_out} more")
-        if sizeof("\n".join(lines)) <= most_units:
-            return lines
-    return [f"and {len(shares)} more"]
 
 
 def _share_lines(shares: Sequence[Share]) -> list[str]:
@@ -143,13 +133,6 @@ def _between_two(transaction: LoanTransaction | SettlementTransaction) -> list[s
 def name_balance(balance: BalanceKind) -> str:
     """Name what a Settlement reduces, for a sentence."""
     return "the Loan balance" if balance is BalanceKind.loan else "the Shared balance"
-
-
-def _own_account(
-    transaction: ExpenseTransaction | LoanTransaction | SettlementTransaction,
-) -> TransactionAccount | None:
-    """Give the reader's Account. They have none if only other Members paid or received money."""
-    return transaction.my_account.root if transaction.my_account else None
 
 
 def _income(income: IncomeTransaction) -> list[str]:

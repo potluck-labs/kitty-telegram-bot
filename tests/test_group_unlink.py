@@ -199,7 +199,7 @@ async def test_the_chat_of_another_group_is_not_unlinked_from_a_group_chat(
 
     assert backend.writes == []
     assert sent_to_group(telegram).text == (
-        '"lisbon" is not the Group of this chat. Here you can manage only Flat 3B.'
+        '"lisbon" is not the Group of this chat. This chat is only for Flat 3B.'
         " For another Group, send the command in our private chat.\n\n"
         "Usage: /group@kitty_test_bot unlink [in:]\n"
         "Example: /group@kitty_test_bot unlink in:flat-3b"

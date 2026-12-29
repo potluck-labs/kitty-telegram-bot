@@ -2,7 +2,7 @@
 
 A Settlement reduces one of two balances. If the command doesn't say which one, the bot reads the
 balances of the Group. It picks one only if the payer owes the payee on that one alone, because
-another choice could make a new debt.
+another choice could open a new balance.
 """
 
 import re
@@ -13,11 +13,14 @@ from kitty_bot.balances import write_balance_line
 from kitty_bot.channel_api.models import BalanceKind, BalanceLine, DirectoryMember
 from kitty_bot.command_call import CommandCall, Reply
 from kitty_bot.drafts import SettleDraft, required
-from kitty_bot.match_key import as_one_word
+from kitty_bot.match_key import as_one_word, match_key
 from kitty_bot.recording import record
 from kitty_bot.request_builder import TwoMemberParts, build_settlement
 from kitty_bot.resolver import is_me
 from kitty_bot.two_members import find_two_members, replies_to_refusals
+
+# From the contract, for a Member, an Account, and a Group.
+_MOST_NAME_CHARACTERS = 64
 
 
 async def record_settlement(call: CommandCall[SettleDraft]) -> str | Reply:
@@ -36,36 +39,36 @@ async def _find_balance(call: CommandCall[SettleDraft], parts: TwoMemberParts) -
     """Find the one balance where the payer owes the payee, or give the reply that says why not."""
     payer, payee = parts.giver, parts.receiver
     lines = await call.backend.get_group_balances(call.actor, parts.group.id)
-    owed = _debts(lines, payer, payee)
+    owed = _owed_by(lines, payer, payee)
     if len(owed) == 1:
         return owed[0].kind
     commands = _write_commands(call)
     if owed:
-        shown = _write_debts(owed, parts)
+        shown = _write_balances(owed, parts)
         return (
             f"This can pay back either balance, so nothing was recorded.\n{shown}\n\n"
             f"Send the one that you mean:\n{commands}"
         )
-    new_debt = (
-        f"nothing in {parts.group.name}, so this would make a new debt. Nothing was recorded."
+    nothing = (
+        f"nothing in {parts.group.name}, so this would open a new balance. Nothing was recorded."
     )
-    if owed_back := _debts(lines, payee, payer):
-        no_debt = f"You owe {payee.name}" if payer.is_me else f"{payer.name} owes you"
+    if owed_back := _owed_by(lines, payee, payer):
+        no_balance = f"You owe {payee.name}" if payer.is_me else f"{payer.name} owes you"
         other_way = f"{payee.name} paid you" if payer.is_me else f"you paid {payer.name}"
         the_one = "" if len(owed_back) == 1 else " the one that you mean"
         kinds = [None] if len(owed_back) == 1 else [*BalanceKind]
         return (
-            f"{no_debt} {new_debt}\n{_write_debts(owed_back, parts)}\n\n"
+            f"{no_balance} {nothing}\n{_write_balances(owed_back, parts)}\n\n"
             f"If {other_way}, send{the_one}:\n{_write_commands(call, kinds, other_way_around=True)}"
         )
     other = payee if payer.is_me else payer
     return (
-        f"You and {other.name} owe each other {new_debt}\n\n"
+        f"You and {other.name} owe each other {nothing}\n\n"
         f"To record it anyway, name the balance:\n{commands}"
     )
 
 
-def _debts(
+def _owed_by(
     lines: Sequence[BalanceLine], debtor: DirectoryMember, creditor: DirectoryMember
 ) -> list[BalanceLine]:
     """List what one Member owes the other, with at most one line for each balance."""
@@ -74,9 +77,9 @@ def _debts(
     ]
 
 
-def _write_debts(debts: Sequence[BalanceLine], parts: TwoMemberParts) -> str:
+def _write_balances(owed: Sequence[BalanceLine], parts: TwoMemberParts) -> str:
     own_ids = [member.id for member in (parts.giver, parts.receiver) if member.is_me]
-    return "\n".join(write_balance_line(line, own_ids) for line in debts)
+    return "\n".join(write_balance_line(line, own_ids) for line in owed)
 
 
 def _write_commands(
@@ -100,10 +103,11 @@ def _write_commands(
     options = {
         # The payer is the sender without it.
         "by": None if is_me(payer) else _one_word(payer),
-        "from": from_account and as_one_word(from_account),
-        "into": into_account and as_one_word(into_account),
-        "in": draft.group and as_one_word(draft.group),
-        "on": draft.on,
+        "from": from_account and _shorten(as_one_word(from_account)),
+        "into": into_account and _shorten(as_one_word(into_account)),
+        "in": draft.group and _shorten(as_one_word(draft.group)),
+        # Someone can type any number of spaces before the time.
+        "on": draft.on and " ".join(draft.on.split()),
         # A Note runs to the end of the line, so it comes last.
         "note": draft.note,
     }
@@ -120,4 +124,14 @@ def _one_word(member: str) -> str:
     A tap-to-mention can have a space or a colon in it, and in the copied text it is no longer one
     name. The match key ignores the hyphens. A Username has none of these characters, so it stays.
     """
-    return re.sub(r"[\s:]+", "-", member)
+    return _shorten(re.sub(r"[\s:]+", "-", member))
+
+
+def _shorten(typed: str) -> str:
+    """Leave out what the match key ignores if the typed name is longer than any name.
+
+    A name can have thousands of hyphens or accents in it and still match. The reply has the command
+    twice, so it would be too long for Telegram. The key finds the same thing, and it completes no
+    part of a name, so a group chat never reads more of an Account than the sender typed.
+    """
+    return typed if len(typed) <= _MOST_NAME_CHARACTERS else match_key(typed)

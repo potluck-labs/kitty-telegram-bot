@@ -23,7 +23,7 @@ from kitty_bot.channel_api.models import (
 from kitty_bot.command_call import CommandCall, Reply
 from kitty_bot.drafts import GroupDraft, required
 from kitty_bot.group_chats import is_in_group_chat, private_chat_link
-from kitty_bot.group_to_manage import find_group_to_manage
+from kitty_bot.group_of_command import find_group_to_manage
 from kitty_bot.member_list import fit_names_in_message, list_members
 from kitty_bot.utf16 import cut
 

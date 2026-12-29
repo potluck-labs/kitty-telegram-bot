@@ -1,5 +1,6 @@
 """The dispatcher, and the first handler that every update goes through."""
 
+import asyncio
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from datetime import UTC, datetime
 from functools import partial
@@ -11,12 +12,8 @@ from aiogram.types import TelegramObject, Update
 
 from kitty_bot.added_and_removed import added_and_removed_router, is_addition, is_removal
 from kitty_bot.backend import BackendClient
-from kitty_bot.command_list import (
-    COMMANDS,
-    Command,
-    commands_router,
-    read_command,
-)
+from kitty_bot.command_answers import commands_router
+from kitty_bot.command_list import COMMANDS, Command, read_command
 from kitty_bot.commands import names_another_bot
 from kitty_bot.delete_button import delete_button_router
 from kitty_bot.edit_button import edit_button_router
@@ -121,16 +118,20 @@ def build_dispatcher(
     backend: BackendClient,
     *,
     clock: Callable[[], datetime] = utc_now,
+    wait: Callable[[float], Awaitable[None]] = asyncio.sleep,
     commands: Sequence[Command] = COMMANDS,
     acts_on: Callable[[Update], bool] | None = None,
 ) -> Dispatcher:
     """Build the dispatcher.
 
-    Handlers and filters get `backend`, `clock`, and `commands` as arguments with those names.
+    Handlers and filters get `backend`, `clock`, `wait`, and `commands` as arguments with those
+    names.
     Without `acts_on`, the bot drops every update that `bot_acts_on` doesn't let through.
     """
     # aiogram's FSM middleware would read the storage before the first handler runs.
-    dispatcher = Dispatcher(disable_fsm=True, backend=backend, clock=clock, commands=commands)
+    dispatcher = Dispatcher(
+        disable_fsm=True, backend=backend, clock=clock, wait=wait, commands=commands
+    )
     dispatcher.update.outer_middleware(
         FirstHandler(allowed_users, acts_on or partial(bot_acts_on, commands=commands))
     )

@@ -6,7 +6,7 @@ from kitty_bot.backend import BackendError
 from kitty_bot.channel_api.models import DirectoryGroup, DirectoryMember
 from kitty_bot.command_call import CommandCall
 from kitty_bot.drafts import DraftProblem, MemberDraft, required
-from kitty_bot.group_to_manage import find_group_to_manage
+from kitty_bot.group_of_command import find_group_to_manage
 from kitty_bot.match_key import match_key
 from kitty_bot.member_list import MOST_MEMBERS, fit_names_in_message, list_members
 from kitty_bot.resolver import find_member, is_me

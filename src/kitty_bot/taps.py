@@ -19,7 +19,7 @@ def is_tap_with(data_type: type[CallbackData], query: CallbackQuery) -> bool:
 
 
 def idempotency_key_of(query: CallbackQuery) -> str:
-    """Make the key that the contract asks for on a button press."""
+    """Make the key that the contract asks for on a button tap."""
     return f"tg:cb:{query.id}"
 
 

@@ -10,9 +10,10 @@ id, and there the same message id could be another message.
 
 import logging
 from collections.abc import Awaitable, Callable, Iterable, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from functools import partial
-from typing import Any, NamedTuple
+from typing import Any
 
 from aiogram import Bot, Router
 from aiogram.enums import ChatType
@@ -20,19 +21,16 @@ from aiogram.types import Message, User
 from aiogram.utils.formatting import sizeof
 
 from kitty_bot.backend import BackendClient, BackendError
-from kitty_bot.button_presses import NOT_FOUND, NOT_PERMITTED
-from kitty_bot.channel_api.models import Id, Transaction
-from kitty_bot.command_call import CommandCall, Reply
-from kitty_bot.command_list import (
-    Chats,
-    Command,
+from kitty_bot.channel_api.models import Transaction
+from kitty_bot.command_answers import (
     build_call,
-    read_command,
     run_handler,
     send_privately,
     send_reply,
     usage_of,
 )
+from kitty_bot.command_call import CommandCall, Reply
+from kitty_bot.command_list import Chats, Command, read_command
 from kitty_bot.drafts import (
     CommandDraft,
     CommandProblemKind,
@@ -40,35 +38,37 @@ from kitty_bot.drafts import (
 )
 from kitty_bot.edit_button import CANT_EDIT_HERE
 from kitty_bot.edit_message import EditReference, read_reference
-from kitty_bot.expense import read_expense_edit
+from kitty_bot.editable_kinds import editable_kind_of
 from kitty_bot.group_chats import is_in_group_chat
 from kitty_bot.private_line import write_private_line
-from kitty_bot.receipt_messages import ReceiptMessage
+from kitty_bot.receipt_messages import ReceiptMessage, topic_of
 from kitty_bot.receipts import write_receipt
-from kitty_bot.recording import ReadyRequest, explain_refusal
-from kitty_bot.transaction_buttons import receipt_buttons
+from kitty_bot.recording import ReadyRequest, explain_refusal, say_where_to_check
+from kitty_bot.transaction_taps import REPLIES_BY_CODE
+from kitty_bot.transactions import is_deleted, own_account
 from kitty_bot.utf16 import MOST_MESSAGE_UNITS
 
 logger = logging.getLogger(__name__)
 
-HINT = (
-    "Nothing was changed. To edit the Transaction, reply to that message with its whole command."
-    " Copy the command, change it, and send it."
+# Sent on its own, or as a reply to an answer of the bot, the command records another Transaction.
+REPLY_AGAIN = (
+    "To edit the Transaction, reply to the message with the command again, not to this one."
 )
-NOT_CONFIRMED = (
-    "I couldn't confirm that this edit was saved."
-    # An edit of a shared Expense often changes no Account of the sender.
-    " Check /balance or /account before you send it again."
+HINT = f"Nothing was changed. Copy the whole command, change it, and send it.\n\n{REPLY_AGAIN}"
+NOT_CONFIRMED = "I couldn't confirm that this edit was saved."
+SAVED_BUT_NOT_SHOWN = (
+    "Your edit was saved, but Telegram didn't let me change the receipt."
+    " Tap a button on the receipt to see the Transaction as it is now."
 )
 CHANGED_SINCE = (
     "This Transaction has changed since you tapped Edit, so your edit wasn't saved."
     " Tap Edit again to change it. This is how it is now:"
 )
+DELETED_SINCE = "This Transaction was deleted, so your edit wasn't saved."
 FORMER_MEMBER = (
     "A Former Member has a part in this Transaction, so an edit can't change their part."
     " Nothing was changed."
 )
-_REFUSALS = {"not_permitted": NOT_PERMITTED, "not_found": NOT_FOUND}
 
 
 def edit_reply_router() -> Router:
@@ -106,6 +106,18 @@ async def give_hint(message: Message) -> None:
     await message.answer(HINT)
 
 
+@dataclass(frozen=True, repr=False)
+class _Edit:
+    """What a reply edits, and the command that it does it with. `repr` shows no chat id."""
+
+    reference: EditReference
+    receipt: ReceiptMessage
+    sent: Command
+    chat: Chats
+    # Every command of the bot. The right one can be another than `sent`.
+    commands: Iterable[Command]
+
+
 async def answer_edit(
     message: Message,
     draft: CommandDraft,
@@ -117,54 +129,45 @@ async def answer_edit(
     event_from_user: User,
     backend: BackendClient,
     clock: Callable[[], datetime],
+    wait: Callable[[float], Awaitable[None]],
 ) -> None:
     """Change the receipt to the new revision, or say why nothing changed."""
     call = await build_call(message, draft, command, chat, bot, event_from_user, backend, clock)
-    save = partial(_save, sent=command, chat=chat, commands=commands, reference=reference)
-    await send_reply(call, await run_handler(save, call))
+    receipt = ReceiptMessage(
+        bot,
+        reference.chat_id,
+        reference.message_id,
+        in_group_chat=is_in_group_chat(message),
+        topic=topic_of(message),
+        wait=wait,
+    )
+    edit = _Edit(reference, receipt, command, chat, commands)
+    reply = await run_handler(partial(_save, edit), call)
+    if isinstance(reply, str):
+        reply = f"{reply}\n\n{REPLY_AGAIN}"
+    await send_reply(call, reply)
 
 
-class _Kind(NamedTuple):
-    """How to edit one kind of Transaction."""
+async def _save(edit: _Edit, call: CommandCall[Any]) -> str | Reply | None:
+    """Save the edit and change the receipt. Give a reply only if something is in the way.
 
-    # The name of the command that records this kind.
-    command: str
-    # Turns the command into the request, or gives the reply that says why not.
-    read: Callable[[CommandCall[Any], Any], Awaitable[ReadyRequest | str]]
-
-
-# A kind that isn't here can't be edited, and its receipt has no Edit button.
-_KINDS = {"expense": _Kind("expense", read_expense_edit)}
-
-
-async def _save(
-    call: CommandCall[Any],
-    *,
-    sent: Command,
-    chat: Chats,
-    commands: Iterable[Command],
-    reference: EditReference,
-) -> str | Reply | None:
-    """Save the edit and change the receipt. Give a reply only if something is in the way."""
-    try:
-        before = await call.backend.get_transaction(call.actor, reference.transaction_id)
-    except BackendError as error:
-        if reply := error.pick_reply(_REFUSALS):
-            return reply
-        raise
-    kind = _KINDS.get(before.root.kind)
+    A `str` is a problem that another try can fix, so `answer_edit` adds how to try again. A `Reply`
+    says everything itself.
+    """
+    reference = edit.reference
+    before = await _read_transaction(call, reference)
+    if isinstance(before, Reply):
+        return before
+    kind = editable_kind_of(before)
     if kind is None:
-        return CANT_EDIT_HERE
-    if sent.name != kind.command:
-        right = next(command for command in commands if command.name == kind.command)
-        return await _explain_other_command(call, sent, right, chat)
+        return Reply(CANT_EDIT_HERE)
+    if edit.sent.name != kind.command:
+        return await _explain_other_command(call, edit, kind.command)
     if call.draft.problems:
         return call.usage_reply()
-    ready = await kind.read(call, before.root)
-    if isinstance(ready, str):
+    ready = await kind.read(call, before.root, reference.member_count)
+    if not isinstance(ready, ReadyRequest):
         return ready
-    in_group_chat = is_in_group_chat(call.message)
-    receipt = ReceiptMessage(call.bot, reference.chat_id, reference.message_id, in_group_chat)
     try:
         # The backend checks the revision, so a retry of this update gets the same answer again.
         after = await call.backend.replace_transaction(
@@ -176,62 +179,74 @@ async def _save(
         )
     except BackendError as error:
         if error.code in ("revision_conflict", "transaction_deleted"):
-            return await _show_current(call, reference, receipt)
-        return _explain_failure(call, error, ready)
-    await receipt.show_receipt(after)
-    if in_group_chat and _own_account_id(after) != _own_account_id(before):
+            return await _show_current(call, edit)
+        if reply := error.pick_reply(REPLIES_BY_CODE):
+            return Reply(reply)
+        return await _explain_failure(call, error, ready)
+    if not await edit.receipt.show_receipt(after):
+        # The limits of a group chat don't count for the private chat.
+        await send_privately(call, SAVED_BUT_NOT_SHOWN)
+    if edit.receipt.in_group_chat and _has_other_account(before, after):
         private_line = write_private_line(after, ready.directory)
         if private_line is not None:
             await send_privately(call, private_line)
     return None
 
 
-async def _explain_other_command(
-    call: CommandCall[Any], sent: Command, right: Command, chat: Chats
-) -> str:
+async def _read_transaction(
+    call: CommandCall[Any], reference: EditReference
+) -> Transaction | Reply:
+    """Read what the reply edits, or give the reply that says why the sender can't."""
+    try:
+        return await call.backend.get_transaction(call.actor, reference.transaction_id)
+    except BackendError as error:
+        if reply := error.pick_reply(REPLIES_BY_CODE):
+            return Reply(reply)
+        raise
+
+
+async def _explain_other_command(call: CommandCall[Any], edit: _Edit, right_name: str) -> str:
     """Say which command edits this kind. The problems of the one that was sent don't matter."""
-    usage = await usage_of(right, chat, call.bot)
+    right = next(command for command in edit.commands if command.name == right_name)
+    usage = await usage_of(right, edit.chat, call.bot)
     problem = DraftProblem(
-        kind=CommandProblemKind.OTHER_COMMAND, input=f"/{sent.name}", candidates=(usage.command,)
+        kind=CommandProblemKind.OTHER_COMMAND,
+        input=f"/{edit.sent.name}",
+        candidates=(usage.command,),
     )
     return usage.reply(CommandDraft(), problem)
 
 
-def _explain_failure(call: CommandCall[Any], error: BackendError, ready: ReadyRequest) -> str:
+async def _explain_failure(call: CommandCall[Any], error: BackendError, ready: ReadyRequest) -> str:
     """Give the reply to an edit that failed, or raise the error if nothing explains it."""
     if error.is_unconfirmed:
         logger.warning("An edit failed", exc_info=error, extra={"backend_code": error.code})
-        return NOT_CONFIRMED
-    replies = {**ready.replies_by_code, **_REFUSALS, "former_member_affected": FORMER_MEMBER}
+        return f"{NOT_CONFIRMED} {await say_where_to_check(call)}"
+    replies = {**ready.replies_by_code, "former_member_affected": FORMER_MEMBER}
     if reply := explain_refusal(call, error, replies):
         return reply
     raise error
 
 
-async def _show_current(
-    call: CommandCall[Any], reference: EditReference, receipt: ReceiptMessage
-) -> str | Reply | None:
+async def _show_current(call: CommandCall[Any], edit: _Edit) -> Reply:
     """Show what the Transaction is now, after the backend refused an edit of an old revision."""
-    try:
-        current = await call.backend.get_transaction(call.actor, reference.transaction_id)
-    except BackendError as error:
-        if reply := error.pick_reply(_REFUSALS):
-            return reply
-        raise
-    deleted_at = current.root.deleted_at
-    if deleted_at is not None and deleted_at.root is not None:
-        await receipt.show_deleted(current)
-        return None
+    current = await _read_transaction(call, edit.reference)
+    if isinstance(current, Reply):
+        return current
+    if is_deleted(current):
+        await edit.receipt.show_deleted(current)
+        # The receipt can say so already, and then the sender would see no answer.
+        return Reply(DELETED_SINCE)
     start = f"{CHANGED_SINCE}\n\n"
     text = write_receipt(
         current,
-        for_group_chat=receipt.in_group_chat,
+        for_group_chat=edit.receipt.in_group_chat,
         most_units=MOST_MESSAGE_UNITS - sizeof(start),
     )
-    return Reply(start + text, receipt_buttons(current))
+    return Reply(start + text, receipt_of=current)
 
 
-def _own_account_id(transaction: Transaction) -> Id | None:
-    """Give the id of the sender's own Account, if they are on a side of the money."""
-    own_side = transaction.root.my_account
-    return own_side.root.id if own_side and own_side.root else None
+def _has_other_account(before: Transaction, after: Transaction) -> bool:
+    """Say if the edit changed the sender's own Account."""
+    old, new = own_account(before), own_account(after)
+    return (old and old.id) != (new and new.id)

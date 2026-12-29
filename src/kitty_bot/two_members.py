@@ -15,7 +15,7 @@ from kitty_bot.channel_api.models import (
 )
 from kitty_bot.command_call import CommandCall
 from kitty_bot.drafts import CommandProblemKind, DraftProblem, TwoMemberDraft, required
-from kitty_bot.group_to_manage import find_group_to_record_in
+from kitty_bot.group_of_command import find_group_to_record_in
 from kitty_bot.recording import problems_in, read_moment, replies_about_account
 from kitty_bot.request_builder import TwoMemberParts
 from kitty_bot.resolver import find_member, find_open_account, own_member

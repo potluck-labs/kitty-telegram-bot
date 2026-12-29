@@ -1,25 +1,26 @@
 """The message that the Edit button sends: a command to copy, and a reference on the last line.
 
-The bot stores nothing between the press and the reply. The reference says which revision a reply
-edits, and which message has the receipt.
+The bot stores nothing between the tap and the reply. The reference says which revision a reply
+edits, how many Members the Group had, and which message has the receipt.
 """
 
 import re
 from dataclasses import dataclass
 
-from aiogram import Bot
 from aiogram.enums import MessageEntityType
 from aiogram.types import ForceReply, Message, User
 from aiogram.utils.formatting import Code, Text, TextMention, sizeof
 
 from kitty_bot.channel_api.models import Id
 from kitty_bot.group_chats import is_in_group_chat
-from kitty_bot.receipt_messages import send_to_chat
+from kitty_bot.receipt_messages import ReceiptMessage
 from kitty_bot.transaction_buttons import read_revision, read_short_id, write_short_id
 from kitty_bot.utf16 import MOST_MESSAGE_UNITS
 
 # No Telegram id has more than 16 digits.
-_REFERENCE = re.compile(r"Reference: ([^:]+):([0-9]{1,19}):(-?[1-9][0-9]{0,15}):([1-9][0-9]{0,15})")
+_REFERENCE = re.compile(
+    r"Reference: ([^:]+):([0-9]{1,19}):([1-9][0-9]{0,8}):(-?[1-9][0-9]{0,15}):([1-9][0-9]{0,15})"
+)
 
 
 @dataclass(frozen=True, repr=False)
@@ -29,13 +30,15 @@ class EditReference:
     transaction_id: Id
     # The one that the command was written from.
     revision: int
+    # How many Members the Group had then. A command without `split:` means all of them.
+    member_count: int
     # The receipt. After a group chat became a supergroup, only its old chat id finds an old one.
     chat_id: int
     message_id: int
 
     def write(self) -> str:
         """Write the last line of the message."""
-        numbers = f"{self.revision}:{self.chat_id}:{self.message_id}"
+        numbers = f"{self.revision}:{self.member_count}:{self.chat_id}:{self.message_id}"
         return f"Reference: {write_short_id(self.transaction_id)}:{numbers}"
 
 
@@ -58,7 +61,11 @@ def read_reference(message: Message) -> EditReference | None:
         return None
     try:
         reference = EditReference(
-            read_short_id(match[1]), read_revision(match[2]), int(match[3]), int(match[4])
+            read_short_id(match[1]),
+            read_revision(match[2]),
+            int(match[3]),
+            int(match[4]),
+            int(match[5]),
         )
     except ValueError:
         return None
@@ -70,15 +77,15 @@ def read_reference(message: Message) -> EditReference | None:
 
 
 async def send_command_to_copy(
-    bot: Bot, chat_id: int, person: User, command: str, reference: EditReference
+    receipt: ReceiptMessage, person: User, command: str, reference: EditReference
 ) -> None:
-    """Send the message, and open a reply box for this person only.
+    """Send the message to the chat of the receipt, and open a reply box for this person only.
 
     Telegram opens a selective box for the people that the text mentions. A Username inside the
     command mentions nobody, because the command is a `code` entity.
     """
     text, entities = _message(person, command, reference).render()
-    await send_to_chat(bot, chat_id, text, ForceReply(selective=True), entities)
+    await receipt.send_new_message(text, ForceReply(selective=True), entities)
 
 
 def fits(person: User, command: str, reference: EditReference) -> bool:

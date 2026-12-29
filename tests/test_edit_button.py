@@ -9,8 +9,8 @@ from typing import Any
 import httpx
 import pytest
 from aiogram import Bot
-from aiogram.exceptions import TelegramForbiddenError, TelegramMigrateToChat
-from aiogram.methods import AnswerCallbackQuery, EditMessageText, SendMessage, TelegramMethod
+from aiogram.exceptions import TelegramForbiddenError
+from aiogram.methods import AnswerCallbackQuery, EditMessageText, SendMessage
 from aiogram.types import ForceReply, Update
 from aiogram.utils.formatting import sizeof
 
@@ -26,7 +26,6 @@ from tests.harness.backend import (
     FakeBackend,
     Write,
     category,
-    chat_link,
     expense,
     flat_group,
     flat_member_id,
@@ -40,11 +39,26 @@ from tests.harness.backend import (
     untracked_money,
 )
 from tests.harness.logs import LogOutput
-from tests.harness.telegram import FakeTelegram, buttons
+from tests.harness.receipts import (
+    ANA_BEN_AND_CARA,
+    NEW_CHAT,
+    OLD_CHAT,
+    SHORT_ID,
+    TRANSACTION_ID,
+    link_flat_chat,
+    popup,
+    receipt_buttons,
+    tap_button,
+    upgraded,
+)
+from tests.harness.telegram import FakeTelegram, buttons, rate_limited
+from tests.harness.time import FakeTime
 from tests.harness.updates import (
     ANA,
     BEN,
     CARA,
+    IN_REPLY_THREAD,
+    IN_TOPIC,
     KITTY,
     PRIVATE,
     TELEGRAM_GROUP,
@@ -52,16 +66,15 @@ from tests.harness.updates import (
     message,
     send,
     sent,
-    tap,
+    sent_to_group,
 )
 
 pytestmark = pytest.mark.usefixtures("started_bot", "flat_chat")
 
-TRANSACTION_ID = "01890a5d-ac96-774b-bcce-b302099a805d"
-SHORT_ID = "AYkKXayWd0u8zrMCCZqAXQ"
 EDIT = f"tx:edit:{SHORT_ID}:1"
-GROUP_REFERENCE = f"Reference: {SHORT_ID}:1:-1001234567890:7"
-PRIVATE_REFERENCE = f"Reference: {SHORT_ID}:1:5550001:7"
+# Revision 1, and a Group of three Members. Then comes the receipt.
+GROUP_REFERENCE = f"Reference: {SHORT_ID}:1:3:-1001234567890:7"
+PRIVATE_REFERENCE = f"Reference: {SHORT_ID}:1:3:5550001:7"
 COPY_THIS = "copy this command, change it, and send it as a reply to this message:"
 # The ticket names Ana's Username like this.
 USERNAMES = {"Ana": "ana", "Ben": "ben", "Cara": "cara"}
@@ -81,9 +94,7 @@ def flat(me: str = "Ana", placeholders: Sequence[str] = ()) -> dict[str, object]
 @pytest.fixture
 def flat_chat(backend: FakeBackend, telegram: FakeTelegram) -> None:
     """Link the chat to Flat 3B, where Ana is a Member. Her Default Account is Cash."""
-    telegram.answer(EditMessageText, True)
-    telegram.answer(AnswerCallbackQuery, True)
-    backend.answer_chat(chat_link("Flat 3B"))
+    link_flat_chat(backend, telegram)
     answer_directory(backend)
 
 
@@ -110,27 +121,16 @@ EDITED_RECEIPT = (
 )
 
 
-def receipt_buttons(revision: int = 1) -> list[tuple[str, str | None]]:
-    return [
-        ("Edit", f"tx:edit:{SHORT_ID}:{revision}"),
-        ("Delete", f"tx:delete:{SHORT_ID}:{revision}"),
-    ]
-
-
-async def feed(update: Update, bot: Bot, backend: FakeBackend) -> None:
-    """Feed an update to a bot that has Ana, Ben, and Cara on its allowlist."""
-    dispatcher = build_dispatcher(frozenset({5550001, 5550002, 5550003}), backend)
-    await dispatcher.feed_update(bot, update)
-
-
-async def press(
+async def tap_edit(
     bot: Bot,
     backend: FakeBackend,
     chat: dict[str, Any] = TELEGRAM_GROUP,
     sender: dict[str, Any] = FROM_BEN,
+    time: FakeTime | None = None,
+    place: dict[str, Any] | None = None,
 ) -> None:
     """Tap Edit under the receipt, which is message 7 of the chat."""
-    await feed(tap(EDIT, sender, chat, query_id="99"), bot, backend)
+    await tap_button(EDIT, bot, backend, chat, sender, time=time, place=place)
 
 
 def asked(telegram: FakeTelegram, chat: dict[str, Any] = TELEGRAM_GROUP) -> SendMessage:
@@ -156,16 +156,6 @@ def entity_texts(question: SendMessage) -> list[tuple[str, str]]:
         )
         for entity in question.entities or []
     ]
-
-
-def popup(telegram: FakeTelegram) -> str:
-    """The text of the one thing that the bot did: a popup that only the presser sees."""
-    [answer] = telegram.calls
-    assert isinstance(answer, AnswerCallbackQuery)
-    assert answer.show_alert is True
-    assert answer.text is not None
-    assert len(answer.text) <= 200
-    return answer.text
 
 
 # --- The button ---
@@ -210,13 +200,13 @@ async def test_the_other_four_kinds_have_no_edit_button(
     assert buttons(receipt) == [("Delete", f"tx:delete:{SHORT_ID}:1")]
 
 
-async def test_a_press_on_edit_sends_the_command_to_copy_with_the_reference(
+async def test_a_tap_on_edit_sends_the_command_to_copy_with_the_reference(
     bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
 ) -> None:
     backend.answer_read(read_transaction(GROCERIES_FOR_BEN))
     answer_directory(backend, me="Ben")
 
-    await press(bot, backend)
+    await tap_edit(bot, backend)
 
     assert backend.calls == ["getTransaction", "getDirectory"]
     question = asked(telegram)
@@ -227,13 +217,13 @@ async def test_a_press_on_edit_sends_the_command_to_copy_with_the_reference(
     assert logs.getvalue() == ""
 
 
-async def test_a_presser_without_a_username_is_mentioned_by_name(
+async def test_someone_without_a_username_is_mentioned_by_name(
     bot: Bot, telegram: FakeTelegram, backend: FakeBackend
 ) -> None:
     backend.answer_read(read_transaction(GROCERIES))
     eva = {"id": 5550003, "is_bot": False, "first_name": "Eva 🏠"}
 
-    await press(bot, backend, sender=eva)
+    await tap_edit(bot, backend, sender=eva)
 
     question = asked(telegram)
     assert question.text.startswith(f"Eva 🏠, {COPY_THIS}")
@@ -244,16 +234,18 @@ async def test_a_presser_without_a_username_is_mentioned_by_name(
     assert user.id == 5550003
 
 
-async def test_a_press_in_the_private_chat_works_the_same_way(
+async def test_a_tap_in_the_private_chat_works_the_same_way(
     bot: Bot, telegram: FakeTelegram, backend: FakeBackend
 ) -> None:
     backend.answer_read(read_transaction(expense("Eating out", UNTRACKED, amount=450)))
 
-    await press(bot, backend, PRIVATE, ANA)
+    await tap_edit(bot, backend, PRIVATE, ANA)
 
     question = asked(telegram, PRIVATE)
     command = "/expense 4.50 eating-out by:@ana_berlin in:personal"
-    assert question.text == f"@ana_berlin, {COPY_THIS}\n\n{command}\n\n{PRIVATE_REFERENCE}"
+    # Ana is alone in her Personal Group.
+    reference = PRIVATE_REFERENCE.replace(":3:", ":1:")
+    assert question.text == f"@ana_berlin, {COPY_THIS}\n\n{command}\n\n{reference}"
 
 
 NOT_PERMITTED = (
@@ -280,7 +272,7 @@ FAILED = "Something went wrong on our side. Please tap the button again shortly.
         pytest.param(problem(403, "actor_not_registered"), SIGN_UP, id="not a User"),
     ],
 )
-async def test_a_presser_who_may_not_edit_gets_only_a_popup(
+async def test_someone_who_may_not_edit_gets_only_a_popup(
     found: httpx.Response,
     text: str,
     bot: Bot,
@@ -290,19 +282,19 @@ async def test_a_presser_who_may_not_edit_gets_only_a_popup(
 ) -> None:
     backend.answer_read(found)
 
-    await press(bot, backend, sender=CARA)
+    await tap_edit(bot, backend, sender=CARA)
 
     assert popup(telegram) == text
     assert backend.calls == ["getTransaction"]
     assert logs.getvalue() == ""
 
 
-async def test_a_press_on_an_old_receipt_shows_the_current_one(
+async def test_a_tap_on_an_old_receipt_shows_the_current_one(
     bot: Bot, telegram: FakeTelegram, backend: FakeBackend
 ) -> None:
     backend.answer_read(read_transaction(EDITED_FOR_BEN))
 
-    await press(bot, backend)
+    await tap_edit(bot, backend)
 
     _, change = telegram.calls
     assert isinstance(change, EditMessageText)
@@ -312,16 +304,16 @@ async def test_a_press_on_an_old_receipt_shows_the_current_one(
     assert buttons(change) == receipt_buttons(revision=2)
 
 
-async def test_a_press_without_a_directory_asks_for_another_one(
+async def test_a_tap_without_a_directory_asks_for_another_one(
     bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
 ) -> None:
     backend.answer_read(read_transaction(GROCERIES))
     backend.break_directory()
 
-    await press(bot, backend)
+    await tap_edit(bot, backend)
 
     assert popup(telegram) == FAILED
-    assert logs.messages("WARNING") == ["A press on a button failed"]
+    assert logs.messages("WARNING") == ["A tap on a button failed"]
 
 
 @pytest.mark.parametrize(
@@ -384,7 +376,7 @@ async def test_what_a_command_cannot_hold_cannot_be_edited_here(
     backend.answer_read(read_transaction(item))
     answer_directory(backend, group)
 
-    await press(bot, backend)
+    await tap_edit(bot, backend)
 
     assert popup(telegram) == CANT_EDIT_HERE
 
@@ -398,10 +390,10 @@ async def test_a_command_that_only_just_fits_is_sent(
         read_transaction(longest), read_transaction(longest | {"merchant": "x" * (room + 1)})
     )
 
-    await press(bot, backend)
+    await tap_edit(bot, backend)
     assert sizeof(asked(telegram).text) == 4096
     telegram.calls.clear()
-    await press(bot, backend)
+    await tap_edit(bot, backend)
 
     assert popup(telegram) == CANT_EDIT_HERE
 
@@ -463,13 +455,15 @@ async def reply(
     chat: dict[str, Any] = TELEGRAM_GROUP,
     sender: dict[str, Any] = FROM_BEN,
     to: dict[str, Any] | None = None,
+    time: FakeTime | None = None,
 ) -> None:
     """Reply with a text, or with other content such as a photo."""
     fields = {"text": content} if isinstance(content, str) else content
     raw = message(sender, chat) | {"message_id": REPLY_ID}
     del raw["text"]
     raw |= fields | {"reply_to_message": to or question_message()}
-    await feed(Update.model_validate({"update_id": 1, "message": raw}), bot, backend)
+    dispatcher = build_dispatcher(ANA_BEN_AND_CARA, backend, wait=(time or FakeTime()).wait)
+    await dispatcher.feed_update(bot, Update.model_validate({"update_id": 1, "message": raw}))
 
 
 def changed_receipt(telegram: FakeTelegram, chat: dict[str, Any] = TELEGRAM_GROUP) -> str:
@@ -499,7 +493,7 @@ async def test_ben_edits_an_expense_that_ana_paid(
     backend.answer_read(read_transaction(GROCERIES_FOR_BEN))
     backend.answer_edit(EDITED_FOR_BEN)
     answer_directory(backend, me="Ben")
-    await press(bot, backend)
+    await tap_edit(bot, backend)
     question = asked(telegram)
     assert COMMAND in question.text
     telegram.calls.clear()
@@ -519,13 +513,19 @@ async def test_the_same_command_without_a_reply_records_a_second_expense(
 ) -> None:
     backend.answer_transaction(EDITED_FOR_BEN | {"revision": 1})
     answer_directory(backend, me="Ben")
-    raw = message(FROM_BEN, TELEGRAM_GROUP, NEW_COMMAND) | {"message_id": REPLY_ID}
 
-    await feed(Update.model_validate({"update_id": 1, "message": raw}), bot, backend)
+    await send(
+        NEW_COMMAND,
+        bot,
+        backend,
+        TELEGRAM_GROUP,
+        sender=FROM_BEN,
+        allowed_users=ANA_BEN_AND_CARA,
+    )
 
     assert backend.calls == ["getChat", "getDirectory", "createTransaction"]
-    assert backend.writes == [Write(NEW_BODY | {"happened_at": SENT_AT}, GROUP_KEY)]
-    assert answer_of(telegram).text == EDITED_RECEIPT
+    assert backend.writes == [Write(NEW_BODY | {"happened_at": SENT_AT}, "tg:-1001234567890:7")]
+    assert sent_to_group(telegram).text == EDITED_RECEIPT
 
 
 async def test_ana_adds_her_account_in_the_private_chat(
@@ -534,7 +534,7 @@ async def test_ana_adds_her_account_in_the_private_chat(
     lunch = expense("Eating out", UNTRACKED, amount=450)
     backend.answer_read(read_transaction(lunch))
     backend.answer_edit(expense("Eating out", BANK, amount=450) | {"revision": 2})
-    await press(bot, backend, PRIVATE, ANA)
+    await tap_edit(bot, backend, PRIVATE, ANA)
     question = asked(telegram, PRIVATE)
     telegram.calls.clear()
 
@@ -663,7 +663,7 @@ async def test_the_written_command_reads_back_as_the_same_expense(
     backend.answer_read(read_transaction(item))
     backend.answer_edit(item | {"revision": 2})
     answer_directory(backend, group)
-    await press(bot, backend)
+    await tap_edit(bot, backend)
     question = asked(telegram)
     assert ("code", command) in entity_texts(question)
 
@@ -684,7 +684,7 @@ async def test_the_written_command_reads_back_as_the_same_expense(
 # --- Which replies edit ---
 
 # It names another Expense and another message.
-FAKE_REFERENCE = "Reference: AYkKXayWd0u8zrMCCZqAAA:9:-1005550009999:3"
+FAKE_REFERENCE = "Reference: AYkKXayWd0u8zrMCCZqAAA:9:8:-1005550009999:3"
 
 
 @pytest.mark.parametrize("field", ["note", "merchant"])
@@ -693,7 +693,7 @@ async def test_a_fake_reference_in_a_field_of_the_expense_changes_nothing(
 ) -> None:
     backend.answer_read(read_transaction(GROCERIES_FOR_BEN | {field: FAKE_REFERENCE}))
     backend.answer_edit(EDITED_FOR_BEN)
-    await press(bot, backend)
+    await tap_edit(bot, backend)
     question = asked(telegram)
     assert FAKE_REFERENCE in question.text
     telegram.calls.clear()
@@ -728,6 +728,12 @@ async def test_a_fake_reference_in_a_field_of_the_expense_changes_nothing(
                 f"{GROUP_REFERENCE} ",
                 GROUP_REFERENCE.replace(":1:", ":0:"),
                 GROUP_REFERENCE.replace(":1:", ":01:"),
+                GROUP_REFERENCE.replace(":3:", ":0:"),
+                GROUP_REFERENCE.replace(":3:", ":03:"),
+                GROUP_REFERENCE.replace(":3:", ":+3:"),
+                GROUP_REFERENCE.replace(":3:", "::"),
+                # Without the number of Members.
+                GROUP_REFERENCE.replace(":3:", ":"),
                 GROUP_REFERENCE.replace("AXQ", "AX!"),
                 GROUP_REFERENCE.replace(SHORT_ID, TRANSACTION_ID),
                 GROUP_REFERENCE.replace(":7", ":"),
@@ -757,6 +763,9 @@ async def test_a_reference_of_a_group_chat_does_not_count_in_a_private_chat(
     assert backend.calls == ["getDirectory", "createTransaction"]
 
 
+REPLY_AGAIN = (
+    "\n\nTo edit the Transaction, reply to the message with the command again, not to this one."
+)
 NOT_COMMANDS = pytest.mark.parametrize(
     "content",
     [
@@ -782,8 +791,7 @@ async def test_a_reply_that_is_no_command_gets_a_hint_in_the_private_chat(
     await reply(content, bot, backend, PRIVATE, ANA, to)
 
     assert answer_of(telegram, PRIVATE).text == (
-        "Nothing was changed. To edit the Transaction, reply to that message with its whole"
-        " command. Copy the command, change it, and send it."
+        f"Nothing was changed. Copy the whole command, change it, and send it.{REPLY_AGAIN}"
     )
     assert backend.calls == []
     assert logs.getvalue() == ""
@@ -911,8 +919,132 @@ async def test_a_problem_in_the_reply_gets_the_usage_reply_and_changes_nothing(
 
     await reply(text, bot, backend, sender=ANA)
 
-    assert answer_of(telegram).text == problem_text
+    # Without the last line, someone can send the right command on its own, which records another.
+    assert answer_of(telegram).text == problem_text + REPLY_AGAIN
     assert backend.writes == []
+
+
+# --- When the Members of the Group change between the tap and the reply ---
+
+MEMBERS_CHANGED = (
+    "The Members of the Group have changed since you tapped Edit, so your edit wasn't saved."
+    " Tap Edit again to get the right command."
+)
+BOTH_CHATS = pytest.mark.parametrize(
+    ("chat", "sender"),
+    [pytest.param(TELEGRAM_GROUP, FROM_BEN, id="group"), pytest.param(PRIVATE, ANA, id="private")],
+)
+
+
+def without_cara() -> dict[str, object]:
+    group = flat()
+    members: Any = group["members"]
+    return group | {"members": [each for each in members if each["name"] != "Cara"]}
+
+
+CHANGED_GROUPS = pytest.mark.parametrize(
+    "group",
+    [
+        pytest.param(flat(placeholders=["Dan"]), id="Dan joined"),
+        pytest.param(without_cara(), id="Cara left"),
+    ],
+)
+
+
+async def tap_and_get_question(
+    bot: Bot,
+    telegram: FakeTelegram,
+    backend: FakeBackend,
+    chat: dict[str, Any],
+    sender: dict[str, Any],
+) -> SendMessage:
+    """Tap Edit, and forget what the bot did."""
+    await tap_edit(bot, backend, chat, sender)
+    question = asked(telegram, chat)
+    telegram.calls.clear()
+    return question
+
+
+@BOTH_CHATS
+@CHANGED_GROUPS
+async def test_nobody_gets_or_loses_a_share_because_the_members_changed(
+    group: dict[str, object],
+    chat: dict[str, Any],
+    sender: dict[str, Any],
+    bot: Bot,
+    telegram: FakeTelegram,
+    backend: FakeBackend,
+    logs: LogOutput,
+) -> None:
+    backend.answer_read(read_transaction(GROCERIES))
+    question = await tap_and_get_question(bot, telegram, backend, chat, sender)
+    answer_directory(backend, group)
+
+    await reply(NEW_COMMAND, bot, backend, chat, sender, as_message(question, chat))
+
+    assert answer_of(telegram, chat).text == MEMBERS_CHANGED
+    assert backend.writes == []
+    assert logs.getvalue() == ""
+
+
+@BOTH_CHATS
+@CHANGED_GROUPS
+async def test_an_edit_with_a_typed_split_is_saved_after_the_members_changed(
+    group: dict[str, object],
+    chat: dict[str, Any],
+    sender: dict[str, Any],
+    bot: Bot,
+    telegram: FakeTelegram,
+    backend: FakeBackend,
+) -> None:
+    backend.answer_read(read_transaction(GROCERIES))
+    backend.answer_edit(EDITED)
+    question = await tap_and_get_question(bot, telegram, backend, chat, sender)
+    answer_directory(backend, group)
+
+    command = f"{NEW_COMMAND} split:@ana,@ben"
+    await reply(command, bot, backend, chat, sender, as_message(question, chat))
+
+    [write] = backend.writes
+    assert write.body is not None
+    assert write.body["split"] == equal("Ana", "Ben")
+
+
+@BOTH_CHATS
+async def test_a_new_tap_after_dan_joined_writes_a_command_that_keeps_the_shares(
+    chat: dict[str, Any],
+    sender: dict[str, Any],
+    bot: Bot,
+    telegram: FakeTelegram,
+    backend: FakeBackend,
+) -> None:
+    backend.answer_read(read_transaction(GROCERIES))
+    backend.answer_edit(EDITED)
+    question = await tap_and_get_question(bot, telegram, backend, chat, sender)
+    answer_directory(backend, flat(placeholders=["Dan"]))
+    await reply(NEW_COMMAND, bot, backend, chat, sender, as_message(question, chat))
+    telegram.calls.clear()
+
+    question = await tap_and_get_question(bot, telegram, backend, chat, sender)
+    command = "/expense 36.90 groceries at:lidl by:@ana split:@ana,@ben,@cara in:flat3b"
+    assert ("code", command) in entity_texts(question)
+    edited = command.replace("36.90", "39.60")
+    await reply(edited, bot, backend, chat, sender, as_message(question, chat))
+
+    [write] = backend.writes
+    assert write.body is not None
+    assert (write.body["amount"], write.body["split"]) == (3960, EVERYONE)
+
+
+async def test_a_problem_with_the_group_comes_before_the_changed_members(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    backend.answer_read(read_transaction(GROCERIES))
+    answer_directory(backend, flat(placeholders=["Dan"]))
+
+    await reply(NEW_COMMAND.replace("flat3b", "lisbon"), bot, backend)
+
+    assert answer_of(telegram).text == OTHER_GROUP + REPLY_AGAIN
 
 
 # --- What the backend can refuse ---
@@ -962,11 +1094,13 @@ async def test_a_reply_after_a_delete_shows_the_receipt_as_deleted(
 
     await reply(NEW_COMMAND, bot, backend)
 
-    [change] = telegram.calls
+    change = telegram.calls.pop(0)
     assert isinstance(change, EditMessageText)
     assert (change.chat_id, change.message_id) == (TELEGRAM_GROUP["id"], 7)
     assert change.text == f"Deleted: {RECEIPT}"
     assert change.reply_markup is None
+    # The receipt can say "Deleted" already, and then nothing changes on screen.
+    assert answer_of(telegram).text == ("This Transaction was deleted, so your edit wasn't saved.")
     assert logs.getvalue() == ""
 
 
@@ -977,29 +1111,32 @@ async def test_a_reply_after_a_delete_shows_the_receipt_as_deleted(
         pytest.param(problem(404, "not_found"), NOT_FOUND, id="not found"),
         pytest.param(
             problem(422, "validation_failed", {"group_id": "group_changed"}),
-            '"flat3b" is not the Group of this Transaction. An edit keeps it in Flat 3B.' + USAGE,
+            '"flat3b" is not the Group of this Transaction. An edit keeps it in Flat 3B.'
+            + USAGE
+            + REPLY_AGAIN,
             id="another Group",
         ),
         pytest.param(
             problem(422, "validation_failed", {"note": "note_too_long"}),
-            f"A Note has at most 200 characters, and this one is longer.{USAGE}",
+            f"A Note has at most 200 characters, and this one is longer.{USAGE}{REPLY_AGAIN}",
             id="long Note",
         ),
         pytest.param(
             problem(422, "validation_failed", {"category_id": "category_not_in_group"}),
-            "Groceries is not a Category of Flat 3B. Name another one.",
+            "Groceries is not a Category of Flat 3B. Name another one." + REPLY_AGAIN,
             id="Category",
         ),
         pytest.param(
             problem(422, "validation_failed", {"split": "member_not_in_group"}),
-            "Someone in this Expense is no longer a Member of Flat 3B. Send the command again.",
+            "Someone in this Expense is no longer a Member of Flat 3B. Send the command again."
+            + REPLY_AGAIN,
             id="Member",
         ),
         # The ticket doesn't have this one, but the contract does.
         pytest.param(
             problem(409, "former_member_affected"),
             "A Former Member has a part in this Transaction, so an edit can't change their part."
-            " Nothing was changed.",
+            " Nothing was changed." + REPLY_AGAIN,
             id="Former Member",
         ),
     ],
@@ -1031,7 +1168,8 @@ async def test_an_edit_without_an_answer_asks_to_check_first(
 
     assert answer_of(telegram).text == (
         "I couldn't confirm that this edit was saved."
-        " Check /balance or /account before you send it again."
+        " Check /balance@kitty_test_bot here, or /account in our private chat, before you send it"
+        " again." + REPLY_AGAIN
     )
     assert logs.messages("WARNING") == ["An edit failed"]
 
@@ -1044,7 +1182,7 @@ async def test_a_reply_that_never_reaches_the_edit_can_be_sent_again(
     await reply(NEW_COMMAND, bot, backend)
 
     assert answer_of(telegram).text == (
-        "Something went wrong on our side. Please send your command again shortly."
+        "Something went wrong on our side. Please send your command again shortly." + REPLY_AGAIN
     )
     assert backend.writes == []
     assert logs.messages("WARNING") == ["A command failed"]
@@ -1053,12 +1191,12 @@ async def test_a_reply_that_never_reaches_the_edit_can_be_sent_again(
 # --- Who replies ---
 
 
-async def test_someone_else_than_the_presser_can_reply(
+async def test_someone_else_than_the_person_who_tapped_can_reply(
     bot: Bot, telegram: FakeTelegram, backend: FakeBackend
 ) -> None:
     backend.answer_read(read_transaction(GROCERIES_FOR_BEN))
     backend.answer_edit(EDITED_FOR_BEN)
-    await press(bot, backend, sender=FROM_BEN)
+    await tap_edit(bot, backend, sender=FROM_BEN)
     question = asked(telegram)
     telegram.calls.clear()
     answer_directory(backend, me="Cara")
@@ -1093,33 +1231,21 @@ async def test_a_replier_who_is_not_a_user_is_asked_to_sign_up_in_the_private_ch
 
 # --- A chat that became a supergroup ---
 
-OLD_CHAT = {"id": -735100200, "type": "group", "title": "Flat 3B"}
-NEW_CHAT = {"id": -1007351002003, "type": "supergroup", "title": "Flat 3B"}
 
-
-def upgraded(method: TelegramMethod[Any]) -> TelegramMigrateToChat:
-    """The refusal of a new message to the old chat id."""
-    return TelegramMigrateToChat(
-        method,
-        "Bad Request: group chat was upgraded to a supergroup chat",
-        migrate_to_chat_id=-1007351002003,
-    )
-
-
-@pytest.mark.parametrize("migrates_before_the_press", [True, False])
+@pytest.mark.parametrize("migrates_before_the_tap", [True, False])
 async def test_the_receipt_changes_with_the_old_chat_id_after_a_migration(
-    migrates_before_the_press: bool, bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+    migrates_before_the_tap: bool, bot: Bot, telegram: FakeTelegram, backend: FakeBackend
 ) -> None:
     backend.answer_read(read_transaction(GROCERIES_FOR_BEN))
     backend.answer_edit(EDITED_FOR_BEN)
-    if migrates_before_the_press:
-        telegram.fail_sends(str(OLD_CHAT["id"]), upgraded(SendMessage(chat_id=1, text="x")))
-    await press(bot, backend, OLD_CHAT)
+    if migrates_before_the_tap:
+        telegram.fail_sends(str(OLD_CHAT["id"]), upgraded())
+    await tap_edit(bot, backend, OLD_CHAT)
     questions = [call for call in telegram.calls if isinstance(call, SendMessage)]
-    tried = [OLD_CHAT, NEW_CHAT] if migrates_before_the_press else [OLD_CHAT]
+    tried = [OLD_CHAT, NEW_CHAT] if migrates_before_the_tap else [OLD_CHAT]
     assert [each.chat_id for each in questions] == [chat["id"] for chat in tried]
     question = questions[-1]
-    assert question.text.endswith(f"\nReference: {SHORT_ID}:1:-735100200:7")
+    assert question.text.endswith(f"\nReference: {SHORT_ID}:1:3:-735100200:7")
     assert question.reply_markup == ForceReply(selective=True)
     assert ("code", COMMAND) in entity_texts(question)
     telegram.calls.clear()
@@ -1134,6 +1260,84 @@ async def test_the_receipt_changes_with_the_old_chat_id_after_a_migration(
 # --- What the bot can't change any more, and the private line ---
 
 
+PLACES = pytest.mark.parametrize(
+    ("place", "thread_id"),
+    [
+        pytest.param(IN_TOPIC, 31, id="a topic"),
+        pytest.param(IN_REPLY_THREAD, None, id="a thread of replies"),
+        pytest.param({}, None, id="no thread"),
+    ],
+)
+
+
+@PLACES
+async def test_the_command_to_copy_goes_to_the_topic_of_the_receipt(
+    place: dict[str, Any],
+    thread_id: int | None,
+    bot: Bot,
+    telegram: FakeTelegram,
+    backend: FakeBackend,
+) -> None:
+    backend.answer_read(read_transaction(GROCERIES_FOR_BEN))
+
+    await tap_edit(bot, backend, place=place)
+
+    assert asked(telegram).message_thread_id == thread_id
+
+
+@PLACES
+async def test_a_new_receipt_after_an_edit_goes_to_the_topic_of_the_reply(
+    place: dict[str, Any],
+    thread_id: int | None,
+    bot: Bot,
+    telegram: FakeTelegram,
+    backend: FakeBackend,
+) -> None:
+    backend.answer_read(read_transaction(GROCERIES_FOR_BEN))
+    backend.answer_edit(EDITED_FOR_BEN)
+    telegram.refuse(EditMessageText, "Bad Request: message can't be edited")
+
+    await reply({"text": NEW_COMMAND} | place, bot, backend)
+
+    receipt = telegram.calls[-1]
+    assert isinstance(receipt, SendMessage)
+    assert (receipt.text, receipt.message_thread_id) == (EDITED_RECEIPT, thread_id)
+
+
+async def test_only_the_chat_of_the_reply_gets_its_topic_after_a_migration(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    backend.answer_read(read_transaction(GROCERIES_FOR_BEN))
+    backend.answer_edit(EDITED_FOR_BEN)
+    telegram.refuse(EditMessageText, "Bad Request: message can't be edited")
+    telegram.fail_sends(str(OLD_CHAT["id"]), upgraded())
+    old_reference = GROUP_REFERENCE.replace("-1001234567890", "-735100200")
+    to = question_message(question_text(old_reference))
+
+    await reply({"text": NEW_COMMAND} | IN_TOPIC, bot, backend, NEW_CHAT, to=to)
+
+    receipts = [call for call in telegram.calls if isinstance(call, SendMessage)]
+    assert [(receipt.chat_id, receipt.message_thread_id) for receipt in receipts] == [
+        (OLD_CHAT["id"], None),
+        (NEW_CHAT["id"], 31),
+    ]
+
+
+async def test_a_topic_of_the_old_chat_does_not_go_to_the_new_one(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    backend.answer_read(read_transaction(GROCERIES_FOR_BEN))
+    telegram.fail_sends(str(OLD_CHAT["id"]), upgraded())
+
+    await tap_edit(bot, backend, OLD_CHAT, place=IN_TOPIC)
+
+    questions = [call for call in telegram.calls if isinstance(call, SendMessage)]
+    assert [(question.chat_id, question.message_thread_id) for question in questions] == [
+        (OLD_CHAT["id"], 31),
+        (NEW_CHAT["id"], None),
+    ]
+
+
 @pytest.mark.parametrize("is_migrated", [False, True])
 async def test_a_receipt_that_telegram_cannot_change_gets_a_new_message(
     is_migrated: bool, bot: Bot, telegram: FakeTelegram, backend: FakeBackend
@@ -1143,7 +1347,7 @@ async def test_a_receipt_that_telegram_cannot_change_gets_a_new_message(
     telegram.refuse(EditMessageText, "Bad Request: message can't be edited")
     chat, to = TELEGRAM_GROUP, question_message()
     if is_migrated:
-        telegram.fail_sends(str(OLD_CHAT["id"]), upgraded(SendMessage(chat_id=1, text="x")))
+        telegram.fail_sends(str(OLD_CHAT["id"]), upgraded())
         old_reference = GROUP_REFERENCE.replace("-1001234567890", "-735100200")
         chat, to = NEW_CHAT, question_message(question_text(old_reference))
 
@@ -1153,6 +1357,86 @@ async def test_a_receipt_that_telegram_cannot_change_gets_a_new_message(
     assert isinstance(receipt, SendMessage)
     assert (receipt.chat_id, receipt.text) == (chat["id"], EDITED_RECEIPT)
     assert buttons(receipt) == receipt_buttons(revision=2)
+
+
+async def test_the_receipt_changes_after_the_wait_that_telegram_asks_for(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, time: FakeTime, logs: LogOutput
+) -> None:
+    backend.answer_read(read_transaction(GROCERIES_FOR_BEN))
+    backend.answer_edit(EDITED_FOR_BEN)
+    telegram.fail_next(EditMessageText, rate_limited(20), rate_limited(40))
+
+    await reply(NEW_COMMAND, bot, backend, time=time)
+
+    assert time.now == 60
+    assert [type(call) for call in telegram.calls] == [EditMessageText] * 3
+    del telegram.calls[:2]
+    assert changed_receipt(telegram) == EDITED_RECEIPT
+    assert logs.getvalue() == ""
+
+
+async def test_the_new_message_for_a_receipt_waits_for_telegram_too(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, time: FakeTime
+) -> None:
+    backend.answer_read(read_transaction(GROCERIES_FOR_BEN))
+    backend.answer_edit(EDITED_FOR_BEN)
+    telegram.refuse(EditMessageText, "Bad Request: message can't be edited")
+    telegram.fail_next(SendMessage, rate_limited(20))
+
+    await reply(NEW_COMMAND, bot, backend, time=time)
+
+    assert time.now == 20
+    receipts = [call for call in telegram.calls if isinstance(call, SendMessage)]
+    assert [receipt.text for receipt in receipts] == [EDITED_RECEIPT] * 2
+
+
+@pytest.mark.parametrize(
+    ("limits", "waited"),
+    [
+        pytest.param([61], 0, id="one long wait"),
+        pytest.param([40, 21], 40, id="two waits that are too long together"),
+        pytest.param([1, 1, 1], 2, id="too many tries"),
+    ],
+)
+async def test_the_sender_hears_that_the_edit_was_saved_if_the_receipt_cannot_change_soon(
+    limits: list[int],
+    waited: int,
+    bot: Bot,
+    telegram: FakeTelegram,
+    backend: FakeBackend,
+    time: FakeTime,
+    logs: LogOutput,
+) -> None:
+    backend.answer_read(read_transaction(GROCERIES_FOR_BEN))
+    backend.answer_edit(EDITED_FOR_BEN)
+    telegram.fail_next(EditMessageText, *(rate_limited(seconds) for seconds in limits))
+
+    await reply(NEW_COMMAND, bot, backend, time=time)
+
+    assert time.now == waited
+    *changes, private = telegram.calls
+    assert [type(call) for call in changes] == [EditMessageText] * len(limits)
+    # Telegram limits the group chat, and not the private one.
+    assert isinstance(private, SendMessage)
+    assert private.chat_id == BEN["id"]
+    assert private.text == (
+        "Your edit was saved, but Telegram didn't let me change the receipt."
+        " Tap a button on the receipt to see the Transaction as it is now."
+    )
+    assert logs.messages("WARNING") == ["Telegram made the bot wait too long to send a message"]
+
+
+async def test_the_command_to_copy_waits_for_telegram_too(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, time: FakeTime
+) -> None:
+    backend.answer_read(read_transaction(GROCERIES_FOR_BEN))
+    telegram.fail_next(SendMessage, rate_limited(5))
+
+    await tap_edit(bot, backend, time=time)
+
+    assert time.now == 5
+    del telegram.calls[1]
+    assert COMMAND in asked(telegram).text
 
 
 def with_account(item: dict[str, object], paid_from: dict[str, object] | None) -> dict[str, object]:
