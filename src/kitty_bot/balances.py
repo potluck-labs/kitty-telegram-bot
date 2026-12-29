@@ -18,7 +18,7 @@ from kitty_bot.drafts import BalanceDraft
 from kitty_bot.group_chats import is_in_group_chat
 from kitty_bot.group_of_command import find_group_to_manage
 from kitty_bot.resolver import own_member
-from kitty_bot.utf16 import MOST_MESSAGE_UNITS
+from kitty_bot.utf16 import MOST_MESSAGE_UNITS, cut_list
 
 SETTLED = "Everyone is settled."
 
@@ -74,20 +74,4 @@ def write_balance_line(line: BalanceLine, own_ids: Collection[Id] = ()) -> str:
 
 def _fit(balances: Sequence[str], units: int) -> str:
     """Write one balance on each line. The last line counts those that don't fit."""
-    if not balances:
-        return SETTLED
-    text = "\n".join(balances)
-    if sizeof(text) <= units:
-        return text
-    units -= sizeof(_and_more(len(balances)))
-    shown: list[str] = []
-    for balance in balances:
-        units -= sizeof(f"{balance}\n")
-        if units < 0:
-            break
-        shown.append(balance)
-    return "\n".join([*shown, _and_more(len(balances) - len(shown))])
-
-
-def _and_more(count: int) -> str:
-    return f"and {count} more"
+    return cut_list(balances, list, units) if balances else SETTLED

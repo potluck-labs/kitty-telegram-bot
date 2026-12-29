@@ -18,7 +18,7 @@ from kitty_bot.channel_api.models import (
 )
 from kitty_bot.channel_api.models import Share2 as Share
 from kitty_bot.transactions import own_account
-from kitty_bot.utf16 import MOST_MESSAGE_UNITS, cut
+from kitty_bot.utf16 import MOST_MESSAGE_UNITS, cut, cut_list
 
 ADD_ACCOUNTS = "Add your Accounts with /account new."
 FROM_UNTRACKED = f"From Untracked money. {ADD_ACCOUNTS}"
@@ -83,7 +83,7 @@ def write_receipt(
     if shares:
         # The Shares take the room that everything else leaves, with a line break before them.
         room = most_units - sizeof("\n".join([*lines, *end])) - 1
-        lines += _shares(shares, room)
+        lines.append(cut_list(shares, _share_lines, room))
     return "\n".join([*lines, *end])
 
 
@@ -100,17 +100,6 @@ def spent_on(expense: ExpenseTransaction) -> str:
     if not expense.merchant:
         return expense.category.name
     return f"{expense.category.name} at {cut(expense.merchant, _MOST_MERCHANT_UNITS)}"
-
-
-def _shares(shares: Sequence[Share], most_units: int) -> list[str]:
-    """List the Shares in at most this many UTF-16 code units, and say how many more there are."""
-    for shown in range(len(shares), 0, -1):
-        lines = _share_lines(shares[:shown])
-        if left_out := len(shares) - shown:
-            lines.append(f"and {left_out} more")
-        if sizeof("\n".join(lines)) <= most_units:
-            return lines
-    return [f"and {len(shares)} more"]
 
 
 def _share_lines(shares: Sequence[Share]) -> list[str]:
