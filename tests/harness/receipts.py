@@ -1,13 +1,16 @@
 """The buttons of a receipt, a tap on one, and a chat that became a supergroup."""
 
 from typing import Any
+from uuid import UUID
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramMigrateToChat
 from aiogram.methods import AnswerCallbackQuery, EditMessageText, SendMessage
 
 from kitty_bot.backend import BackendClient
+from kitty_bot.channel_api.models import Id
 from kitty_bot.dispatcher import build_dispatcher
+from kitty_bot.transaction_buttons import write_short_id
 from tests.harness.backend import FakeBackend, chat_link
 from tests.harness.telegram import FakeTelegram
 from tests.harness.time import FakeTime
@@ -45,6 +48,11 @@ def receipt_buttons(revision: int = 1) -> list[tuple[str, str | None]]:
         ("Edit", f"tx:edit:{SHORT_ID}:{revision}"),
         ("Delete", f"tx:delete:{SHORT_ID}:{revision}"),
     ]
+
+
+def short_id_of(item: dict[str, object]) -> str:
+    """How a button writes the id of an Account. `account()` makes the item."""
+    return write_short_id(Id(UUID(str(item["id"]))))
 
 
 async def tap_button(
