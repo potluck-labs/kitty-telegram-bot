@@ -188,6 +188,7 @@ ACCEPTED_NOTICE = httpx.Response(204, headers={"Kitty-API-Version": "1.3.0"})
 CHANGED_TIME_ZONE = answer(204)
 DELETED_ACCOUNT = answer(204)
 UNLINKED_CHAT = answer(204)
+DELETED_TRANSACTION = answer(204)
 ACKED = answer(204)
 
 
@@ -465,6 +466,13 @@ def created_transaction(item: dict[str, object]) -> httpx.Response:
     return response
 
 
+def read_transaction(item: dict[str, object]) -> httpx.Response:
+    """Build the answer to `getTransaction`. A builder such as `income()` makes the item."""
+    response = answer(200, item)
+    response.headers["ETag"] = f'"{item["revision"]}"'
+    return response
+
+
 def group(
     name: str,
     *,
@@ -695,6 +703,7 @@ def problem(
     field_codes: dict[str, str] | None = None,
     *,
     current_version: int | None = None,
+    current_revision: int | None = None,
     limit: str | None = None,
     detail: str | None = None,
 ) -> httpx.Response:
@@ -704,6 +713,8 @@ def problem(
         body["detail"] = detail
     if current_version is not None:
         body["current_version"] = current_version
+    if current_revision is not None:
+        body["current_revision"] = current_revision
     if limit is not None:
         body["limit"] = limit
     if field_codes:
@@ -745,6 +756,10 @@ class Write(NamedTuple):
     member_id: str | None = None
     # The same for a chat.
     chat_id: str | None = None
+    # For a Transaction in the path: its id, the revision of `If-Match`, and the User who asked.
+    transaction_id: str | None = None
+    revision: int | None = None
+    actor_id: str | None = None
     # A Channel call names no actor.
     is_channel_call: bool = False
 
@@ -789,6 +804,8 @@ class FakeBackend:
         self.answer_account_reopen(account("Bank", 0))
         self.answer_default_account(account("Bank", 15000, is_default=True))
         self.answer_transaction(income(account("Bank", 0)))
+        self._reads: dict[str | None, list[Transaction | Refusal]] = {}
+        self._transaction_deletion_error: Refusal | None = None
         self._groups: dict[str, Group] = {}
         self._group_error: Refusal | None = None
         self.answer_group_balances()
@@ -896,6 +913,24 @@ class FakeBackend:
         """Answer `createTransaction` with a server error. The contract declares none for it."""
         assert response.status_code >= 500
         self._transaction = failure(response)
+
+    def answer_read(self, *responses: httpx.Response, user: str | None = None) -> None:
+        """Answer `getTransaction` with each of these in turn, and with the last one from then on.
+
+        `read_transaction()` makes one. With `user`, a Telegram id, they are for that User alone.
+        """
+        for response in responses:
+            check_response("getTransaction", response)
+        self._reads[user] = [
+            Transaction.model_validate_json(response.content)
+            if response.is_success
+            else failure(response)
+            for response in responses
+        ]
+
+    def refuse_transaction_deletion(self, response: httpx.Response) -> None:
+        check_response("deleteTransaction", response)
+        self._transaction_deletion_error = failure(response)
 
     def answer_directory(
         self, *listed: dict[str, object], more_groups: Sequence[dict[str, object]] = ()
@@ -1155,6 +1190,8 @@ class FakeBackend:
         self._new_account = self._updated_account = no_answer
         self._closed_account = self._reopened_account = no_answer
         self._default_account = self._transaction = no_answer
+        self._reads = {None: [no_answer]}
+        self._transaction_deletion_error = no_answer
         self._sign_up_error = self._acceptance_error = self._time_zone_error = no_answer
         self._deletion_error = self._membership = no_answer
         self._new_group = self._group_error = self._invite_codes = no_answer
@@ -1285,6 +1322,31 @@ class FakeBackend:
         if isinstance(self._transaction, Exception):
             raise self._transaction
         return self._transaction
+
+    async def get_transaction(self, actor: Actor, transaction_id: Id) -> Transaction:
+        self.calls.append("getTransaction")
+        reads = self._reads.get(actor.channel_user_id) or self._reads[None]
+        read = reads[0] if len(reads) == 1 else reads.pop(0)
+        if isinstance(read, Exception):
+            raise read
+        assert read.root.id == transaction_id
+        return read
+
+    async def delete_transaction(
+        self, actor: Actor, transaction_id: Id, *, revision: int, idempotency_key: str
+    ) -> None:
+        self.calls.append("deleteTransaction")
+        self.writes.append(
+            Write(
+                None,
+                idempotency_key,
+                transaction_id=str(transaction_id.root),
+                revision=revision,
+                actor_id=actor.channel_user_id,
+            )
+        )
+        if self._transaction_deletion_error is not None:
+            raise self._transaction_deletion_error
 
     async def get_chat(self, actor: Actor, chat_id: str) -> ChatLink:
         self.calls.append("getChat")
