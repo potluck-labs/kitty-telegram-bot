@@ -16,14 +16,21 @@ from kitty_bot.channel_api.models import (
     EqualSplit,
     ExactSplit,
     ExpenseRequest,
+    ExpenseTransaction,
+    Id,
     IncomeRequest,
     LoanRequest,
+    LoanTransaction,
     OriginChatId,
     PercentSplit,
+    RequestAmount,
+    RequestNote,
     SettlementRequest,
+    SettlementTransaction,
     Share,
     Share1,
     Split,
+    Transaction,
     TransactionRequest,
     TransferRequest,
 )
@@ -168,6 +175,58 @@ def build_transfer(
             happened_at=happened_at,
         )
     )
+
+
+def move_to_account(transaction: Transaction, account_id: Id) -> TransactionRequest:
+    """Build the request that changes only the sender's own Account.
+
+    It has no `happened_at`, so the date stays. Only the kinds in a Group have such a side.
+    """
+    current = transaction.root
+    amount = RequestAmount(current.amount.root)
+    note = RequestNote(current.note.root) if current.note else None
+    match current:
+        case ExpenseTransaction():
+            return TransactionRequest(
+                ExpenseRequest(
+                    kind="expense",
+                    amount=amount,
+                    group_id=current.group.id,
+                    category_id=current.category.id,
+                    payer_member_id=current.payer.id,
+                    split=current.split,
+                    account_id=account_id,
+                    merchant=current.merchant,
+                    note=note,
+                )
+            )
+        case LoanTransaction():
+            return TransactionRequest(
+                LoanRequest(
+                    kind="loan",
+                    amount=amount,
+                    group_id=current.group.id,
+                    lender_member_id=current.lender.id,
+                    borrower_member_id=current.borrower.id,
+                    account_id=account_id,
+                    note=note,
+                )
+            )
+        case SettlementTransaction():
+            return TransactionRequest(
+                SettlementRequest(
+                    kind="settlement",
+                    amount=amount,
+                    group_id=current.group.id,
+                    payer_member_id=current.payer.id,
+                    payee_member_id=current.payee.id,
+                    balance=current.balance,
+                    account_id=account_id,
+                    note=note,
+                )
+            )
+        case other:
+            raise NotImplementedError(f"no single Account to change for the kind {other.kind}")
 
 
 def _build_split(draft: SplitDraft | None, members: Sequence[DirectoryMember]) -> Split:

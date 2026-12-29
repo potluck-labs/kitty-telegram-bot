@@ -25,7 +25,7 @@ from kitty_bot.channel_api.models import (
     Transaction,
 )
 from kitty_bot.receipts import name_balance, spent_on, write_receipt
-from kitty_bot.transaction_buttons import receipt_buttons
+from kitty_bot.transaction_buttons import receipt_buttons, untracked_money_buttons
 from kitty_bot.transaction_changes import write_changes
 from kitty_bot.transactions import own_account
 from kitty_bot.utf16 import MOST_MESSAGE_UNITS
@@ -138,7 +138,10 @@ def _untracked_money_added(
         f"{transaction.recorded_by.name} recorded {what}"
         f" The money {where} your Untracked money.{_my_share(data.my_share)}"
     )
-    return NotificationMessage(text, _buttons(data.transaction))
+    can_change = transaction.can_change.root
+    return NotificationMessage(
+        text, untracked_money_buttons(data.transaction) if can_change else None
+    )
 
 
 def _transaction_edited(notification: NotificationTransactionEdited) -> NotificationMessage:

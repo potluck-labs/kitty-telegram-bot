@@ -27,7 +27,7 @@ from kitty_bot.channel_api.models import IncomeTransaction, Transaction, Transfe
 from kitty_bot.group_chats import is_group_chat
 from kitty_bot.receipt_messages import ReceiptMessage, topic_of
 from kitty_bot.taps import answer_tap, idempotency_key_of
-from kitty_bot.transaction_buttons import TransactionButton
+from kitty_bot.transaction_buttons import AccountButton, TransactionButton
 from kitty_bot.transactions import is_deleted
 
 logger = logging.getLogger(__name__)
@@ -60,7 +60,7 @@ class Tap:
     """One tap on a button of a Transaction. It holds personal data, so `repr` shows none."""
 
     query: CallbackQuery
-    button: TransactionButton
+    button: TransactionButton | AccountButton
     message: ReceiptMessage
     backend: BackendClient
 
@@ -137,7 +137,7 @@ class Tap:
 
 def read_tap(
     query: CallbackQuery,
-    callback_data: TransactionButton,
+    callback_data: TransactionButton | AccountButton,
     bot: Bot,
     backend: BackendClient,
     wait: Callable[[float], Awaitable[None]],

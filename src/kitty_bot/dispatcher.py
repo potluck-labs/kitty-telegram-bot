@@ -21,6 +21,7 @@ from kitty_bot.edit_reply import edit_reply_router, needs_hint
 from kitty_bot.edited_commands import edited_commands_router, is_edit_to_answer
 from kitty_bot.group_chats import group_chats_router, is_in_the_name_of_a_chat
 from kitty_bot.joining import AgreeToNewNoticeForLink
+from kitty_bot.pick_account_button import pick_account_button_router
 from kitty_bot.privacy_notice import AgreeToNewNotice, privacy_notice_router
 from kitty_bot.sign_up import (
     AgreeToSignUp,
@@ -32,7 +33,7 @@ from kitty_bot.sign_up import (
 from kitty_bot.start_in_group_chat import is_group_start, start_in_group_chat_router
 from kitty_bot.supergroup_migration import is_migration, supergroup_migration_router
 from kitty_bot.taps import is_tap_with
-from kitty_bot.transaction_buttons import TransactionButton
+from kitty_bot.transaction_buttons import AccountButton, TransactionButton
 
 BUTTON_DATA = (
     AgreeToSignUp,
@@ -41,6 +42,7 @@ BUTTON_DATA = (
     AgreeToNewNotice,
     AgreeToNewNoticeForLink,
     TransactionButton,
+    AccountButton,
 )
 
 
@@ -145,6 +147,7 @@ def build_dispatcher(
         privacy_notice_router(),
         delete_button_router(),
         edit_button_router(),
+        pick_account_button_router(),
         edited_commands_router(),
         # A reply that edits is a command too, so it comes before the commands that record.
         edit_reply_router(),
