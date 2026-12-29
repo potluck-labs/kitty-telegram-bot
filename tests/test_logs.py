@@ -36,7 +36,10 @@ from tests.harness.backend import (
     FLAT_GROUP_ID,
     UNLINKED_CHAT,
     account,
+    accounts,
     answer,
+    balance_line,
+    balances,
     category,
     chat_link,
     chat_linked,
@@ -499,6 +502,7 @@ JOIN = f"/start {INVITE_CODE}"
 LINK_TAP = f"/start@kitty_test_bot {LINK_CODE}"
 MEMBER_IN_CHAT = "/member@kitty_test_bot"
 UNLINK_IN_CHAT = "/group@kitty_test_bot unlink"
+BALANCE_IN_CHAT = "/balance@kitty_test_bot"
 
 GROUP_VALUES = ZELDAS_VALUES | {
     "last name": "Quillfeather",
@@ -521,6 +525,9 @@ GROUP_VALUES = ZELDAS_VALUES | {
     "text of /group unlink": COMMANDS["/group unlink"].text,
     "text of /group unlink in a chat": UNLINK_IN_CHAT,
     "text of /member in a chat": MEMBER_IN_CHAT,
+    "text of /balance in a chat": BALANCE_IN_CHAT,
+    "balance in cents": "7391846",
+    "balance as shown": "73,918.46",
     "text of /member add": COMMANDS["/member add"].text,
     "text of /member rename": COMMANDS["/member rename"].text,
 }
@@ -630,6 +637,22 @@ FLOWS = {
         crashes=3,
         chat=LINKED_TO_MILL,
     ),
+    "who owes whom": Flow(
+        [in_group_chat(BALANCE_IN_CHAT), in_private("/balance")],
+        [
+            *("getChat", "getDirectory", "getGroupBalances"),
+            *("getDirectory", "getMyBalances", "listAccounts"),
+        ],
+        [
+            "Waldemarius owes Zeldamina €73,918.46",
+            "Windmuehle: Waldemarius owes you €73,918.46\n\nSparstrumpf",
+        ],
+        OF_ZELDA
+        | {"Group", "chat title", "chat id", "Placeholder Member", "balance in cents"}
+        | {"text of /balance in a chat"},
+        crashes=2,
+        chat=LINKED_TO_MILL,
+    ),
     "a Group loses its chat": Flow(
         [in_group_chat(UNLINK_IN_CHAT), in_private(COMMANDS["/group unlink"].text)],
         [
@@ -685,6 +708,14 @@ def groups_api(backend_api: respx.MockRouter) -> respx.MockRouter:
     backend_api.patch(f"{GROUP_PATH}/members/{PLACEHOLDER_ID}").mock(
         return_value=COMMANDS["/member rename"].done
     )
+    own_line = balance_line("Waldemarius", "Zeldamina", 7391846) | {
+        "creditor": {"id": ANAS_FLAT_MEMBER_ID, "name": "Zeldamina"}
+    }
+    backend_api.get(f"{GROUP_PATH}/balances").mock(return_value=balances(own_line))
+    backend_api.get("/v1/me/balances").mock(
+        return_value=balances(own_line | {"group": {"id": FLAT_GROUP_ID, "name": "Windmuehle"}})
+    )
+    backend_api.get("/v1/me/accounts").mock(return_value=accounts(SOCK, untracked_money(0)))
     backend_api.post("/v1/groups").mock(side_effect=create_group)
     backend_api.post(LINK_CODE_PATH).mock(return_value=link_code(LINK_CODE))
     backend_api.post("/v1/chats").mock(return_value=linked_chat("Windmuehle"))

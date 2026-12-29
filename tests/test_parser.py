@@ -9,6 +9,7 @@ from kitty_bot.amounts import AmountProblemKind
 from kitty_bot.drafts import (
     AccountAction,
     AccountDraft,
+    BalanceDraft,
     CommandDraft,
     CommandProblemKind,
     DraftProblem,
@@ -128,6 +129,8 @@ def test_a_wrong_expense_has_one_problem(text: str, problem: DraftProblem) -> No
             "/income 2400 bank on:20.11 note:salary november",
             IncomeDraft(amount=240000, account="bank", on="20.11", note="salary november"),
         ),
+        ("/balance", BalanceDraft()),
+        ("/balance in:Flat 3B", BalanceDraft(group="Flat 3B")),
         ("/timezone", TimezoneDraft()),
         ("/timezone Europe/Lisbon", TimezoneDraft(zone="Europe/Lisbon")),
         ("/timezone +01:00", TimezoneDraft(zone="+01:00")),
@@ -542,6 +545,7 @@ type AnyDraft = Annotated[
     | TransferDraft
     | IncomeDraft
     | AccountDraft
+    | BalanceDraft
     | GroupDraft
     | MemberDraft
     | TimezoneDraft,
@@ -560,6 +564,7 @@ type AnyDraft = Annotated[
         "/account",
         "/account new visa -320",
         "/account bank",
+        "/balance in:flat3b",
         "/group new Lisbon trip",
         "/member rename dad Father",
         "/timezone lisbon",

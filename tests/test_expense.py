@@ -514,3 +514,18 @@ async def test_an_expense_that_fails_for_another_reason_gets_the_short_error_and
     assert logs.messages("WARNING") == ["A command failed"]
     for personal in ("Lidl", "milk", "Cash"):
         assert personal not in logs.getvalue()
+
+
+async def test_an_expense_that_the_backend_may_have_recorded_says_to_check_first(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    backend.break_transaction(httpx.Response(502, text="<html>"))
+
+    await send("/expense 12 groceries", bot, backend)
+
+    assert backend.calls == ["getDirectory", "createTransaction"]
+    [reply] = sent(telegram)
+    assert reply.text == (
+        "I couldn't confirm that this was recorded."
+        " Check /balance or /account before you send it again."
+    )

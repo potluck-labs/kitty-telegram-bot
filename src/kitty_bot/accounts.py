@@ -26,8 +26,12 @@ LIMIT_REACHED = "You can have at most 20 Accounts, so this one wasn't added."
 
 
 async def show_accounts(call: CommandCall[AccountDraft]) -> str:
-    """List the sender's Accounts with their balances. One line names the Closed ones at zero."""
-    listed = await call.backend.list_accounts(call.actor)
+    """List the sender's Accounts with their balances."""
+    return write_accounts(await call.backend.list_accounts(call.actor))
+
+
+def write_accounts(listed: Sequence[Account]) -> str:
+    """Write each Account with its balance. One line names the Closed ones at zero."""
     accounts = [account for account in listed if not account.is_untracked]
     untracked = [account for account in listed if account.is_untracked]
     still_open = [account for account in accounts if account.closed_at is None]

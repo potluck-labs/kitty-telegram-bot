@@ -29,6 +29,7 @@ from kitty_bot.accounts import (
 )
 from kitty_bot.actors import actor_of
 from kitty_bot.backend import BackendClient, BackendError
+from kitty_bot.balances import show_balances
 from kitty_bot.command_call import CommandCall, Reply
 from kitty_bot.command_text import CommandText
 from kitty_bot.commands import command_name, text_after_command
@@ -47,6 +48,7 @@ from kitty_bot.income import record_income
 from kitty_bot.members import add_placeholder_member, rename_member, show_members
 from kitty_bot.parser import (
     parse_account,
+    parse_balance,
     parse_expense,
     parse_group,
     parse_income,
@@ -192,6 +194,13 @@ COMMANDS: tuple[Command, ...] = (
             AccountAction.REOPEN: Action(reopen_account, Usage("<name>", "revolut")),
             AccountAction.DELETE: Action(delete_account, Usage("<name>", "credit-card")),
         },
+    ),
+    Command(
+        "balance",
+        "See who owes whom",
+        parse_balance,
+        {None: Action(show_balances, Usage("[in:]", "in:flat-3b"))},
+        works_in=Chats.BOTH,
     ),
     Command(
         "group",
