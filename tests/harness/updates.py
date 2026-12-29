@@ -32,6 +32,14 @@ KITTY = {
     "username": "kitty_test_bot",
 }
 
+# Telegram puts this in `from` when the sender is an anonymous admin.
+GROUP_ANONYMOUS_BOT = {
+    "id": 1087968824,
+    "is_bot": True,
+    "first_name": "Group",
+    "username": "GroupAnonymousBot",
+}
+
 
 def message(
     sender: dict[str, Any] | None, chat: dict[str, Any] = PRIVATE, text: str = "37 lidl"
@@ -83,11 +91,13 @@ def service_message(
     content: dict[str, Any],
     sender: dict[str, Any] = ANA,
     chat: dict[str, Any] = TELEGRAM_GROUP,
+    *,
+    update_id: int = 884214,
 ) -> Update:
     """Build the update of a message that Telegram itself posts about a chat, with no text."""
     raw = message(sender, chat) | content
     del raw["text"]
-    return Update.model_validate({"update_id": 884214, "message": raw})
+    return Update.model_validate({"update_id": update_id, "message": raw})
 
 
 def bot_added(sender: dict[str, Any] = ANA, chat: dict[str, Any] = TELEGRAM_GROUP) -> Update:

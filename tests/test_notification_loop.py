@@ -27,11 +27,13 @@ from tests.harness.backend import (
     CHAT_ID,
     LEASE_SECONDS,
     FakeBackend,
+    Write,
     chat_linked,
     chat_unlinked,
     group_renamed,
     member_joined,
     notification,
+    problem,
 )
 from tests.harness.error_tracker import EU_DSN, FakeSentry
 from tests.harness.logs import LogOutput
@@ -56,7 +58,12 @@ NEVER_OPENED = TelegramForbiddenError(
 CHAT_GONE = TelegramBadRequest(TO_ZELDA, "Bad Request: chat not found")
 SERVER_ERROR = TelegramServerError(TO_ZELDA, "Internal Server Error for Zeldamina")
 NO_ANSWER = TelegramNetworkError(TO_ZELDA, "Request timeout error for Zeldamina")
-MIGRATED = TelegramMigrateToChat(TO_ZELDA, "Bad Request: upgraded", migrate_to_chat_id=-100735)
+NEW_CHAT_ID = "-1007351002003"
+MIGRATED = TelegramMigrateToChat(
+    TO_ZELDA,
+    "Bad Request: group chat was upgraded to a supergroup chat",
+    migrate_to_chat_id=int(NEW_CHAT_ID),
+)
 WRONG_TOKEN = TelegramUnauthorizedError(TO_ZELDA, "Unauthorized")
 
 
@@ -467,24 +474,290 @@ async def test_a_message_that_keeps_failing_is_not_acked_and_the_loop_goes_on(
     assert_holds_no_private_value(logs.getvalue(), ZELDAS_VALUES)
 
 
-@pytest.mark.parametrize(
-    "error",
-    [
-        pytest.param(MIGRATED, id="the chat has a new id"),
-        pytest.param(WRONG_TOKEN, id="wrong bot token"),
-    ],
-)
 async def test_a_failure_that_says_nothing_about_the_recipient_is_not_acked(
-    error: Exception, bot: Bot, telegram: FakeTelegram, backend: FakeBackend, hand_time: TimeByHand
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, hand_time: TimeByHand
 ) -> None:
     backend.queue_notifications(member_joined(chat=CHAT_ID))
-    telegram.fail_sends(CHAT_ID, error)
+    telegram.fail_sends(CHAT_ID, WRONG_TOKEN)
 
     async with running_loop(bot, backend, hand_time):
         assert hand_time.waits == [2]
 
     assert len(sent(telegram)) == 1
     assert backend.acks == []
+
+
+def moves(backend: FakeBackend) -> list[Write]:
+    """The requests that move a link to a new chat id, without the lease renewals."""
+    return [write for write in backend.writes if write.chat_id is not None]
+
+
+def move_to_new_chat(key: int, *, old: str = CHAT_ID, new: str = NEW_CHAT_ID) -> Write:
+    """A move whose key was this UUID of the generator. The first one is 1."""
+    return Write({"new_chat_id": new}, str(UUID(int=key)), chat_id=old, is_channel_call=True)
+
+
+@pytest.mark.parametrize(
+    "has_moved", [pytest.param(False, id="moves"), pytest.param(True, id="has already moved")]
+)
+async def test_a_chat_that_became_a_supergroup_gets_its_notification_once_at_its_new_id(
+    has_moved: bool,
+    bot: Bot,
+    telegram: FakeTelegram,
+    backend: FakeBackend,
+    hand_time: TimeByHand,
+    logs: LogOutput,
+) -> None:
+    to_chat = member_joined(chat=CHAT_ID)
+    backend.queue_notifications(to_chat)
+    telegram.fail_sends(CHAT_ID, MIGRATED)
+    if has_moved:
+        backend.refuse_migration(problem(404, "chat_not_linked"))
+
+    async with running_loop(bot, backend, hand_time):
+        await let_pass(hand_time, LEASE_SECONDS + 4)
+
+    assert sent(telegram) == [
+        (CHAT_ID, "Ben joined Flat 3B"),
+        (NEW_CHAT_ID, "Ben joined Flat 3B"),
+    ]
+    assert moves(backend) == [move_to_new_chat(1)]
+    assert backend.acks == [(to_chat["id"], "delivered")]
+    assert logs.getvalue() == ""
+
+
+async def test_all_that_waits_for_the_old_chat_goes_to_the_new_one_in_order_after_one_move(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, hand_time: TimeByHand
+) -> None:
+    items = [member_joined(name, chat=CHAT_ID) for name in ("Ben", "Cara", "Dora")]
+    backend.queue_notifications(*items)
+    telegram.fail_sends(CHAT_ID, MIGRATED)
+
+    async with running_loop(bot, backend, hand_time):
+        await hand_time.move(2)
+
+    assert sent(telegram) == [
+        (CHAT_ID, "Ben joined Flat 3B"),
+        (NEW_CHAT_ID, "Ben joined Flat 3B"),
+        (NEW_CHAT_ID, "Cara joined Flat 3B"),
+        (NEW_CHAT_ID, "Dora joined Flat 3B"),
+    ]
+    assert moves(backend) == [move_to_new_chat(1)]
+    assert backend.acks == [(item["id"], "delivered") for item in items]
+
+
+async def test_a_newer_one_that_names_the_new_chat_waits_until_the_link_has_moved(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, hand_time: TimeByHand
+) -> None:
+    older, newer = member_joined("Ben", chat=CHAT_ID), member_joined("Cara", chat=NEW_CHAT_ID)
+    backend.queue_notifications(older)
+    telegram.fail_sends(CHAT_ID, MIGRATED)
+    # The backend has moved the link, but its answer takes a while.
+    backend.hold_migrations()
+
+    async with running_loop(bot, backend, hand_time):
+        backend.queue_notifications(newer)
+        await let_pass(hand_time, 10)
+        assert sent(telegram) == [(CHAT_ID, "Ben joined Flat 3B")]
+        backend.answer_migrations()
+        await hand_time.move(2)
+
+    assert sent(telegram)[1:] == [
+        (NEW_CHAT_ID, "Ben joined Flat 3B"),
+        (NEW_CHAT_ID, "Cara joined Flat 3B"),
+    ]
+    assert backend.acks == [(older["id"], "delivered"), (newer["id"], "delivered")]
+
+
+async def test_a_new_chat_that_already_gets_messages_gets_those_of_the_old_one_from_one_sender(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, hand_time: TimeByHand
+) -> None:
+    to_new, to_old, last = (
+        member_joined("Ben", chat=NEW_CHAT_ID),
+        member_joined("Cara", chat=CHAT_ID),
+        member_joined("Dora", chat=NEW_CHAT_ID),
+    )
+    backend.queue_notifications(to_new, to_old, last)
+    telegram.fail_sends(NEW_CHAT_ID, too_fast(20))
+    telegram.fail_sends(CHAT_ID, MIGRATED)
+
+    async with running_loop(bot, backend, hand_time):
+        await let_pass(hand_time, 18)
+        # The sender of the new chat waits as long as Telegram says, also with what came over.
+        assert sent(telegram) == [
+            (NEW_CHAT_ID, "Ben joined Flat 3B"),
+            (CHAT_ID, "Cara joined Flat 3B"),
+        ]
+        await let_pass(hand_time, 4)
+
+    assert sent(telegram)[2:] == [
+        (NEW_CHAT_ID, "Ben joined Flat 3B"),
+        (NEW_CHAT_ID, "Cara joined Flat 3B"),
+        (NEW_CHAT_ID, "Dora joined Flat 3B"),
+    ]
+    assert backend.acks == [(item["id"], "delivered") for item in (to_new, to_old, last)]
+
+
+async def test_a_move_that_fails_is_tried_again_with_the_same_key(
+    bot: Bot,
+    telegram: FakeTelegram,
+    backend: FakeBackend,
+    hand_time: TimeByHand,
+    logs: LogOutput,
+) -> None:
+    first, second = member_joined("Ben", chat=CHAT_ID), member_joined("Cara", chat=CHAT_ID)
+    backend.queue_notifications(first, second)
+    telegram.fail_sends(CHAT_ID, MIGRATED)
+    backend.fail_migrations(*no_answers(2))
+
+    async with running_loop(bot, backend, hand_time):
+        await hand_time.move(2)
+        assert len(moves(backend)) == 1
+        await hand_time.move(1)
+        assert len(moves(backend)) == 2
+        assert len(sent(telegram)) == 1
+        await hand_time.move(2)
+
+    assert moves(backend) == [move_to_new_chat(1)] * 3
+    assert sent(telegram)[1:] == [
+        (NEW_CHAT_ID, "Ben joined Flat 3B"),
+        (NEW_CHAT_ID, "Cara joined Flat 3B"),
+    ]
+    assert backend.acks == [(first["id"], "delivered"), (second["id"], "delivered")]
+    assert logs.getvalue() == ""
+
+
+async def test_a_long_outage_during_a_move_keeps_the_leases_and_ends_in_one_delivery(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, hand_time: TimeByHand
+) -> None:
+    first, second = member_joined("Ben", chat=CHAT_ID), member_joined("Cara", chat=CHAT_ID)
+    backend.queue_notifications(first, second)
+    telegram.fail_sends(CHAT_ID, MIGRATED)
+    # The pauses are 1, 2, 4, 8, and 16 seconds, and then 30.
+    backend.fail_migrations(*no_answers(20))
+
+    async with running_loop(bot, backend, hand_time):
+        for _ in range(LEASE_SECONDS):
+            await hand_time.move(2)
+            assert backend.leased in (0, 2)
+
+    assert moves(backend) == [move_to_new_chat(1)] * 21
+    assert [chat for chat, _ in sent(telegram)] == [CHAT_ID, NEW_CHAT_ID, NEW_CHAT_ID]
+    assert backend.acks == [(first["id"], "delivered"), (second["id"], "delivered")]
+
+
+async def test_a_move_that_the_backend_refuses_is_tried_again_when_the_notifications_come_back(
+    bot: Bot,
+    telegram: FakeTelegram,
+    backend: FakeBackend,
+    hand_time: TimeByHand,
+    logs: LogOutput,
+) -> None:
+    first, second = member_joined("Ben", chat=CHAT_ID), member_joined("Cara", chat=CHAT_ID)
+    backend.queue_notifications(first, second)
+    telegram.fail_sends(CHAT_ID, MIGRATED)
+    backend.refuse_migration(problem(401, "invalid_api_key"))
+
+    async with running_loop(bot, backend, hand_time):
+        await let_pass(hand_time, LEASE_SECONDS - 2)
+        assert len(moves(backend)) == 1
+        assert len(sent(telegram)) == 1
+        assert logs.messages("WARNING") == ["A Notification wasn't sent"]
+        await let_pass(hand_time, 4)
+
+    assert moves(backend) == [move_to_new_chat(1)] * 2
+    assert [chat for chat, _ in sent(telegram)] == [CHAT_ID, NEW_CHAT_ID, NEW_CHAT_ID]
+    assert backend.acks == [(first["id"], "delivered"), (second["id"], "delivered")]
+
+
+async def test_a_notification_whose_lease_runs_out_during_a_move_goes_out_when_it_comes_back(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, hand_time: TimeByHand
+) -> None:
+    to_chat = member_joined(chat=CHAT_ID)
+    backend.queue_notifications(to_chat)
+    telegram.fail_sends(CHAT_ID, MIGRATED)
+    backend.hold_migrations()
+
+    async with running_loop(bot, backend, hand_time):
+        backend.fail_renewals(*no_answers(75))
+        backend.fail_pulls(*no_answers(151))
+        await let_pass(hand_time, LEASE_SECONDS)
+        backend.answer_migrations()
+        await let_the_bot_act()
+        assert len(sent(telegram)) == 1
+        await let_pass(hand_time, 4)
+
+    assert sent(telegram) == [
+        (CHAT_ID, "Ben joined Flat 3B"),
+        (NEW_CHAT_ID, "Ben joined Flat 3B"),
+    ]
+    assert moves(backend) == [move_to_new_chat(1)]
+    assert backend.acks == [(to_chat["id"], "delivered")]
+
+
+async def test_shutdown_does_not_wait_for_a_move_and_sends_nothing_after_it(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, hand_time: TimeByHand
+) -> None:
+    backend.queue_notifications(member_joined(chat=CHAT_ID))
+    telegram.fail_sends(CHAT_ID, MIGRATED)
+    backend.hold_migrations()
+
+    async with running_loop(bot, backend, hand_time):
+        await hand_time.move(2)
+        assert len(moves(backend)) == 1
+
+    # It wasn't acked, so the next start gets it again.
+    assert sent(telegram) == [(CHAT_ID, "Ben joined Flat 3B")]
+    assert backend.acks == []
+
+
+async def test_a_message_that_the_new_chat_does_not_take_now_is_sent_again_with_no_second_move(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, hand_time: TimeByHand
+) -> None:
+    to_chat = member_joined(chat=CHAT_ID)
+    backend.queue_notifications(to_chat)
+    telegram.fail_sends(CHAT_ID, MIGRATED)
+    telegram.fail_sends(NEW_CHAT_ID, SERVER_ERROR, too_fast(7))
+
+    async with running_loop(bot, backend, hand_time):
+        await let_pass(hand_time, 12)
+
+    assert [chat for chat, _ in sent(telegram)] == [CHAT_ID] + [NEW_CHAT_ID] * 3
+    assert moves(backend) == [move_to_new_chat(1)]
+    assert backend.acks == [(to_chat["id"], "delivered")]
+
+
+async def test_a_new_chat_that_refuses_the_message_is_unreachable(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, hand_time: TimeByHand
+) -> None:
+    to_chat = member_joined(chat=CHAT_ID)
+    backend.queue_notifications(to_chat)
+    telegram.fail_sends(CHAT_ID, MIGRATED)
+    telegram.fail_sends(NEW_CHAT_ID, BLOCKED)
+
+    async with running_loop(bot, backend, hand_time):
+        await hand_time.move(2)
+
+    assert [chat for chat, _ in sent(telegram)] == [CHAT_ID, NEW_CHAT_ID]
+    assert backend.acks == [(to_chat["id"], "unreachable")]
+
+
+async def test_a_later_notification_that_names_the_old_chat_moves_the_link_with_another_key(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, hand_time: TimeByHand
+) -> None:
+    first, later = member_joined("Ben", chat=CHAT_ID), member_joined("Cara", chat=CHAT_ID)
+    backend.queue_notifications(first)
+    telegram.fail_sends(CHAT_ID, MIGRATED)
+
+    async with running_loop(bot, backend, hand_time):
+        await hand_time.move(2)
+        # Such as from a `/start` in the old chat that the bot got late.
+        backend.queue_notifications(later)
+        await hand_time.move(2)
+
+    assert moves(backend) == [move_to_new_chat(1), move_to_new_chat(2)]
+    assert [chat for chat, _ in sent(telegram)] == [CHAT_ID, NEW_CHAT_ID, NEW_CHAT_ID]
+    assert backend.acks == [(first["id"], "delivered"), (later["id"], "delivered")]
 
 
 async def test_a_failed_pull_is_logged_and_the_next_one_works(
@@ -910,12 +1183,12 @@ async def test_after_a_failure_that_a_wait_does_not_cure_the_chat_gets_no_renewa
 ) -> None:
     first, second = member_joined("Ben", chat=CHAT_ID), member_joined("Cara", chat=CHAT_ID)
     backend.queue_notifications(first, second)
-    telegram.fail_sends(CHAT_ID, MIGRATED)
+    telegram.fail_sends(CHAT_ID, WRONG_TOKEN)
 
     async with running_loop(bot, backend, hand_time):
         await let_pass(hand_time, 298)
         assert backend.writes == []
-        # By the time they come back, the backend knows the new chat.
+        # By the time they come back, they go to someone else.
         for item in (first, second):
             backend.forget_notification(item)
         moved = [member_joined(name, user=ANA) for name in ("Ben", "Cara")]

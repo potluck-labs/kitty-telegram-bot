@@ -30,6 +30,7 @@ from kitty_bot.sign_up import (
     sign_up_router,
 )
 from kitty_bot.start_in_group_chat import is_group_start, start_in_group_chat_router
+from kitty_bot.supergroup_migration import is_migration, supergroup_migration_router
 from kitty_bot.taps import is_tap_with
 
 BUTTON_DATA = (
@@ -51,6 +52,9 @@ def bot_acts_on(update: Update, commands: Iterable[Command]) -> bool:
         return any(is_tap_with(data_type, update.callback_query) for data_type in BUTTON_DATA)
     if update.my_chat_member is not None:
         return is_removal(update.my_chat_member)
+    # An anonymous admin sends one of these in the name of the chat.
+    if update.message is not None and is_migration(update.message):
+        return True
     message = update.message or update.edited_message
     if message is not None and is_in_the_name_of_a_chat(message):
         return False
@@ -73,7 +77,10 @@ def skips_allowed_users(update: Update) -> bool:
     never for the person.
     """
     # Anyone can remove the bot, and the link of the chat no longer works then.
-    return update.my_chat_member is not None and is_removal(update.my_chat_member)
+    if update.my_chat_member is not None:
+        return is_removal(update.my_chat_member)
+    # Anyone can turn a group chat into a supergroup, and the link must follow it.
+    return update.message is not None and is_migration(update.message)
 
 
 class FirstHandler(BaseMiddleware):
@@ -126,6 +133,7 @@ def build_dispatcher(
     dispatcher.include_routers(
         # Its error handlers come first, because the others would show the privacy notice.
         group_chats_router(),
+        supergroup_migration_router(),
         sign_up_router(),
         start_in_group_chat_router(),
         added_and_removed_router(),

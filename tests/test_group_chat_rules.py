@@ -18,6 +18,7 @@ from tests.harness.commands import send_command
 from tests.harness.logs import LogOutput
 from tests.harness.telegram import FakeTelegram, buttons, links
 from tests.harness.updates import (
+    GROUP_ANONYMOUS_BOT,
     TELEGRAM_GROUP,
     assert_no_trace,
     message,
@@ -179,13 +180,7 @@ async def test_the_same_command_in_the_private_chat_shows_the_notice(
     assert buttons(notice) == [("I agree", data)]
 
 
-# Telegram puts these in `from` when a message has no person as its sender.
-GROUP_ANONYMOUS_BOT = {
-    "id": 1087968824,
-    "is_bot": True,
-    "first_name": "Group",
-    "username": "GroupAnonymousBot",
-}
+# Like GROUP_ANONYMOUS_BOT, for a message in the name of a channel.
 CHANNEL_BOT = {
     "id": 136817688,
     "is_bot": True,

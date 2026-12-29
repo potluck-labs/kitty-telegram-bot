@@ -34,6 +34,7 @@ from kitty_bot.channel_api.models import (
     LimitName,
     LinkChatRequest,
     Membership,
+    MigrateChatRequest,
     NameRequest,
     NoticeVersion,
     Notification,
@@ -225,6 +226,10 @@ class BackendClient(Protocol):
 
     async def unlink_chat(
         self, actor: Actor | None, chat_id: str, *, idempotency_key: str
+    ) -> None: ...
+
+    async def migrate_chat(
+        self, chat_id: str, *, new_chat_id: str, idempotency_key: str
     ) -> None: ...
 
     async def create_group(
@@ -467,6 +472,13 @@ class HttpBackendClient:
         """
         await self._write(
             "DELETE", f"/v1/chats/{chat_id}", None, actor, idempotency_key, expected_status=204
+        )
+
+    async def migrate_chat(self, chat_id: str, *, new_chat_id: str, idempotency_key: str) -> None:
+        """Move the link of a chat to the id that the chat has now. The Group stays the same."""
+        body = MigrateChatRequest(new_chat_id=ChannelId(new_chat_id))
+        await self._write(
+            "PUT", f"/v1/chats/{chat_id}", body, None, idempotency_key, expected_status=200
         )
 
     async def create_group(
