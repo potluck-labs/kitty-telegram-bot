@@ -1,9 +1,7 @@
 """The loop that pulls Notifications, sends them, and acks them. No Telegram update starts it."""
 
 import asyncio
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
-from itertools import count
+from collections.abc import Callable
 from uuid import UUID
 
 import pytest
@@ -22,7 +20,6 @@ from aiogram.types import Update
 
 from kitty_bot.backend import BackendError, failure
 from kitty_bot.error_tracker import start_error_tracker
-from kitty_bot.notification_loop import NotificationLoop
 from tests.harness.backend import (
     CHAT_ID,
     LEASE_SECONDS,
@@ -45,8 +42,9 @@ from tests.harness.backend import (
 from tests.harness.error_tracker import EU_DSN, FakeSentry
 from tests.harness.logs import LogOutput
 from tests.harness.private_values import ZELDAS_VALUES, assert_holds_no_private_value
-from tests.harness.running import running_bot
-from tests.harness.telegram import FakeTelegram
+from tests.harness.receipts import receipt_buttons
+from tests.harness.running import running_bot, running_loop
+from tests.harness.telegram import FakeTelegram, buttons
 from tests.harness.time import TimeByHand, let_the_bot_act
 from tests.harness.updates import ANA as ANA_ON_TELEGRAM
 from tests.harness.updates import message
@@ -87,31 +85,6 @@ def too_fast(seconds: int) -> TelegramRetryAfter:
 pytestmark = pytest.mark.usefixtures("started_bot")
 
 
-@asynccontextmanager
-async def running_loop(
-    bot: Bot, backend: FakeBackend, hand_time: TimeByHand
-) -> AsyncIterator[NotificationLoop]:
-    """Run the loop until it only waits, and stop it after the test."""
-    backend.clock = hand_time.clock
-    numbers = count(1)
-    loop = NotificationLoop(
-        bot,
-        backend,
-        clock=hand_time.clock,
-        wait=hand_time.wait,
-        new_uuid=lambda: UUID(int=next(numbers)),
-    )
-    running = asyncio.create_task(loop.run())
-    try:
-        await let_the_bot_act()
-        yield loop
-        loop.stop()
-        async with asyncio.timeout(5):
-            await running
-    finally:
-        running.cancel()
-
-
 async def let_pass(hand_time: TimeByHand, seconds: int) -> None:
     """Let this much time pass in steps of 2 seconds, so the loop gets each of its turns."""
     for _ in range(seconds // 2):
@@ -128,6 +101,11 @@ def sent(telegram: FakeTelegram) -> list[tuple[object, str]]:
     messages = [call for call in telegram.calls if isinstance(call, SendMessage)]
     assert messages == telegram.calls
     return [(call.chat_id, call.text) for call in messages]
+
+
+def buttons_of_messages(telegram: FakeTelegram) -> list[list[tuple[str, str | None]]]:
+    """The buttons of each message, in order."""
+    return [buttons(call) for call in telegram.calls if isinstance(call, SendMessage)]
 
 
 async def test_member_joined_goes_to_a_user_and_to_a_chat(
@@ -259,6 +237,7 @@ async def test_transaction_recorded_goes_to_each_other_party(
         "24 Nov 2025"
     )
     assert sent(telegram) == [(BEN, text), (CARA, text)]
+    assert buttons_of_messages(telegram) == [receipt_buttons(), receipt_buttons()]
     assert backend.acks == [(to_ben["id"], "delivered"), (to_cara["id"], "delivered")]
 
 
@@ -281,7 +260,25 @@ async def test_untracked_money_added_goes_to_the_payer(
             " The money came from your Untracked money. Your Share is €15.00.",
         )
     ]
+    assert buttons_of_messages(telegram) == [receipt_buttons()]
     assert backend.acks == [(to_ben["id"], "delivered")]
+
+
+@pytest.mark.parametrize("write", [transaction_recorded, untracked_money_added])
+async def test_a_transaction_that_the_recipient_cannot_change_has_no_buttons(
+    write: Callable[..., dict[str, object]],
+    bot: Bot,
+    telegram: FakeTelegram,
+    backend: FakeBackend,
+    hand_time: TimeByHand,
+) -> None:
+    item = shared_expense("Groceries", {"Ana": 1230, "Ben": 1230}) | {"can_change": False}
+    backend.queue_notifications(write(item, my_share=1230, user=BEN))
+
+    async with running_loop(bot, backend, hand_time):
+        pass
+
+    assert buttons_of_messages(telegram) == [[]]
 
 
 async def test_an_empty_pull_waits_2_seconds_before_the_next_one(
@@ -403,6 +400,23 @@ async def test_a_message_that_telegram_does_not_take_now_is_sent_again(
 
     assert sent(telegram) == [(ANA, "Ben joined Flat 3B")] * 3
     assert backend.acks == [(to_ana["id"], "delivered")]
+
+
+async def test_a_message_that_is_sent_again_still_has_its_buttons(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, hand_time: TimeByHand
+) -> None:
+    item = shared_expense("Groceries", {"Ana": 1230, "Ben": 1230})
+    recorded = transaction_recorded(item, my_share=1230, user=BEN)
+    backend.queue_notifications(recorded)
+    telegram.fail_sends(BEN, SERVER_ERROR)
+
+    async with running_loop(bot, backend, hand_time):
+        await hand_time.move(1)
+
+    first, second = sent(telegram)
+    assert first == second
+    assert buttons_of_messages(telegram) == [receipt_buttons(), receipt_buttons()]
+    assert backend.acks == [(recorded["id"], "delivered")]
 
 
 async def test_a_chat_waits_as_long_as_telegram_says_and_holds_up_no_one(

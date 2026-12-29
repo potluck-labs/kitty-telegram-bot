@@ -15,8 +15,11 @@ from tests.harness.backend import (
 BEN = "5550002"
 
 
-def message_of(item: dict[str, object]) -> str | None:
-    return write_message(Notification.model_validate(item))
+def message_of(item: dict[str, object]) -> str:
+    """The text of the message."""
+    message = write_message(Notification.model_validate(item))
+    assert message is not None
+    return message.text
 
 
 @pytest.mark.parametrize(
@@ -79,7 +82,6 @@ def longest_expense() -> dict[str, object]:
 def test_the_longest_transaction_recorded_fits_in_one_message() -> None:
     message = message_of(transaction_recorded(longest_expense(), my_share=1_900_000_001, user=BEN))
 
-    assert message is not None
     # One more Share has 126 code units for the name, and its line has at most 20 others.
     assert 4096 - 146 < sizeof(message) <= 4096
     assert message.startswith(

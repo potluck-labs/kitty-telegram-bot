@@ -1,5 +1,8 @@
 """Writes the message of a Notification from its `data` alone (ADR 0005)."""
 
+from dataclasses import dataclass
+
+from aiogram.types import InlineKeyboardMarkup
 from aiogram.utils.formatting import sizeof
 
 from kitty_bot.amounts import format_cents
@@ -17,15 +20,37 @@ from kitty_bot.channel_api.models import (
     NotificationUntrackedMoneyAdded,
     Reason,
     SettlementTransaction,
+    Transaction,
 )
 from kitty_bot.receipts import name_balance, spent_on, write_receipt
+from kitty_bot.transaction_buttons import receipt_buttons
 from kitty_bot.utf16 import MOST_MESSAGE_UNITS
 
 GENERIC_MESSAGE = "Something happened in Kitty that I can't show you yet."
 
 
-def write_message(content: Notification) -> str | None:
+@dataclass(frozen=True, repr=False)
+class NotificationMessage:
+    """What the bot sends for a Notification. It holds personal data, so `repr` shows none."""
+
+    text: str
+    buttons: InlineKeyboardMarkup | None = None
+
+
+def write_message(content: Notification) -> NotificationMessage | None:
     """Give the message, or `None` for a type that has no words here yet."""
+    match content.root:
+        case NotificationTransactionRecorded() as recorded:
+            return _transaction_recorded(recorded)
+        case NotificationUntrackedMoneyAdded() as added:
+            return _untracked_money_added(added)
+        case _:
+            text = _write_about_group(content)
+            return NotificationMessage(text) if text is not None else None
+
+
+def _write_about_group(content: Notification) -> str | None:
+    """Write what happened to a Group or its chat, or give `None` for any other type."""
     match content.root:
         case NotificationMemberJoined(data=data):
             return f"{data.member.name} joined {data.group.name}"
@@ -51,25 +76,26 @@ def write_message(content: Notification) -> str | None:
                 f" {data.group.name}. The Group stays."
                 " To link it to a chat again, send /group link."
             )
-        case NotificationTransactionRecorded() as recorded:
-            return _transaction_recorded(recorded)
-        case NotificationUntrackedMoneyAdded() as added:
-            return _untracked_money_added(added)
         case _:
             return None
 
 
-def _transaction_recorded(notification: NotificationTransactionRecorded) -> str | None:
+def _transaction_recorded(
+    notification: NotificationTransactionRecorded,
+) -> NotificationMessage | None:
     """Write who recorded a Transaction and the recipient's Share, and then the receipt."""
     data = notification.data
     recorder = data.transaction.root.recorded_by
     if recorder is None:
         return None  # An Income or a Transfer. Only its owner may record one.
     start = f"{recorder.name} recorded this Transaction.{_my_share(data.my_share)}\n\n"
-    return start + write_receipt(data.transaction, most_units=MOST_MESSAGE_UNITS - sizeof(start))
+    receipt = write_receipt(data.transaction, most_units=MOST_MESSAGE_UNITS - sizeof(start))
+    return NotificationMessage(start + receipt, _buttons(data.transaction))
 
 
-def _untracked_money_added(notification: NotificationUntrackedMoneyAdded) -> str | None:
+def _untracked_money_added(
+    notification: NotificationUntrackedMoneyAdded,
+) -> NotificationMessage | None:
     """Write what someone recorded about money that the recipient paid or received."""
     data = notification.data
     transaction = data.transaction.root
@@ -96,10 +122,16 @@ def _untracked_money_added(notification: NotificationUntrackedMoneyAdded) -> str
         case _:
             return None  # An Income or a Transfer. Only its owner may record one.
     where = "came from" if is_paid else "went to"
-    return (
+    text = (
         f"{transaction.recorded_by.name} recorded {what}"
         f" The money {where} your Untracked money.{_my_share(data.my_share)}"
     )
+    return NotificationMessage(text, _buttons(data.transaction))
+
+
+def _buttons(transaction: Transaction) -> InlineKeyboardMarkup | None:
+    """Build the buttons of a receipt, if the recipient may change the Transaction."""
+    return receipt_buttons(transaction) if transaction.root.can_change.root else None
 
 
 def _my_share(my_share: MyShare | None) -> str:
