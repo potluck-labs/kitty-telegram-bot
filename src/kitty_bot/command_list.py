@@ -56,11 +56,13 @@ from kitty_bot.parser import (
     parse_income,
     parse_loan,
     parse_member,
+    parse_settle,
     parse_timezone,
     parse_transfer,
 )
 from kitty_bot.privacy_notice import BACKEND_FAILED
 from kitty_bot.private_only import point_to_private_chat
+from kitty_bot.settle import record_settlement
 from kitty_bot.timezone_command import show_or_set_time_zone
 from kitty_bot.transfer import record_transfer
 from kitty_bot.usage import CommandUsage, Usage
@@ -186,6 +188,21 @@ COMMANDS: tuple[Command, ...] = (
                 Usage(
                     "<amount> <borrower> [by:] [from:] [into:] [in:] [on:] [note:]",
                     "50 @ben note:for the deposit",
+                ),
+            )
+        },
+        works_in=Chats.BOTH,
+    ),
+    Command(
+        "settle",
+        "Record money that you or another Member paid back",
+        parse_settle,
+        {
+            None: Action(
+                record_settlement,
+                Usage(
+                    "<amount> <payee> [shared|loan] [by:] [from:] [into:] [in:] [on:] [note:]",
+                    "23.40 @ana",
                 ),
             )
         },

@@ -355,10 +355,23 @@ def loan(
 
 
 def settlement(
-    payer: str, payee: str, *, amount: int = 5000, balance: str = "shared"
+    payer: str,
+    payee: str,
+    *,
+    amount: int = 5000,
+    balance: str = "shared",
+    recorded_by: str | None = None,
+    own_account: dict[str, object] | None = None,
+    group_name: str = "Flat 3B",
+    note: str | None = None,
 ) -> dict[str, object]:
-    """Build a Settlement in Flat 3B that its payer recorded, as the payee sees it."""
-    return _between(payer, payee, amount) | {
+    """Build a Settlement in a Group, as one of its two Members sees it.
+
+    The payer recorded it, unless `recorded_by` names another Member. `own_account` works as in
+    `loan()`.
+    """
+    fields = _between(payer, payee, amount, recorded_by, own_account, group_name, note)
+    return fields | {
         "kind": "settlement",
         "payer": _flat_member(payer),
         "payee": _flat_member(payee),
@@ -370,10 +383,10 @@ def _between(
     giver: str,
     receiver: str,
     amount: int,
-    recorded_by: str | None = None,
-    own_account: dict[str, object] | None = None,
-    group_name: str = "Flat 3B",
-    note: str | None = None,
+    recorded_by: str | None,
+    own_account: dict[str, object] | None,
+    group_name: str,
+    note: str | None,
 ) -> dict[str, object]:
     """Build the fields that a Loan and a Settlement share."""
     return _first_revision(amount, SENT_AT, note) | {

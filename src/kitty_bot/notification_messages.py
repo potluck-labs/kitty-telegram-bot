@@ -16,15 +16,16 @@ from kitty_bot.channel_api.models import (
     NotificationTransactionRecorded,
     NotificationUntrackedMoneyAdded,
     Reason,
+    SettlementTransaction,
 )
-from kitty_bot.receipts import spent_on, write_receipt
+from kitty_bot.receipts import name_balance, spent_on, write_receipt
 from kitty_bot.utf16 import MOST_MESSAGE_UNITS
 
 GENERIC_MESSAGE = "Something happened in Kitty that I can't show you yet."
 
 
 def write_message(content: Notification) -> str | None:
-    """Give the message, or `None` for a type or a Transaction that has no words here yet."""
+    """Give the message, or `None` for a type that has no words here yet."""
     match content.root:
         case NotificationMemberJoined(data=data):
             return f"{data.member.name} joined {data.group.name}"
@@ -65,11 +66,7 @@ def _transaction_recorded(notification: NotificationTransactionRecorded) -> str 
     if recorder is None:
         return None  # An Income or a Transfer. Only its owner may record one.
     start = f"{recorder.name} recorded this Transaction.{_my_share(data.my_share)}\n\n"
-    try:
-        receipt = write_receipt(data.transaction, most_units=MOST_MESSAGE_UNITS - sizeof(start))
-    except NotImplementedError:
-        return None  # A Settlement has no receipt yet.
-    return start + receipt
+    return start + write_receipt(data.transaction, most_units=MOST_MESSAGE_UNITS - sizeof(start))
 
 
 def _untracked_money_added(notification: NotificationUntrackedMoneyAdded) -> str | None:
@@ -86,8 +83,18 @@ def _untracked_money_added(notification: NotificationUntrackedMoneyAdded) -> str
             what = f"a Loan in {group.name}. You lent {borrower.name} {amount}."
         case LoanTransaction(group=group, lender=lender):
             what = f"a Loan in {group.name}. {lender.name} lent you {amount}."
+        case SettlementTransaction(group=group, payee=payee, balance=balance) if is_paid:
+            what = (
+                f"a Settlement in {group.name}."
+                f" You paid {payee.name} {amount} against {name_balance(balance)}."
+            )
+        case SettlementTransaction(group=group, payer=payer, balance=balance):
+            what = (
+                f"a Settlement in {group.name}."
+                f" {payer.name} paid you {amount} against {name_balance(balance)}."
+            )
         case _:
-            return None  # A Settlement has no words here yet.
+            return None  # An Income or a Transfer. Only its owner may record one.
     where = "came from" if is_paid else "went to"
     return (
         f"{transaction.recorded_by.name} recorded {what}"

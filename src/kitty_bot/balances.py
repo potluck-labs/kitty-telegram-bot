@@ -44,7 +44,7 @@ async def _show_own_balances(call: CommandCall[BalanceDraft]) -> str:
 
 def write_group_balances(lines: Sequence[BalanceLine]) -> str:
     """Write what every pair in a Group owes. Everyone in a group chat can read it."""
-    return _fit([_line(line) for line in lines], MOST_MESSAGE_UNITS)
+    return _fit([write_balance_line(line) for line in lines], MOST_MESSAGE_UNITS)
 
 
 def write_own_balances(
@@ -56,12 +56,12 @@ def write_own_balances(
     never an Account. The 20 Accounts of a User always leave room for some balances.
     """
     below = f"\n\n{write_accounts(accounts)}"
-    balances = [f"{line.group.name}: {_line(line, own_ids)}" for line in lines]
+    balances = [f"{line.group.name}: {write_balance_line(line, own_ids)}" for line in lines]
     return _fit(balances, MOST_MESSAGE_UNITS - sizeof(below)) + below
 
 
-def _line(line: BalanceLine, own_ids: Collection[Id] = ()) -> str:
-    """Write one balance. A Member in `own_ids` is "you"."""
+def write_balance_line(line: BalanceLine, own_ids: Collection[Id] = ()) -> str:
+    """Write one balance, such as `You owe Ben €12.30`. A Member in `own_ids` is "you"."""
     amount = format_cents(line.amount)
     # The Shared balance is the usual one, so only the Loan balance has its name.
     if line.kind is BalanceKind.loan:

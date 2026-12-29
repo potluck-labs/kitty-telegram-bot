@@ -6,6 +6,7 @@ from datetime import datetime
 from typing import assert_never
 
 from kitty_bot.channel_api.models import (
+    BalanceKind,
     Category,
     Cents,
     ChannelId,
@@ -19,6 +20,7 @@ from kitty_bot.channel_api.models import (
     LoanRequest,
     OriginChatId,
     PercentSplit,
+    SettlementRequest,
     Share,
     Share1,
     Split,
@@ -29,6 +31,7 @@ from kitty_bot.drafts import (
     ExpenseDraft,
     IncomeDraft,
     LoanDraft,
+    SettleDraft,
     SplitDraft,
     SplitKind,
     TransferDraft,
@@ -96,6 +99,26 @@ def build_loan(draft: LoanDraft, parts: TwoMemberParts, chat_id: int) -> Transac
             group_id=parts.group.id,
             lender_member_id=parts.giver.id,
             borrower_member_id=parts.receiver.id,
+            account_id=parts.account.id if parts.account else None,
+            note=draft.note,
+            happened_at=parts.happened_at,
+            origin_chat_id=OriginChatId(ChannelId(str(chat_id))),
+        )
+    )
+
+
+def build_settlement(
+    draft: SettleDraft, parts: TwoMemberParts, balance: BalanceKind, chat_id: int
+) -> TransactionRequest:
+    """Build the request of a Settlement. `balance` is the one that it reduces."""
+    return TransactionRequest(
+        SettlementRequest(
+            kind="settlement",
+            amount=required(draft.amount),
+            group_id=parts.group.id,
+            payer_member_id=parts.giver.id,
+            payee_member_id=parts.receiver.id,
+            balance=balance,
             account_id=parts.account.id if parts.account else None,
             note=draft.note,
             happened_at=parts.happened_at,
