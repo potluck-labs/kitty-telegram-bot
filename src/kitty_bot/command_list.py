@@ -15,6 +15,7 @@ from typing import Any
 
 from aiogram import Bot, Router
 from aiogram.enums import ChatType
+from aiogram.exceptions import AiogramError
 from aiogram.types import Message, User
 
 from kitty_bot.accounts import (
@@ -34,7 +35,7 @@ from kitty_bot.command_call import CommandCall, Reply
 from kitty_bot.command_text import CommandText
 from kitty_bot.commands import command_name, text_after_command
 from kitty_bot.drafts import AccountAction, CommandDraft, GroupAction, MemberAction
-from kitty_bot.expense import record_expense, say_that_shared_expenses_wait
+from kitty_bot.expense import record_expense
 from kitty_bot.group_chats import is_in_group_chat
 from kitty_bot.groups import (
     invite_to_group,
@@ -100,9 +101,6 @@ class Command:
     actions: Mapping[str | None, Action]
     # Where each action works that doesn't say it itself.
     works_in: Chats = Chats.PRIVATE
-    # Answers in a group chat when what was typed doesn't work there, whatever its problems are.
-    # The menu of group chats leaves out a command that has only this answer there.
-    group_fallback: Handler = point_to_private_chat
 
     def read(self, text: CommandText) -> CommandDraft:
         """Read the text after the command word."""
@@ -128,7 +126,7 @@ class Command:
         """Say how to type the command in this kind of chat. In a group chat, it names the bot."""
         typed = f"/{self.name}@{bot_username}" if bot_username else f"/{self.name}"
         usages = {name: action.usage for name, action in self.actions_in(chat).items()}
-        return CommandUsage(typed, usages)
+        return CommandUsage(typed, usages, hides_accounts=chat is Chats.GROUP)
 
 
 # A ticket that makes a command or an action work adds it here, and nowhere else. The menus and the
@@ -149,7 +147,7 @@ COMMANDS: tuple[Command, ...] = (
                 ),
             )
         },
-        group_fallback=say_that_shared_expenses_wait,
+        works_in=Chats.BOTH,
     ),
     Command(
         "transfer",
@@ -305,6 +303,20 @@ async def answer_command(
     # Several people can write in a group chat, so there the answer points at the command.
     send = message.reply if in_group else message.answer
     await send(reply.text, reply_markup=reply.markup)
+    if reply.private_text is not None:
+        await _send_privately(bot, event_from_user, reply.private_text)
+
+
+async def _send_privately(bot: Bot, person: User, text: str) -> None:
+    """Send the private part of a reply. The chat has the rest already, so a failure is only logged.
+
+    Telegram refuses the message to someone who blocked the bot.
+    """
+    try:
+        # A private chat has the same id as the person.
+        await bot.send_message(person.id, text)
+    except AiogramError:
+        logger.warning("The bot couldn't send the private part of a reply", exc_info=True)
 
 
 async def _reply_to(call: CommandCall[Any], command: Command, chat: Chats) -> str | Reply | None:
@@ -313,7 +325,8 @@ async def _reply_to(call: CommandCall[Any], command: Command, chat: Chats) -> st
             return call.usage_reply()
         handler = command.actions[call.draft.action].handler
     elif chat is Chats.GROUP:
-        handler = command.group_fallback
+        # This comes before the problems of the draft. They don't matter in this chat.
+        handler = point_to_private_chat
     else:
         return GROUP_ONLY
     try:

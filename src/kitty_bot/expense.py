@@ -1,7 +1,7 @@
 """The handler of `/expense`."""
 
 from kitty_bot.channel_api.models import Directory, DirectoryGroup, DirectoryMember
-from kitty_bot.command_call import CommandCall
+from kitty_bot.command_call import CommandCall, Reply
 from kitty_bot.drafts import (
     CommandProblemKind,
     DraftProblem,
@@ -10,10 +10,10 @@ from kitty_bot.drafts import (
     SplitProblemKind,
     required,
 )
+from kitty_bot.group_to_manage import find_group_to_record_in
 from kitty_bot.recording import problems_in, read_moment, record
 from kitty_bot.request_builder import ExpenseParts, build_expense
 from kitty_bot.resolver import (
-    choose_group,
     closed_account_problem,
     default_account,
     find_category,
@@ -24,9 +24,6 @@ from kitty_bot.resolver import (
 )
 from kitty_bot.usage import HOW_A_SPLIT_ADDS_UP, HOW_TO_TYPE_A_PERCENTAGE
 
-# The reply in a group chat, until `/expense` works there.
-SHARED_NOT_YET = "Kitty can't record shared Expenses yet."
-
 # The bot checks these three itself, so the backend refuses one only if the two disagree.
 _SPLIT_REPLIES = {
     "split_does_not_add_up": f"The Split doesn't add up. {HOW_A_SPLIT_ADDS_UP}",
@@ -35,11 +32,14 @@ _SPLIT_REPLIES = {
 }
 
 
-async def record_expense(call: CommandCall[ExpenseDraft]) -> str:
+async def record_expense(call: CommandCall[ExpenseDraft]) -> str | Reply:
     """Record money that a Member spent, for the Members who share it."""
     draft = call.draft
-    directory = await call.backend.get_directory(call.actor)
-    parts = _look_up(call, directory)
+    found = await find_group_to_record_in(call, draft.group, _typed_names(draft))
+    if isinstance(found, str):
+        return found
+    directory = found.directory
+    parts = _look_up(call, directory, found.group)
     if isinstance(parts, list):
         return call.usage_reply(*parts)
 
@@ -57,27 +57,21 @@ async def record_expense(call: CommandCall[ExpenseDraft]) -> str:
         replies_by_code["sender_has_no_side"] = call.usage_reply(not_the_payer)
     # Without `from:`, the backend uses the Default Account, and a new User has none.
     if used := parts.account or default_account(directory):
-        typed = draft.from_account or used.name
+        typed = draft.from_account or ""
         replies_by_code["account_closed"] = call.usage_reply(closed_account_problem(used, typed))
         replies_by_code["account_is_untracked"] = call.usage_reply(
             untracked_money_problem(directory, typed)
         )
     request = build_expense(draft, parts, call.message.chat.id)
-    return await record(call, request, replies_by_code)
-
-
-async def say_that_shared_expenses_wait(_: CommandCall[ExpenseDraft]) -> str:
-    """Answer in a group chat, where every Expense would be a shared one."""
-    return SHARED_NOT_YET
+    return await record(call, directory, request, replies_by_code)
 
 
 def _look_up(
-    call: CommandCall[ExpenseDraft], directory: Directory
+    call: CommandCall[ExpenseDraft], directory: Directory, group: DirectoryGroup | DraftProblem
 ) -> ExpenseParts | list[DraftProblem]:
     """Find everything that the command names, or give every problem."""
     draft = call.draft
     typed = draft.from_account
-    group = choose_group(directory, draft.group, _typed_names(draft))
     account = None if typed is None else find_open_account(directory, typed)
     happened_at = read_moment(call, directory)
     if isinstance(group, DraftProblem):

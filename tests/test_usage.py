@@ -239,6 +239,12 @@ def reply_about(*problems: DraftProblem) -> str:
         ),
         (
             DraftProblem(
+                kind=NameProblemKind.SEVERAL_ACCOUNTS, input="ca", candidates=("Cash", "Card")
+            ),
+            '"ca" could be Cash or Card.',
+        ),
+        (
+            DraftProblem(
                 kind=NameProblemKind.UNTRACKED_MONEY, input="untracked", candidates=("Cash", "Bank")
             ),
             "Untracked money can't be picked. You can pick Cash or Bank.",

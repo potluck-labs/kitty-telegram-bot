@@ -1,0 +1,25 @@
+"""Writes the private message to someone who recorded a Transaction in a group chat.
+
+The receipt in the chat never shows an Account, so this line says which one the sender used.
+"""
+
+from kitty_bot.channel_api.models import Directory, Transaction
+from kitty_bot.resolver import default_account
+
+PAID_FROM_UNTRACKED = "Paid from Untracked money. Add your Accounts with /account new."
+
+
+def write_private_line(transaction: Transaction, directory: Directory) -> str | None:
+    """Name the sender's own Account, or give `None` if the sender is on no side of the money.
+
+    `directory` is the sender's, because a Transaction doesn't say which Account is the default.
+    """
+    own_side = transaction.root.my_account
+    account = own_side.root if own_side else None
+    if account is None:
+        return None
+    if account.is_untracked:
+        return PAID_FROM_UNTRACKED
+    default = default_account(directory)
+    mark = " (default)" if default and default.id == account.id else ""
+    return f"Paid from your {account.name}{mark}"

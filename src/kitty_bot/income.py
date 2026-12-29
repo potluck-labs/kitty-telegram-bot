@@ -1,6 +1,6 @@
 """The handler of `/income`."""
 
-from kitty_bot.command_call import CommandCall
+from kitty_bot.command_call import CommandCall, Reply
 from kitty_bot.drafts import DraftProblem, IncomeDraft, NameProblemKind
 from kitty_bot.recording import problems_in, read_moment, record
 from kitty_bot.request_builder import build_income
@@ -10,7 +10,7 @@ NO_ACCOUNT = "Make an Account first with /account new."
 NOT_INTO_UNTRACKED = "Income can't go into Untracked money."
 
 
-async def record_income(call: CommandCall[IncomeDraft]) -> str:
+async def record_income(call: CommandCall[IncomeDraft]) -> str | Reply:
     """Record money that enters an Account from outside."""
     typed = call.draft.account
     directory = await call.backend.get_directory(call.actor)
@@ -29,4 +29,4 @@ async def record_income(call: CommandCall[IncomeDraft]) -> str:
         "account_is_untracked": NOT_INTO_UNTRACKED,
         "account_closed": call.usage_reply(closed_account_problem(account, typed or account.name)),
     }
-    return await record(call, request, replies_by_code)
+    return await record(call, directory, request, replies_by_code)

@@ -506,6 +506,9 @@ LINK_TAP = f"/start@kitty_test_bot {LINK_CODE}"
 MEMBER_IN_CHAT = "/member@kitty_test_bot"
 UNLINK_IN_CHAT = "/group@kitty_test_bot unlink"
 BALANCE_IN_CHAT = "/balance@kitty_test_bot"
+EXPENSE_IN_CHAT = (
+    "/expense@kitty_test_bot 83914.27 knoblauch at:Quarkhaus from:sparstrumpf note:geheimer dip"
+)
 
 GROUP_VALUES = ZELDAS_VALUES | {
     "last name": "Quillfeather",
@@ -529,6 +532,7 @@ GROUP_VALUES = ZELDAS_VALUES | {
     "text of /group unlink in a chat": UNLINK_IN_CHAT,
     "text of /member in a chat": MEMBER_IN_CHAT,
     "text of /balance in a chat": BALANCE_IN_CHAT,
+    "text of /expense in a chat": EXPENSE_IN_CHAT,
     "balance in cents": "7391846",
     "balance as shown": "73,918.46",
     "text of /member add": COMMANDS["/member add"].text,
@@ -656,6 +660,16 @@ FLOWS = {
         crashes=2,
         chat=LINKED_TO_MILL,
     ),
+    "an Expense in a group chat": Flow(
+        [in_group_chat(EXPENSE_IN_CHAT)],
+        ["getChat", "getDirectory", "createTransaction"],
+        # The second one goes to Zelda alone.
+        ["Expense €83,914.27 for Knoblauch at Quarkhaus\nPaid by Zeldamina", "Paid from your Spar"],
+        OF_ZELDA
+        | {"Group", "chat title", "chat id", "Placeholder Member", "text of /expense in a chat"},
+        crashes=1,
+        chat=LINKED_TO_MILL,
+    ),
     "a Group loses its chat": Flow(
         [in_group_chat(UNLINK_IN_CHAT), in_private(COMMANDS["/group unlink"].text)],
         [
@@ -719,6 +733,19 @@ def groups_api(backend_api: respx.MockRouter) -> respx.MockRouter:
         return_value=balances(own_line | {"group": {"id": FLAT_GROUP_ID, "name": "Windmuehle"}})
     )
     backend_api.get("/v1/me/accounts").mock(return_value=accounts(SOCK, untracked_money(0)))
+    backend_api.post("/v1/transactions").mock(
+        return_value=created_transaction(
+            shared_expense(
+                "Knoblauch",
+                {"Zeldamina": 5000011, "Bramantius": 3391416},
+                payer="Zeldamina",
+                paid_from=SOCK,
+                group_name="Windmuehle",
+                merchant="Quarkhaus",
+                note="geheimer dip",
+            )
+        )
+    )
     backend_api.post("/v1/groups").mock(side_effect=create_group)
     backend_api.post(LINK_CODE_PATH).mock(return_value=link_code(LINK_CODE))
     backend_api.post("/v1/chats").mock(return_value=linked_chat("Windmuehle"))
