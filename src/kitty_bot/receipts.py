@@ -26,10 +26,11 @@ _MOST_MERCHANT_UNITS = 200
 _PERSONAL_GROUP = "Personal"
 
 
-def write_receipt(transaction: Transaction) -> str:
+def write_receipt(transaction: Transaction, *, most_units: int = MOST_MESSAGE_UNITS) -> str:
     """Write what was recorded, from the answer of the backend and not from the command.
 
-    This is the form for a private chat, because it names the reader's own Account.
+    This is the form for a private chat, because it names the reader's own Account. The list of
+    Shares is cut to keep the receipt within `most_units`, so a message with more text sets less.
     """
     hints: list[str] = []
     shares: Sequence[Share] = ()
@@ -55,19 +56,24 @@ def write_receipt(transaction: Transaction) -> str:
     end += hints
     if shares:
         # The Shares take the room that everything else leaves, with a line break before them.
-        room = MOST_MESSAGE_UNITS - sizeof("\n".join([*lines, *end])) - 1
+        room = most_units - sizeof("\n".join([*lines, *end])) - 1
         lines += _shares(shares, room)
     return "\n".join([*lines, *end])
 
 
 def _expense(expense: ExpenseTransaction, account: TransactionAccount | None) -> str:
     """Write the first line. Without `account`, it doesn't say where the money came from."""
-    line = f"Expense {format_cents(expense.amount.root)} for {expense.category.name}"
-    if expense.merchant:
-        line += f" at {cut(expense.merchant, _MOST_MERCHANT_UNITS)}"
+    line = f"Expense {format_cents(expense.amount.root)} for {spent_on(expense)}"
     if account:
         line += f" from {_account(account)}"
     return line
+
+
+def spent_on(expense: ExpenseTransaction) -> str:
+    """Write the Category, and the Merchant if there is one, such as `Eating out at Pizza Hut`."""
+    if not expense.merchant:
+        return expense.category.name
+    return f"{expense.category.name} at {cut(expense.merchant, _MOST_MERCHANT_UNITS)}"
 
 
 def _shares(shares: Sequence[Share], most_units: int) -> list[str]:

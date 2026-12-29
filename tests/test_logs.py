@@ -62,8 +62,10 @@ from tests.harness.backend import (
     placeholder_id,
     problem,
     shared_expense,
+    transaction_recorded,
     transfer,
     untracked_money,
+    untracked_money_added,
 )
 from tests.harness.contract import check_request, check_response
 from tests.harness.error_tracker import EU_DSN, FakeSentry, run_until_crash
@@ -531,6 +533,9 @@ GROUP_VALUES = ZELDAS_VALUES | {
     "text of /balance in a chat": BALANCE_IN_CHAT,
     "balance in cents": "7391846",
     "balance as shown": "73,918.46",
+    "Expense as shown": "83,914.27",
+    "Share as shown": "50,000.11",
+    "other Share as shown": "33,914.16",
     "text of /member add": COMMANDS["/member add"].text,
     "text of /member rename": COMMANDS["/member rename"].text,
 }
@@ -829,6 +834,7 @@ async def test_a_crash_about_a_group_leaves_private_values_out_of_the_logs_and_t
 
 TO_ZELDA = str(ZELDA_ID)
 TO_CHAT = str(ZELDAS_GROUP_CHAT["id"])
+DIP_OF_THE_MILL = {"Zeldamina": 5000011, "Bramantius": 3391416}
 # Each Notification, with its recipient and its message.
 NOTIFICATIONS = {
     "member_joined": (
@@ -865,6 +871,45 @@ NOTIFICATIONS = {
         TO_CHAT,
         "The last User left Windmuehle, so the Group has ended."
         " This chat is no longer linked to it.",
+    ),
+    "transaction_recorded": (
+        transaction_recorded(
+            shared_expense(
+                "Knoblauch",
+                DIP_OF_THE_MILL,
+                payer="Bramantius",
+                group_name="Windmuehle",
+                merchant="Quarkhaus",
+                note="geheimer dip",
+            )
+            | {"recorded_by": {"id": BENS_FLAT_MEMBER_ID, "name": "Bramantius"}},
+            my_share=5000011,
+            user=TO_ZELDA,
+        ),
+        TO_ZELDA,
+        "Bramantius recorded this Transaction. Your Share is €50,000.11.\n\n"
+        "Expense €83,914.27 for Knoblauch at Quarkhaus\nGroup: Windmuehle\n"
+        "Paid by Bramantius\n€50,000.11: Zeldamina\n€33,914.16: Bramantius\n24 Nov 2025\n"
+        "Note: geheimer dip",
+    ),
+    "untracked_money_added": (
+        untracked_money_added(
+            shared_expense(
+                "Knoblauch",
+                DIP_OF_THE_MILL,
+                payer="Zeldamina",
+                paid_from=untracked_money(0),
+                group_name="Windmuehle",
+                merchant="Quarkhaus",
+                note="geheimer dip",
+            )
+            | {"recorded_by": {"id": BENS_FLAT_MEMBER_ID, "name": "Bramantius"}},
+            my_share=5000011,
+            user=TO_ZELDA,
+        ),
+        TO_ZELDA,
+        "Bramantius recorded that you paid €83,914.27 for Knoblauch at Quarkhaus in Windmuehle."
+        " The money came from your Untracked money. Your Share is €50,000.11.",
     ),
 }
 
