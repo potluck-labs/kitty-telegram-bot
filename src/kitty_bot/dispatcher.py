@@ -9,6 +9,7 @@ from aiogram import BaseMiddleware, Dispatcher
 from aiogram.dispatcher.middlewares.user_context import EVENT_FROM_USER_KEY
 from aiogram.types import TelegramObject, Update
 
+from kitty_bot.added_and_removed import added_and_removed_router, is_addition, is_removal
 from kitty_bot.backend import BackendClient
 from kitty_bot.command_list import (
     COMMANDS,
@@ -29,6 +30,7 @@ from kitty_bot.sign_up import (
     sign_up_router,
 )
 from kitty_bot.start_in_group_chat import is_group_start, start_in_group_chat_router
+from kitty_bot.supergroup_migration import is_migration, supergroup_migration_router
 from kitty_bot.taps import is_tap_with
 
 BUTTON_DATA = (
@@ -43,9 +45,12 @@ BUTTON_DATA = (
 def bot_acts_on(update: Update, commands: Iterable[Command]) -> bool:
     """Say if the bot does something with this update. It drops every other one (ADR 0008).
 
-    A ticket that adds a handler adds its updates here. A command needs nothing here
-    (see command_list.py).
+    A ticket that adds a handler adds its updates here, or in `skips_allowed_users` if the bot acts
+    on them whoever caused them. A command needs nothing here (see command_list.py).
     """
+    # These come first, because an anonymous admin sends some of them in the name of the chat.
+    if skips_allowed_users(update):
+        return True
     if update.callback_query is not None:
         return any(is_tap_with(data_type, update.callback_query) for data_type in BUTTON_DATA)
     message = update.message or update.edited_message
@@ -58,8 +63,22 @@ def bot_acts_on(update: Update, commands: Iterable[Command]) -> bool:
     return (
         is_private_start(update.message)
         or is_group_start(update.message)
+        or is_addition(update.message)
         or bool(read_command(update.message, commands))
     )
+
+
+def skips_allowed_users(update: Update) -> bool:
+    """Say if the bot acts on this update whoever caused it, also outside `ALLOWED_USERS`.
+
+    A ticket that needs this adds its updates here, and `bot_acts_on` lets them through too. The bot
+    must act on them for the chat, and never for the person.
+    """
+    # Anyone can remove the bot, and the link of the chat no longer works then.
+    if update.my_chat_member is not None:
+        return is_removal(update.my_chat_member)
+    # Anyone can turn a group chat into a supergroup, and the link must follow it.
+    return update.message is not None and is_migration(update.message)
 
 
 class FirstHandler(BaseMiddleware):
@@ -75,10 +94,11 @@ class FirstHandler(BaseMiddleware):
         event: TelegramObject,
         data: dict[str, Any],
     ) -> Any:
-        sender = data.get(EVENT_FROM_USER_KEY)
-        if sender is None or sender.id not in self._allowed_users:
+        if not isinstance(event, Update):
             return None
-        if not isinstance(event, Update) or not self._acts_on(event):
+        sender = data.get(EVENT_FROM_USER_KEY)
+        is_allowed = sender is not None and sender.id in self._allowed_users
+        if not (is_allowed or skips_allowed_users(event)) or not self._acts_on(event):
             return None
         message = event.message or event.edited_message
         if message is not None and await names_another_bot(message, data["bot"]):
@@ -111,8 +131,10 @@ def build_dispatcher(
     dispatcher.include_routers(
         # Its error handlers come first, because the others would show the privacy notice.
         group_chats_router(),
+        supergroup_migration_router(),
         sign_up_router(),
         start_in_group_chat_router(),
+        added_and_removed_router(),
         privacy_notice_router(),
         edited_commands_router(),
         commands_router(),

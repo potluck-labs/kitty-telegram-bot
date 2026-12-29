@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from datetime import datetime
 from typing import NamedTuple
 from uuid import NAMESPACE_OID, UUID, uuid4, uuid5
@@ -564,6 +565,8 @@ class Write(NamedTuple):
     member_id: str | None = None
     # The same for a chat.
     chat_id: str | None = None
+    # A Channel call names no actor.
+    is_channel_call: bool = False
 
 
 class FakeBackend:
@@ -617,6 +620,9 @@ class FakeBackend:
         self.answer_link_code("Lk7_t-9Zp")
         self._link_error: Refusal | None = None
         self._unlink_error: Refusal | None = None
+        self._migration_errors: list[Refusal] = []
+        self._answers_migrations = asyncio.Event()
+        self._answers_migrations.set()
         self.answer_join("Flat 3B", "Ana")
         self.answer_health(document()["info"]["version"])
         self.answer_privacy_notice(1, "# Privacy")
@@ -816,6 +822,22 @@ class FakeBackend:
         check_response("unlinkChat", response)
         self._unlink_error = failure(response)
 
+    def refuse_migration(self, response: httpx.Response) -> None:
+        """Refuse one `migrateChat` with this, and then answer again."""
+        check_response("migrateChat", response)
+        self.fail_migrations(failure(response))
+
+    def fail_migrations(self, *errors: Refusal) -> None:
+        """Fail one `migrateChat` with each of these, and then answer again."""
+        self._migration_errors += errors
+
+    def hold_migrations(self) -> None:
+        """Leave each `migrateChat` without an answer until `answer_migrations`."""
+        self._answers_migrations.clear()
+
+    def answer_migrations(self) -> None:
+        self._answers_migrations.set()
+
     def answer_join(
         self, group_name: str, member_name: str, *, warnings: Sequence[str] = ()
     ) -> None:
@@ -933,6 +955,7 @@ class FakeBackend:
         self._renamed_group = no_answer
         self._new_placeholder = self._renamed_member = no_answer
         self._link_codes = self._link_error = self._unlink_error = no_answer
+        self._migration_errors = [no_answer] * 1000
         self._chat_links = [no_answer]
         self._pull_errors = [no_answer] * 1000
         self._renewal_errors = [no_answer] * 1000
@@ -1083,11 +1106,26 @@ class FakeBackend:
         if self._link_error is not None:
             raise self._link_error
 
-    async def unlink_chat(self, actor: Actor, chat_id: str, *, idempotency_key: str) -> None:
+    async def unlink_chat(self, actor: Actor | None, chat_id: str, *, idempotency_key: str) -> None:
         self.calls.append("unlinkChat")
-        self.writes.append(Write(None, idempotency_key, chat_id=chat_id))
+        self.writes.append(
+            Write(None, idempotency_key, chat_id=chat_id, is_channel_call=actor is None)
+        )
         if self._unlink_error is not None:
             raise self._unlink_error
+
+    async def migrate_chat(self, chat_id: str, *, new_chat_id: str, idempotency_key: str) -> None:
+        self.calls.append("migrateChat")
+        body: dict[str, object] = {"new_chat_id": new_chat_id}
+        self.writes.append(Write(body, idempotency_key, chat_id=chat_id, is_channel_call=True))
+        if self._migration_errors:
+            raise self._migration_errors.pop(0)
+        # The backend moves each Notification that isn't acked too, leased or not.
+        self._outbox = [
+            replace(item, chat_id=new_chat_id) if item.chat_id == chat_id else item
+            for item in self._outbox
+        ]
+        await self._answers_migrations.wait()
 
     async def create_group(
         self, actor: Actor, request: CreateGroupRequest, *, idempotency_key: str

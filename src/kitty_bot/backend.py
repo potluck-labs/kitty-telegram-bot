@@ -34,6 +34,7 @@ from kitty_bot.channel_api.models import (
     LimitName,
     LinkChatRequest,
     Membership,
+    MigrateChatRequest,
     NameRequest,
     NoticeVersion,
     Notification,
@@ -223,7 +224,13 @@ class BackendClient(Protocol):
         idempotency_key: str,
     ) -> None: ...
 
-    async def unlink_chat(self, actor: Actor, chat_id: str, *, idempotency_key: str) -> None: ...
+    async def unlink_chat(
+        self, actor: Actor | None, chat_id: str, *, idempotency_key: str
+    ) -> None: ...
+
+    async def migrate_chat(
+        self, chat_id: str, *, new_chat_id: str, idempotency_key: str
+    ) -> None: ...
 
     async def create_group(
         self, actor: Actor, request: CreateGroupRequest, *, idempotency_key: str
@@ -458,10 +465,20 @@ class HttpBackendClient:
         )
         await self._write("POST", "/v1/chats", body, actor, idempotency_key, expected_status=201)
 
-    async def unlink_chat(self, actor: Actor, chat_id: str, *, idempotency_key: str) -> None:
-        """Remove the link between a chat and its Group. The Group and its Transactions stay."""
+    async def unlink_chat(self, actor: Actor | None, chat_id: str, *, idempotency_key: str) -> None:
+        """Remove the link between a chat and its Group. The Group and its Transactions stay.
+
+        `None` as the actor makes it a Channel call, for a chat that the bot was removed from.
+        """
         await self._write(
             "DELETE", f"/v1/chats/{chat_id}", None, actor, idempotency_key, expected_status=204
+        )
+
+    async def migrate_chat(self, chat_id: str, *, new_chat_id: str, idempotency_key: str) -> None:
+        """Move the link of a chat to the id that the chat has now. The Group stays the same."""
+        body = MigrateChatRequest(new_chat_id=ChannelId(new_chat_id))
+        await self._write(
+            "PUT", f"/v1/chats/{chat_id}", body, None, idempotency_key, expected_status=200
         )
 
     async def create_group(
@@ -616,20 +633,21 @@ class HttpBackendClient:
         method: str,
         path: str,
         body: BaseModel | None,
-        actor: Actor,
+        actor: Actor | None,
         idempotency_key: str,
         *,
         expected_status: int,
         send_nulls: bool = False,
     ) -> httpx.Response:
-        """Send a change for a User. A body that is `None` isn't sent.
+        """Send a change for a User, or as a Channel call if `actor` is `None`.
 
-        A field of it that is `None` isn't sent either, unless `send_nulls` is set.
+        A body that is `None` isn't sent. A field of it that is `None` isn't sent either, unless
+        `send_nulls` is set.
         """
         response = await self._send(
             method,
             path,
-            headers=_actor_headers(actor) | {"Idempotency-Key": idempotency_key},
+            headers=(_actor_headers(actor) if actor else {}) | {"Idempotency-Key": idempotency_key},
             json=None
             if body is None
             else body.model_dump(mode="json", exclude_none=not send_nulls),
