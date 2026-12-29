@@ -8,6 +8,7 @@ import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Any
 
 from kitty_bot.backend import BackendError
 from kitty_bot.channel_api.models import Directory, DirectoryAccount, TransactionRequest
@@ -33,11 +34,7 @@ from kitty_bot.transaction_buttons import receipt_buttons
 
 logger = logging.getLogger(__name__)
 
-NOT_CONFIRMED = (
-    "I couldn't confirm that this was recorded."
-    # A shared Expense often changes no Account of the sender.
-    " Check /balance or /account before you send it again."
-)
+NOT_CONFIRMED = "I couldn't confirm that this was recorded."
 
 type RecordingDraft = ExpenseDraft | TransferDraft | IncomeDraft | TwoMemberDraft
 
@@ -120,7 +117,7 @@ async def record(
     except BackendError as error:
         if error.is_unconfirmed:
             logger.warning("A command failed", exc_info=True, extra={"backend_code": error.code})
-            return NOT_CONFIRMED
+            return f"{NOT_CONFIRMED} {await say_where_to_check(call)}"
         if reply := explain_refusal(call, error, replies_by_code):
             return reply
         raise
@@ -130,6 +127,20 @@ async def record(
         write_receipt(transaction, for_group_chat=True),
         receipt_buttons(transaction),
         private_text=write_private_line(transaction, directory),
+    )
+
+
+async def say_where_to_check(call: CommandCall[Any]) -> str:
+    """Name the commands that show if the backend saved something.
+
+    `/account` alone isn't enough, because a shared Expense often changes no Account of the sender.
+    In a group chat, a command names the bot (ADR 0008), and `/account` doesn't work.
+    """
+    if not is_in_group_chat(call.message):
+        return "Check /balance or /account before you send it again."
+    return (
+        f"Check /balance@{(await call.bot.me()).username} here, or /account in our private chat,"
+        " before you send it again."
     )
 
 

@@ -205,7 +205,7 @@ def _explain(problem: DraftProblem, usage: CommandUsage) -> str:
         case NameProblemKind.NOT_THE_LINKED_GROUP:
             linked = _list(problem.candidates)
             return (
-                f"{typed} is not the Group of this chat. Here you can manage only {linked}."
+                f"{typed} is not the Group of this chat. This chat is only for {linked}."
                 " For another Group, send the command in our private chat."
             )
         case NameProblemKind.NOT_THE_SAME_GROUP:

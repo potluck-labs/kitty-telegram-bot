@@ -329,7 +329,7 @@ SEE_ACCOUNTS = "Send /account in our private chat to see your Accounts."
         ),
         pytest.param(
             "/loan 50 @ben in:lisbon",
-            '"lisbon" is not the Group of this chat. Here you can manage only Flat 3B.'
+            '"lisbon" is not the Group of this chat. This chat is only for Flat 3B.'
             " For another Group, send the command in our private chat.",
             id="another group",
         ),

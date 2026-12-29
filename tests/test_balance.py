@@ -176,7 +176,7 @@ async def test_in_with_another_group_points_to_the_private_chat(
 
     assert backend.calls == ["getChat", "getDirectory"]
     assert sent_to_group(telegram).text == (
-        '"lisbon" is not the Group of this chat. Here you can manage only Flat 3B.'
+        '"lisbon" is not the Group of this chat. This chat is only for Flat 3B.'
         " For another Group, send the command in our private chat.\n\n"
         "Usage: /balance@kitty_test_bot [in:]\nExample: /balance@kitty_test_bot in:flat-3b"
     )

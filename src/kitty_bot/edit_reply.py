@@ -45,7 +45,7 @@ from kitty_bot.group_chats import is_in_group_chat
 from kitty_bot.private_line import write_private_line
 from kitty_bot.receipt_messages import ReceiptMessage
 from kitty_bot.receipts import write_receipt
-from kitty_bot.recording import ReadyRequest, explain_refusal
+from kitty_bot.recording import ReadyRequest, explain_refusal, say_where_to_check
 from kitty_bot.transaction_buttons import receipt_buttons
 from kitty_bot.utf16 import MOST_MESSAGE_UNITS
 
@@ -55,11 +55,7 @@ HINT = (
     "Nothing was changed. To edit the Transaction, reply to that message with its whole command."
     " Copy the command, change it, and send it."
 )
-NOT_CONFIRMED = (
-    "I couldn't confirm that this edit was saved."
-    # An edit of a shared Expense often changes no Account of the sender.
-    " Check /balance or /account before you send it again."
-)
+NOT_CONFIRMED = "I couldn't confirm that this edit was saved."
 CHANGED_SINCE = (
     "This Transaction has changed since you tapped Edit, so your edit wasn't saved."
     " Tap Edit again to change it. This is how it is now:"
@@ -177,7 +173,7 @@ async def _save(
     except BackendError as error:
         if error.code in ("revision_conflict", "transaction_deleted"):
             return await _show_current(call, reference, receipt)
-        return _explain_failure(call, error, ready)
+        return await _explain_failure(call, error, ready)
     await receipt.show_receipt(after)
     if in_group_chat and _own_account_id(after) != _own_account_id(before):
         private_line = write_private_line(after, ready.directory)
@@ -197,11 +193,11 @@ async def _explain_other_command(
     return usage.reply(CommandDraft(), problem)
 
 
-def _explain_failure(call: CommandCall[Any], error: BackendError, ready: ReadyRequest) -> str:
+async def _explain_failure(call: CommandCall[Any], error: BackendError, ready: ReadyRequest) -> str:
     """Give the reply to an edit that failed, or raise the error if nothing explains it."""
     if error.is_unconfirmed:
         logger.warning("An edit failed", exc_info=error, extra={"backend_code": error.code})
-        return NOT_CONFIRMED
+        return f"{NOT_CONFIRMED} {await say_where_to_check(call)}"
     replies = {**ready.replies_by_code, **_REFUSALS, "former_member_affected": FORMER_MEMBER}
     if reply := explain_refusal(call, error, replies):
         return reply

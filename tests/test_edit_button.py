@@ -1031,7 +1031,8 @@ async def test_an_edit_without_an_answer_asks_to_check_first(
 
     assert answer_of(telegram).text == (
         "I couldn't confirm that this edit was saved."
-        " Check /balance or /account before you send it again."
+        " Check /balance@kitty_test_bot here, or /account in our private chat, before you send it"
+        " again."
     )
     assert logs.messages("WARNING") == ["An edit failed"]
 
