@@ -7,9 +7,11 @@ from aiogram.utils.formatting import sizeof
 
 from kitty_bot.amounts import format_cents
 from kitty_bot.channel_api.models import (
+    BalanceKind,
     ExpenseTransaction,
     IncomeTransaction,
     LoanTransaction,
+    SettlementTransaction,
     Transaction,
     TransactionAccount,
     TransferTransaction,
@@ -54,12 +56,13 @@ def write_receipt(
                 shares = expense.shares
             if account and account.is_untracked:
                 hints.append(FROM_UNTRACKED)
-        case LoanTransaction() as loan:
-            account = None if for_group_chat else _own_account(loan)
-            lines = [f"Loan {format_cents(loan.amount.root)}"]
+        case (LoanTransaction() | SettlementTransaction()) as between_two:
+            account = None if for_group_chat else _own_account(between_two)
+            title, *sides = _between_two(between_two)
+            lines = [title]
             if not for_group_chat:
-                lines.append(f"Group: {loan.group.name}")
-            lines.append(f"Lent by {loan.lender.name} to {loan.borrower.name}")
+                lines.append(f"Group: {between_two.group.name}")
+            lines += sides
             if account:
                 # It names no direction, because nothing here says which side the reader is on.
                 lines.append(f"Your Account: {_account(account)}")
@@ -123,7 +126,28 @@ def _share_lines(shares: Sequence[Share]) -> list[str]:
     ]
 
 
-def _own_account(transaction: ExpenseTransaction | LoanTransaction) -> TransactionAccount | None:
+def _between_two(transaction: LoanTransaction | SettlementTransaction) -> list[str]:
+    """Write the line with the amount, and then those about the two Members."""
+    amount = format_cents(transaction.amount.root)
+    match transaction:
+        case LoanTransaction(lender=lender, borrower=borrower):
+            return [f"Loan {amount}", f"Lent by {lender.name} to {borrower.name}"]
+        case SettlementTransaction(payer=payer, payee=payee, balance=balance):
+            return [
+                f"Settlement {amount}",
+                f"Paid by {payer.name} to {payee.name}",
+                f"Against {name_balance(balance)}",
+            ]
+
+
+def name_balance(balance: BalanceKind) -> str:
+    """Name what a Settlement reduces, for a sentence."""
+    return "the Loan balance" if balance is BalanceKind.loan else "the Shared balance"
+
+
+def _own_account(
+    transaction: ExpenseTransaction | LoanTransaction | SettlementTransaction,
+) -> TransactionAccount | None:
     """Give the reader's Account. They have none if only other Members paid or received money."""
     return transaction.my_account.root if transaction.my_account else None
 

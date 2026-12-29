@@ -3,7 +3,13 @@
 The receipt in the chat never shows an Account, so this line says which one the sender used.
 """
 
-from kitty_bot.channel_api.models import Directory, LoanTransaction, MemberRef, Transaction
+from kitty_bot.channel_api.models import (
+    Directory,
+    LoanTransaction,
+    MemberRef,
+    SettlementTransaction,
+    Transaction,
+)
 from kitty_bot.receipts import ADD_ACCOUNTS
 from kitty_bot.resolver import default_account, own_member
 
@@ -28,7 +34,7 @@ def write_private_line(transaction: Transaction, directory: Directory) -> str | 
 def _came_in(transaction: Transaction, directory: Directory) -> bool:
     """Say if the sender received the money. The Transaction doesn't say who the sender is."""
     match transaction.root:
-        case LoanTransaction(borrower=receiver):
+        case LoanTransaction(borrower=receiver) | SettlementTransaction(payee=receiver):
             return _is_sender(receiver, directory)
         case _:
             return False

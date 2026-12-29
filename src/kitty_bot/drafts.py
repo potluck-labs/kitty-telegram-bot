@@ -7,6 +7,7 @@ from typing import Any, Literal, Self
 from pydantic import BaseModel, ConfigDict, Field
 
 from kitty_bot.amounts import AmountProblem, AmountProblemKind
+from kitty_bot.channel_api.models import BalanceKind
 from kitty_bot.happened_at import DateProblem, DateProblemKind
 
 # The contract doesn't say how it counts a character. This is the limit in Unicode code points. A
@@ -195,6 +196,12 @@ class TwoMemberDraft(CommandDraft):
 
 class LoanDraft(TwoMemberDraft):
     command: Literal["loan"] = "loan"
+
+
+class SettleDraft(TwoMemberDraft):
+    command: Literal["settle"] = "settle"
+    # Which balance the money pays back. `None` leaves the choice to the open balances.
+    balance: BalanceKind | None = None
 
 
 class AccountAction(StrEnum):

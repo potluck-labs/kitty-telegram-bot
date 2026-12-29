@@ -7,6 +7,7 @@ Each parser gets the text after the command word, and the actions that the comma
 
 import re
 from collections.abc import Callable, Sequence
+from enum import StrEnum
 
 from kitty_bot.amounts import (
     AmountProblem,
@@ -14,6 +15,7 @@ from kitty_bot.amounts import (
     read_opening_balance,
     read_transaction_amount,
 )
+from kitty_bot.channel_api.models import BalanceKind
 from kitty_bot.command_text import CommandText
 from kitty_bot.drafts import (
     MOST_NOTE_CHARACTERS,
@@ -29,6 +31,7 @@ from kitty_bot.drafts import (
     LoanDraft,
     MemberAction,
     MemberDraft,
+    SettleDraft,
     SplitDraft,
     TimezoneDraft,
     TransferDraft,
@@ -84,6 +87,22 @@ def parse_loan(text: CommandText, _: Sequence[str]) -> LoanDraft:
     return LoanDraft(
         amount=arguments.amount(read_transaction_amount),
         receiver=arguments.word(),
+        giver=arguments.option("by"),
+        from_account=arguments.option("from"),
+        into_account=arguments.option("into"),
+        group=arguments.option("in"),
+        on=arguments.option("on"),
+        note=arguments.option("note"),
+        problems=arguments.problems(),
+    )
+
+
+def parse_settle(text: CommandText, _: Sequence[str]) -> SettleDraft:
+    arguments = Arguments(text, keys=("by", "from", "into", "in", "on", "note"))
+    return SettleDraft(
+        amount=arguments.amount(read_transaction_amount),
+        receiver=arguments.word(),
+        balance=arguments.choice(BalanceKind),
         giver=arguments.option("by"),
         from_account=arguments.option("from"),
         into_account=arguments.option("into"),
@@ -188,6 +207,12 @@ class Arguments:
         word = self.optional_word()
         self._is_missing_one |= word is None
         return word
+
+    def choice[E: StrEnum](self, choices: type[E]) -> E | None:
+        """Take the next word if it is one of these. Any other word stays, and is a problem."""
+        if self._words and self._words[0].lower() in choices:
+            return choices(self._words.pop(0).lower())
+        return None
 
     def optional_rest(self) -> str | None:
         """Take every word that is left, such as the city `New York`."""

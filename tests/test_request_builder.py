@@ -6,6 +6,7 @@ from uuid import UUID
 import pytest
 
 from kitty_bot.channel_api.models import (
+    BalanceKind,
     Category,
     DirectoryAccount,
     DirectoryGroup,
@@ -16,6 +17,7 @@ from kitty_bot.drafts import (
     ExpenseDraft,
     IncomeDraft,
     LoanDraft,
+    SettleDraft,
     SplitDraft,
     SplitKind,
     TransferDraft,
@@ -26,6 +28,7 @@ from kitty_bot.request_builder import (
     build_expense,
     build_income,
     build_loan,
+    build_settlement,
     build_transfer,
 )
 
@@ -255,6 +258,76 @@ def test_a_loan_draft_becomes_a_request(
     assert request.model_dump(mode="json", exclude_none=True) == body | {
         "kind": "loan",
         "amount": 5000,
+        "group_id": GROUP_ID,
+        "happened_at": "2026-11-20T17:30:00Z",
+        "origin_chat_id": "-1001234567890",
+    }
+
+
+@pytest.mark.parametrize(
+    ("draft", "payer", "payee", "account", "balance", "body"),
+    [
+        pytest.param(
+            SettleDraft(
+                amount=2340,
+                receiver="@ben",
+                balance=BalanceKind.loan,
+                from_account="bank",
+                note="hi",
+            ),
+            ANA,
+            BEN,
+            BANK,
+            BalanceKind.loan,
+            {
+                "payer_member_id": MEMBER_ID,
+                "payee_member_id": BENS_ID,
+                "balance": "loan",
+                "account_id": BANK_ID,
+                "note": "hi",
+            },
+            id="the sender pays, with every option",
+        ),
+        pytest.param(
+            SettleDraft(amount=2340, receiver="me", giver="@ben", into_account="cash"),
+            BEN,
+            ANA,
+            CASH,
+            BalanceKind.shared,
+            {
+                "payer_member_id": BENS_ID,
+                "payee_member_id": MEMBER_ID,
+                "balance": "shared",
+                "account_id": CASH_ID,
+            },
+            id="the sender receives, and the command has no balance",
+        ),
+        pytest.param(
+            SettleDraft(amount=2340, receiver="@ben"),
+            ANA,
+            BEN,
+            None,
+            BalanceKind.loan,
+            {"payer_member_id": MEMBER_ID, "payee_member_id": BENS_ID, "balance": "loan"},
+            id="no option",
+        ),
+    ],
+)
+def test_a_settle_draft_becomes_a_request(
+    draft: SettleDraft,
+    payer: DirectoryMember,
+    payee: DirectoryMember,
+    account: DirectoryAccount | None,
+    balance: BalanceKind,
+    body: dict[str, object],
+) -> None:
+    parts = TwoMemberParts(PERSONAL, payer, payee, account, HAPPENED_AT)
+
+    request = build_settlement(draft, parts, balance, -1001234567890)
+
+    assert request.model_dump(mode="json", exclude_none=True) == body | {
+        "kind": "settlement",
+        "amount": 2340,
         "group_id": GROUP_ID,
         "happened_at": "2026-11-20T17:30:00Z",
         "origin_chat_id": "-1001234567890",

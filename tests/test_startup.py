@@ -93,6 +93,7 @@ async def test_the_menu_of_group_chats_lists_only_the_commands_that_work_there(
             ("transfer", "Record money moved between two of your Accounts"),
             ("income", "Record money that enters an Account from outside"),
             ("loan", "Record money that you lent or borrowed"),
+            ("settle", "Record money that you or another Member paid back"),
             ("account", "See your Accounts, add one, or change one"),
             ("balance", "See who owes whom"),
             ("group", ABOUT_GROUP),
@@ -102,6 +103,7 @@ async def test_the_menu_of_group_chats_lists_only_the_commands_that_work_there(
         "all_group_chats": [
             ("expense", "Record money that you spent"),
             ("loan", "Record money that you lent or borrowed"),
+            ("settle", "Record money that you or another Member paid back"),
             ("balance", "See who owes whom"),
             ("group", ABOUT_GROUP),
             ("member", "See the Members of a Group, add a Placeholder Member, or rename a Member"),

@@ -1,0 +1,123 @@
+"""The handler of `/settle`.
+
+A Settlement reduces one of two balances. If the command doesn't say which one, the bot reads the
+balances of the Group. It picks one only if the payer owes the payee on that one alone, because
+another choice could make a new debt.
+"""
+
+import re
+from collections.abc import Sequence
+
+from kitty_bot.amounts import type_cents
+from kitty_bot.balances import write_balance_line
+from kitty_bot.channel_api.models import BalanceKind, BalanceLine, DirectoryMember
+from kitty_bot.command_call import CommandCall, Reply
+from kitty_bot.drafts import SettleDraft, required
+from kitty_bot.match_key import as_one_word
+from kitty_bot.recording import record
+from kitty_bot.request_builder import TwoMemberParts, build_settlement
+from kitty_bot.resolver import is_me
+from kitty_bot.two_members import find_two_members, replies_to_refusals
+
+
+async def record_settlement(call: CommandCall[SettleDraft]) -> str | Reply:
+    """Record money that one Member paid back to another. The sender is one of the two."""
+    found = await find_two_members(call)
+    if isinstance(found, str):
+        return found
+    balance = call.draft.balance or await _find_balance(call, found.parts)
+    if not isinstance(balance, BalanceKind):
+        return balance
+    request = build_settlement(call.draft, found.parts, balance, call.message.chat.id)
+    return await record(call, found.directory, request, replies_to_refusals(call, found))
+
+
+async def _find_balance(call: CommandCall[SettleDraft], parts: TwoMemberParts) -> BalanceKind | str:
+    """Find the one balance where the payer owes the payee, or give the reply that says why not."""
+    payer, payee = parts.giver, parts.receiver
+    lines = await call.backend.get_group_balances(call.actor, parts.group.id)
+    owed = _debts(lines, payer, payee)
+    if len(owed) == 1:
+        return owed[0].kind
+    commands = _write_commands(call)
+    if owed:
+        shown = _write_debts(owed, parts)
+        return (
+            f"This can pay back either balance, so nothing was recorded.\n{shown}\n\n"
+            f"Send the one that you mean:\n{commands}"
+        )
+    new_debt = (
+        f"nothing in {parts.group.name}, so this would make a new debt. Nothing was recorded."
+    )
+    if owed_back := _debts(lines, payee, payer):
+        no_debt = f"You owe {payee.name}" if payer.is_me else f"{payer.name} owes you"
+        other_way = f"{payee.name} paid you" if payer.is_me else f"you paid {payer.name}"
+        the_one = "" if len(owed_back) == 1 else " the one that you mean"
+        kinds = [None] if len(owed_back) == 1 else [*BalanceKind]
+        return (
+            f"{no_debt} {new_debt}\n{_write_debts(owed_back, parts)}\n\n"
+            f"If {other_way}, send{the_one}:\n{_write_commands(call, kinds, other_way_around=True)}"
+        )
+    other = payee if payer.is_me else payer
+    return (
+        f"You and {other.name} owe each other {new_debt}\n\n"
+        f"To record it anyway, name the balance:\n{commands}"
+    )
+
+
+def _debts(
+    lines: Sequence[BalanceLine], debtor: DirectoryMember, creditor: DirectoryMember
+) -> list[BalanceLine]:
+    """List what one Member owes the other, with at most one line for each balance."""
+    return [
+        line for line in lines if (line.debtor.id, line.creditor.id) == (debtor.id, creditor.id)
+    ]
+
+
+def _write_debts(debts: Sequence[BalanceLine], parts: TwoMemberParts) -> str:
+    own_ids = [member.id for member in (parts.giver, parts.receiver) if member.is_me]
+    return "\n".join(write_balance_line(line, own_ids) for line in debts)
+
+
+def _write_commands(
+    call: CommandCall[SettleDraft],
+    balances: Sequence[BalanceKind | None] = tuple(BalanceKind),
+    *,
+    other_way_around: bool = False,
+) -> str:
+    """Write the sender's command again for each balance, so that they can copy one and send it.
+
+    The other way around, the payer and the payee change places. The sender changes sides too, so
+    the Account of `from:` is then in `into:`. Everything else stays, because the sender would lose
+    a Group, a date, or a Note without a word about it.
+    """
+    draft = call.draft
+    payer, payee = draft.giver or "me", required(draft.receiver)
+    from_account, into_account = draft.from_account, draft.into_account
+    if other_way_around:
+        payer, payee = payee, payer
+        from_account, into_account = into_account, from_account
+    options = {
+        # The payer is the sender without it.
+        "by": None if is_me(payer) else _one_word(payer),
+        "from": from_account and as_one_word(from_account),
+        "into": into_account and as_one_word(into_account),
+        "in": draft.group and as_one_word(draft.group),
+        "on": draft.on,
+        # A Note runs to the end of the line, so it comes last.
+        "note": draft.note,
+    }
+    start = [call.usage.command, type_cents(required(draft.amount)), _one_word(payee)]
+    end = [f"{key}:{value}" for key, value in options.items() if value]
+    return "\n".join(
+        " ".join([*start, *([balance] if balance else []), *end]) for balance in balances
+    )
+
+
+def _one_word(member: str) -> str:
+    """Write the typed name of a Member as one word that finds the same Member.
+
+    A tap-to-mention can have a space or a colon in it, and in the copied text it is no longer one
+    name. The match key ignores the hyphens. A Username has none of these characters, so it stays.
+    """
+    return re.sub(r"[\s:]+", "-", member)

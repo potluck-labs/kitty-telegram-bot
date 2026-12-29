@@ -41,6 +41,11 @@ def reply_to(text: str) -> str:
             "/loan <amount> <borrower> [by:] [from:] [into:] [in:] [on:] [note:]",
             "/loan 50 @ben note:for the deposit",
         ),
+        (
+            "/settle",
+            "/settle <amount> <payee> [shared|loan] [by:] [from:] [into:] [in:] [on:] [note:]",
+            "/settle 23.40 @ana",
+        ),
         ("/balance x", "/balance [in:]", "/balance in:flat-3b"),
         ("/timezone lisbon on:today", "/timezone [zone]", "/timezone lisbon"),
         (
@@ -83,7 +88,17 @@ def test_the_reply_ends_with_the_usage_line_and_an_example_that_works(
 
 @pytest.mark.parametrize(
     "command",
-    ["/expense", "/transfer", "/income", "/balance", "/group", "/member", "/timezone"],
+    [
+        "/expense",
+        "/transfer",
+        "/income",
+        "/loan",
+        "/settle",
+        "/balance",
+        "/group",
+        "/member",
+        "/timezone",
+    ],
 )
 def test_the_usage_line_names_every_option_of_the_command(command: str) -> None:
     text = f"{command} x:1"

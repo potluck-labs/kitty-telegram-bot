@@ -10,6 +10,7 @@ from tests.harness.backend import (
     expense,
     income,
     loan,
+    settlement,
     shared_expense,
     transfer,
     untracked_money,
@@ -194,6 +195,49 @@ def test_the_receipt_for_a_group_chat_shows_no_account_and_no_group() -> None:
     ],
 )
 def test_the_receipt_of_a_loan(item: dict[str, object], private: str, in_group_chat: str) -> None:
+    transaction = Transaction.model_validate(item)
+
+    assert write_receipt(transaction) == private
+    assert write_receipt(transaction, for_group_chat=True) == in_group_chat
+
+
+@pytest.mark.parametrize(
+    ("item", "private", "in_group_chat"),
+    [
+        pytest.param(
+            settlement("Ana", "Ben", amount=2340, own_account=BANK, note="for the party"),
+            "Settlement €23.40\nGroup: Flat 3B\nPaid by Ana to Ben\nAgainst the Shared balance\n"
+            "Your Account: Bank\n24 Nov 2025\nNote: for the party",
+            "Settlement €23.40\nPaid by Ana to Ben\nAgainst the Shared balance\n24 Nov 2025\n"
+            "Note: for the party",
+            id="against the shared balance, with a note",
+        ),
+        pytest.param(
+            settlement("Ana", "Ben", balance="loan", recorded_by="Ben", own_account=REVOLUT),
+            "Settlement €50.00\nGroup: Flat 3B\nPaid by Ana to Ben\nAgainst the Loan balance\n"
+            "Your Account: Revolut (closed)\n24 Nov 2025",
+            "Settlement €50.00\nPaid by Ana to Ben\nAgainst the Loan balance\n24 Nov 2025",
+            id="against the loan balance, with an account that is closed now",
+        ),
+        pytest.param(
+            settlement("Ana", "Ben"),
+            "Settlement €50.00\nGroup: Flat 3B\nPaid by Ana to Ben\nAgainst the Shared balance\n"
+            "Your Account: Untracked money\n24 Nov 2025\nAdd your Accounts with /account new.",
+            "Settlement €50.00\nPaid by Ana to Ben\nAgainst the Shared balance\n24 Nov 2025",
+            id="untracked money",
+        ),
+        pytest.param(
+            settlement("Ana", "Ben") | {"my_account": None},
+            "Settlement €50.00\nGroup: Flat 3B\nPaid by Ana to Ben\nAgainst the Shared balance\n"
+            "24 Nov 2025",
+            "Settlement €50.00\nPaid by Ana to Ben\nAgainst the Shared balance\n24 Nov 2025",
+            id="another member reads it",
+        ),
+    ],
+)
+def test_the_receipt_of_a_settlement(
+    item: dict[str, object], private: str, in_group_chat: str
+) -> None:
     transaction = Transaction.model_validate(item)
 
     assert write_receipt(transaction) == private

@@ -62,6 +62,7 @@ from tests.harness.backend import (
     new_group,
     placeholder_id,
     problem,
+    settlement,
     shared_expense,
     transaction_recorded,
     transfer,
@@ -293,6 +294,20 @@ COMMANDS = {
             )
         ),
     ),
+    "/settle": Command(
+        "/settle 45192.73 waldemarius shared from:keksdose in:windmuehle note:schulden",
+        "createTransaction",
+        created_transaction(
+            settlement(
+                "Zeldamina",
+                "Waldemarius",
+                amount=4519273,
+                own_account=TIN,
+                group_name="Windmuehle",
+                note="schulden",
+            )
+        ),
+    ),
 }
 
 # What `getGroup` answers about `MILL`.
@@ -326,6 +341,7 @@ PRIVATE_VALUES = {
     "Note of the Income": "flohmarkt",
     "Note of the Transfer": "notgroschen",
     "Note of the Loan": "kaution",
+    "Note of the Settlement": "schulden",
     "zone": "Reykjavik",
     "opening balance as typed": "72640.58",
     "opening balance in cents": "7264058",
@@ -343,6 +359,8 @@ PRIVATE_VALUES = {
     "Transfer in cents": "9482735",
     "Loan as typed": "27381.64",
     "Loan in cents": "2738164",
+    "Settlement as typed": "45192.73",
+    "Settlement in cents": "4519273",
 } | {f"text of {name}": command.text for name, command in COMMANDS.items()}
 
 
@@ -532,6 +550,9 @@ EXPENSE_IN_CHAT = (
 LOAN_IN_CHAT = (
     "/loan@kitty_test_bot 83914.27 me by:@bram_utrecht into:sparstrumpf note:geheimer dip"
 )
+# Waldemarius owes Zelda on one balance, and nobody owes Bramantius.
+SETTLE_IN_CHAT = "/settle@kitty_test_bot 83914.27 me by:waldemarius note:geheimer dip"
+SETTLE_WITHOUT_DEBT = "/settle@kitty_test_bot 83914.27 @bram_utrecht from:sparstrumpf"
 
 EXPENSE_OF_ZELDA = shared_expense(
     "Knoblauch",
@@ -551,6 +572,15 @@ LOAN_TO_ZELDA = loan(
     group_name="Windmuehle",
     note="geheimer dip",
 ) | {"borrower": {"id": ANAS_FLAT_MEMBER_ID, "name": "Zeldamina"}}
+PAID_BACK_TO_ZELDA = settlement(
+    "Waldemarius",
+    "Zeldamina",
+    amount=8391427,
+    recorded_by="Zeldamina",
+    own_account=SOCK,
+    group_name="Windmuehle",
+    note="geheimer dip",
+) | {"payee": {"id": ANAS_FLAT_MEMBER_ID, "name": "Zeldamina"}}
 
 GROUP_VALUES = ZELDAS_VALUES | {
     "last name": "Quillfeather",
@@ -576,6 +606,8 @@ GROUP_VALUES = ZELDAS_VALUES | {
     "text of /balance in a chat": BALANCE_IN_CHAT,
     "text of /expense in a chat": EXPENSE_IN_CHAT,
     "text of /loan in a chat": LOAN_IN_CHAT,
+    "text of /settle in a chat": SETTLE_IN_CHAT,
+    "text of /settle without a debt": SETTLE_WITHOUT_DEBT,
     "balance in cents": "7391846",
     "balance as shown": "73,918.46",
     "Expense as shown": "83,914.27",
@@ -726,6 +758,24 @@ FLOWS = {
         crashes=1,
         chat=LINKED_TO_MILL,
     ),
+    "Settlements in a group chat": Flow(
+        [in_group_chat(SETTLE_IN_CHAT), in_group_chat(SETTLE_WITHOUT_DEBT)],
+        [
+            *("getChat", "getDirectory", "getGroupBalances", "createTransaction"),
+            *("getChat", "getDirectory", "getGroupBalances"),
+        ],
+        [
+            "Settlement €83,914.27\nPaid by Waldemarius to Zeldamina\nAgainst the Shared balance",
+            # This one goes to Zelda alone.
+            "Received into your Spar",
+            "You and Bramantius owe each other nothing in Windmuehle",
+        ],
+        OF_ZELDA
+        | {"Group", "chat title", "chat id", "Placeholder Member", "balance in cents"}
+        | {"text of /settle in a chat", "text of /settle without a debt"},
+        crashes=2,
+        chat=LINKED_TO_MILL,
+    ),
     "a Group loses its chat": Flow(
         [in_group_chat(UNLINK_IN_CHAT), in_private(COMMANDS["/group unlink"].text)],
         [
@@ -772,8 +822,12 @@ def groups_api(backend_api: respx.MockRouter) -> respx.MockRouter:
         return created_group(new_group("Windmuehle" if is_for_chat else "Bootstour"))
 
     def record(request: httpx.Request) -> httpx.Response:
-        is_loan = json.loads(request.content)["kind"] == "loan"
-        return created_transaction(LOAN_TO_ZELDA if is_loan else EXPENSE_OF_ZELDA)
+        recorded = {
+            "expense": EXPENSE_OF_ZELDA,
+            "loan": LOAN_TO_ZELDA,
+            "settlement": PAID_BACK_TO_ZELDA,
+        }
+        return created_transaction(recorded[json.loads(request.content)["kind"]])
 
     backend_api.get("/v1/notifications").mock(return_value=leased())
     backend_api.get(WITH_CHAT_ID).mock(return_value=problem(404, "chat_not_linked"))
@@ -972,6 +1026,17 @@ NOTIFICATIONS = {
         TO_ZELDA,
         "Bramantius recorded a Loan in Windmuehle. Bramantius lent you €83,914.27."
         " The money went to your Untracked money.",
+    ),
+    "untracked_money_added from a Settlement": (
+        untracked_money_added(
+            settlement("Bramantius", "Zeldamina", amount=8391427, group_name="Windmuehle"),
+            direction="received",
+            my_share=None,
+            user=TO_ZELDA,
+        ),
+        TO_ZELDA,
+        "Bramantius recorded a Settlement in Windmuehle. Bramantius paid you €83,914.27"
+        " against the Shared balance. The money went to your Untracked money.",
     ),
     "untracked_money_added": (
         untracked_money_added(
