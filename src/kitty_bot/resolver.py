@@ -1,8 +1,9 @@
 """Finds what the names in a draft mean, in the directory of the User who sent it.
 
 Each function that takes a name gives the one item that it means, or a problem with every
-candidate. It never picks one of several. The one exception is `check_linked_group`: the group chat
-already says which Group it means, so it takes that one, or gives a problem with that one alone.
+candidate. It never picks one of several. The one exception is `check_only_group`: the group chat or
+the Transaction already says which Group it is, so it takes that one, or gives a problem with that
+one alone. `check_linked_group` is the same for the chat.
 `default_account` and `own_member` give what a command means when it names nothing. The functions
 that end in `_problem` only build a problem.
 """
@@ -168,16 +169,21 @@ def choose_group_to_manage(directory: Directory, name: str | None) -> DirectoryG
 def check_linked_group(
     directory: Directory, linked: DirectoryGroup, name: str | None
 ) -> DirectoryGroup | DraftProblem:
-    """Give the Group of a group chat, or a problem if `in:` names another one.
+    """Give the Group of a group chat, or a problem if `in:` names another one."""
+    return check_only_group(directory, linked, name, NameProblemKind.NOT_THE_LINKED_GROUP)
 
-    `name` is what `in:` names. If it fits several Groups, the chat says which one it means. The
-    problem doesn't say if the sender has a Group with that name, because the chat reads it.
+
+def check_only_group(
+    directory: Directory, only: DirectoryGroup, name: str | None, problem: NameProblemKind
+) -> DirectoryGroup | DraftProblem:
+    """Give the one Group that a command can be about, or this problem if `in:` names another one.
+
+    `name` is what `in:` names. If it fits several Groups, it means this one. The problem doesn't
+    say if the sender has a Group with that name, because a group chat can read it.
     """
-    if name is None or linked in _by_key_or_prefix(name, directory.groups):
-        return linked
-    return DraftProblem(
-        kind=NameProblemKind.NOT_THE_LINKED_GROUP, input=name, candidates=_names([linked])
-    )
+    if name is None or only in _by_key_or_prefix(name, directory.groups):
+        return only
+    return DraftProblem(kind=problem, input=name, candidates=_names([only]))
 
 
 def _find_group(directory: Directory, name: str) -> DirectoryGroup | DraftProblem:

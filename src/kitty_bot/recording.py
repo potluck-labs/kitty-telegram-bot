@@ -6,6 +6,7 @@ builds the request and hands it to `record`, with the replies to the refusals th
 
 import logging
 from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import datetime
 
 from kitty_bot.backend import BackendError
@@ -41,12 +42,33 @@ NOT_CONFIRMED = (
 type RecordingDraft = ExpenseDraft | TransferDraft | IncomeDraft | TwoMemberDraft
 
 
+@dataclass(frozen=True, repr=False)
+class ReadyRequest:
+    """What a command asks the backend for, and what a refusal of it means.
+
+    It holds personal data, so `repr` shows none of it.
+    """
+
+    # The sender's.
+    directory: Directory
+    request: TransactionRequest
+    # The reply to each code, of the answer or of a field, that the command explains.
+    replies_by_code: Mapping[str, str]
+
+
 def read_moment(call: CommandCall[RecordingDraft], directory: Directory) -> datetime | DraftProblem:
     """Give the moment that `on:` means in the sender's time zone, or the message's send time."""
     if call.draft.on is None:
         return call.message.date
     moment = read_happened_at(call.draft.on, call.message.date, directory.time_zone)
     return DraftProblem.of(moment) if isinstance(moment, DateProblem) else moment
+
+
+def read_new_moment(
+    call: CommandCall[RecordingDraft], directory: Directory
+) -> datetime | DraftProblem | None:
+    """Give the moment that `on:` means in an edit, or `None` to keep the date."""
+    return None if call.draft.on is None else read_moment(call, directory)
 
 
 def problems_in(*found: object) -> list[DraftProblem]:
@@ -86,8 +108,7 @@ async def record(
     In a group chat, the receipt shows no Account, and only the sender gets a line about their own.
 
     `replies_by_code` has the reply to each code, of the answer or of a field, that the command
-    explains. This adds the replies to `happened_at_in_future` and `note_too_long`. Any other code
-    raises the BackendError again.
+    explains. `explain_refusal` adds two. Any other code raises the BackendError again.
 
     After an unconfirmed error, the backend may have recorded the Transaction. A command that the
     sender sends again has a new key, so the reply asks them to check first.
@@ -100,15 +121,7 @@ async def record(
         if error.is_unconfirmed:
             logger.warning("A command failed", exc_info=True, extra={"backend_code": error.code})
             return NOT_CONFIRMED
-        # Without `on:`, the send time is in the future only if a clock is wrong, so the sender
-        # can't fix it.
-        if call.draft.on is not None and "happened_at_in_future" in error.field_codes:
-            in_future = DraftProblem(kind=DateProblemKind.IN_FUTURE, input=call.draft.on)
-            return call.usage_reply(in_future)
-        if "note_too_long" in error.field_codes:
-            too_long = DraftProblem(kind=CommandProblemKind.NOTE_TOO_LONG, input="note:")
-            return call.usage_reply(too_long)
-        if reply := error.pick_reply(replies_by_code):
+        if reply := explain_refusal(call, error, replies_by_code):
             return reply
         raise
     if not is_in_group_chat(call.message):
@@ -118,3 +131,21 @@ async def record(
         receipt_buttons(transaction),
         private_text=write_private_line(transaction, directory),
     )
+
+
+def explain_refusal(
+    call: CommandCall[RecordingDraft], error: BackendError, replies_by_code: Mapping[str, str]
+) -> str | None:
+    """Give the reply to a refusal, or `None` for a code that the command doesn't explain.
+
+    This adds the replies to `happened_at_in_future` and `note_too_long` to `replies_by_code`.
+    """
+    # Without `on:`, the send time is in the future only if a clock is wrong, so the sender can't
+    # fix it.
+    if call.draft.on is not None and "happened_at_in_future" in error.field_codes:
+        in_future = DraftProblem(kind=DateProblemKind.IN_FUTURE, input=call.draft.on)
+        return call.usage_reply(in_future)
+    if "note_too_long" in error.field_codes:
+        too_long = DraftProblem(kind=CommandProblemKind.NOTE_TOO_LONG, input="note:")
+        return call.usage_reply(too_long)
+    return error.pick_reply(replies_by_code)

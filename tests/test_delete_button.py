@@ -65,8 +65,10 @@ def flat_chat(backend: FakeBackend, telegram: FakeTelegram) -> None:
     backend.answer_directory(CASH, BANK, untracked_money(0), more_groups=[flat_group()])
 
 
-def receipt_buttons(revision: int = 1) -> list[tuple[str, str | None]]:
-    return [("Delete", f"tx:delete:{SHORT_ID}:{revision}")]
+def receipt_buttons(revision: int = 1, kind: str = "expense") -> list[tuple[str, str | None]]:
+    """The buttons of a receipt. That of an Expense has the Edit button too."""
+    delete = ("Delete", f"tx:delete:{SHORT_ID}:{revision}")
+    return [("Edit", f"tx:edit:{SHORT_ID}:{revision}"), delete] if kind == "expense" else [delete]
 
 
 class Case(NamedTuple):
@@ -179,7 +181,7 @@ async def test_the_receipt_that_a_command_sends_has_a_delete_button(
         receipt, private_line = sent_to_group_and_sender(telegram)
         assert buttons(private_line) == []
     assert receipt.text == case.receipt
-    assert buttons(receipt) == receipt_buttons()
+    assert buttons(receipt) == receipt_buttons(kind=str(case.item["kind"]))
 
 
 async def press(
@@ -254,7 +256,7 @@ async def test_a_press_on_no_brings_the_receipt_back(
     receipt = changed(telegram, case.chat)
     # In a group chat, the receipt of each case leaves out Cash.
     assert receipt.text == case.receipt
-    assert buttons(receipt) == receipt_buttons()
+    assert buttons(receipt) == receipt_buttons(kind=str(case.item["kind"]))
 
 
 BOTH_CHATS = pytest.mark.parametrize(
@@ -557,7 +559,7 @@ def new_message(telegram: FakeTelegram, chat: dict[str, Any]) -> SendMessage:
     [
         pytest.param(DELETE, "Delete this?\n\nExpense", ["Yes", "No"], id="Delete"),
         pytest.param(YES, "Deleted: Expense", [], id="Yes"),
-        pytest.param(NO, "Expense", ["Delete"], id="No"),
+        pytest.param(NO, "Expense", ["Edit", "Delete"], id="No"),
     ],
 )
 async def test_a_message_that_telegram_cannot_change_any_more_gets_a_new_one(

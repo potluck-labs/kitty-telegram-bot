@@ -19,6 +19,8 @@ from kitty_bot.command_list import (
 )
 from kitty_bot.commands import names_another_bot
 from kitty_bot.delete_button import delete_button_router
+from kitty_bot.edit_button import edit_button_router
+from kitty_bot.edit_reply import edit_reply_router, needs_hint
 from kitty_bot.edited_commands import edited_commands_router, is_edit_to_answer
 from kitty_bot.group_chats import group_chats_router, is_in_the_name_of_a_chat
 from kitty_bot.joining import AgreeToNewNoticeForLink
@@ -67,6 +69,7 @@ def bot_acts_on(update: Update, commands: Iterable[Command]) -> bool:
         is_private_start(update.message)
         or is_group_start(update.message)
         or is_addition(update.message)
+        or needs_hint(update.message, commands)
         or bool(read_command(update.message, commands))
     )
 
@@ -140,7 +143,10 @@ def build_dispatcher(
         added_and_removed_router(),
         privacy_notice_router(),
         delete_button_router(),
+        edit_button_router(),
         edited_commands_router(),
+        # A reply that edits is a command too, so it comes before the commands that record.
+        edit_reply_router(),
         commands_router(),
     )
     return dispatcher

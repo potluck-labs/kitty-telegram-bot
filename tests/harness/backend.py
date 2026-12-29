@@ -806,6 +806,7 @@ class FakeBackend:
         self.answer_transaction(income(account("Bank", 0)))
         self._reads: dict[str | None, list[Transaction | Refusal]] = {}
         self._transaction_deletion_error: Refusal | None = None
+        self._edited: Transaction | Refusal | None = None
         self._groups: dict[str, Group] = {}
         self._group_error: Refusal | None = None
         self.answer_group_balances()
@@ -927,6 +928,20 @@ class FakeBackend:
             else failure(response)
             for response in responses
         ]
+
+    def answer_edit(self, item: dict[str, object]) -> None:
+        """Answer `replaceTransaction` with this new revision."""
+        response = read_transaction(item)
+        check_response("replaceTransaction", response)
+        self._edited = Transaction.model_validate_json(response.content)
+
+    def refuse_edit(self, response: httpx.Response) -> None:
+        check_response("replaceTransaction", response)
+        self._edited = failure(response)
+
+    def lose_edit_answer(self) -> None:
+        """Let the answer to `replaceTransaction` never arrive."""
+        self._edited = BackendError("the backend didn't answer")
 
     def refuse_transaction_deletion(self, response: httpx.Response) -> None:
         check_response("deleteTransaction", response)
@@ -1180,6 +1195,10 @@ class FakeBackend:
         check_response("getDirectory", response)
         self._directory = failure(response)
 
+    def break_directory(self) -> None:
+        """Let the answer to `getDirectory` never arrive."""
+        self._directory = BackendError("the backend didn't answer")
+
     def refuse_time_zone(self, response: httpx.Response) -> None:
         check_response("setTimeZone", response)
         self._time_zone_error = failure(response)
@@ -1191,7 +1210,7 @@ class FakeBackend:
         self._closed_account = self._reopened_account = no_answer
         self._default_account = self._transaction = no_answer
         self._reads = {None: [no_answer]}
-        self._transaction_deletion_error = no_answer
+        self._transaction_deletion_error = self._edited = no_answer
         self._sign_up_error = self._acceptance_error = self._time_zone_error = no_answer
         self._deletion_error = self._membership = no_answer
         self._new_group = self._group_error = self._invite_codes = no_answer
@@ -1331,6 +1350,31 @@ class FakeBackend:
             raise read
         assert read.root.id == transaction_id
         return read
+
+    async def replace_transaction(
+        self,
+        actor: Actor,
+        transaction_id: Id,
+        request: TransactionRequest,
+        *,
+        revision: int,
+        idempotency_key: str,
+    ) -> Transaction:
+        self.calls.append("replaceTransaction")
+        self.writes.append(
+            Write(
+                request.model_dump(mode="json", exclude_none=True),
+                idempotency_key,
+                transaction_id=str(transaction_id.root),
+                revision=revision,
+                actor_id=actor.channel_user_id,
+            )
+        )
+        if self._edited is None:
+            raise AssertionError("The test sets no answer for replaceTransaction")
+        if isinstance(self._edited, Exception):
+            raise self._edited
+        return self._edited
 
     async def delete_transaction(
         self, actor: Actor, transaction_id: Id, *, revision: int, idempotency_key: str

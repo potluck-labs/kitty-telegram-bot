@@ -949,6 +949,70 @@ async def test_a_transaction_that_the_actor_cannot_see_is_not_found(
     assert refusal.value.code == "not_found"
 
 
+async def replace_transaction(backend: HttpBackendClient, body: dict[str, object]) -> Transaction:
+    return await backend.replace_transaction(
+        ANA,
+        Id(UUID(TRANSACTION_ID)),
+        TransactionRequest.model_validate(body),
+        revision=12,
+        idempotency_key="tg:5550001:7",
+    )
+
+
+async def test_an_edit_sends_the_revision_and_leaves_out_the_date_and_the_account(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    body = {name: value for name, value in EXPENSE_BODY.items() if name != "happened_at"}
+    assert "account_id" not in body
+    response = read_transaction(expense("Groceries", VISA, amount=3690) | {"revision": 13})
+    check_response("replaceTransaction", response)
+    route = respx_mock.put(TRANSACTION_URL).mock(return_value=response)
+
+    edited = await replace_transaction(http_backend, body)
+
+    request = route.calls.last.request
+    check_request("replaceTransaction", request)
+    assert_sent_for_ana(request, idempotency_key="tg:5550001:7")
+    assert request.headers["If-Match"] == '"12"'
+    assert json.loads(request.content) == body
+    assert edited.model_dump(mode="json") == response.json()
+
+
+@pytest.mark.parametrize(
+    ("response", "code", "field_codes"),
+    [
+        pytest.param(problem(403, "not_permitted"), "not_permitted", set(), id="no rights"),
+        pytest.param(problem(409, "transaction_deleted"), "transaction_deleted", set(), id="gone"),
+        pytest.param(
+            problem(412, "revision_conflict", current_revision=13),
+            "revision_conflict",
+            set(),
+            id="old revision",
+        ),
+        pytest.param(
+            problem(422, "validation_failed", {"group_id": "group_changed"}),
+            "validation_failed",
+            {"group_changed"},
+            id="another Group",
+        ),
+    ],
+)
+async def test_a_refused_edit_says_why(
+    response: httpx.Response,
+    code: str,
+    field_codes: set[str],
+    respx_mock: respx.MockRouter,
+    http_backend: HttpBackendClient,
+) -> None:
+    check_response("replaceTransaction", response)
+    respx_mock.put(TRANSACTION_URL).mock(return_value=response)
+
+    with pytest.raises(BackendError) as refusal:
+        await replace_transaction(http_backend, EXPENSE_BODY)
+
+    assert (refusal.value.code, refusal.value.field_codes) == (code, field_codes)
+
+
 async def delete_transaction(backend: HttpBackendClient) -> None:
     await backend.delete_transaction(
         ANA, Id(UUID(TRANSACTION_ID)), revision=12, idempotency_key="tg:cb:99"
