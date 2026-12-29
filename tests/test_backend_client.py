@@ -78,7 +78,7 @@ from tests.harness.logs import LogOutput
 from tests.harness.private_values import ZELDAS_VALUES, assert_holds_no_private_value
 from tests.harness.time import FakeTime
 
-VERSION = {"Kitty-API-Version": "1.2.0"}
+VERSION = {"Kitty-API-Version": "1.3.0"}
 INVALID_API_KEY = problem(401, "invalid_api_key")
 
 
@@ -129,7 +129,7 @@ async def test_a_backend_that_does_not_answer_is_a_backend_error(
         pytest.param(httpx.Response(200), id="no version"),
         pytest.param(httpx.Response(200, headers={"Kitty-API-Version": "v1"}), id="bad version"),
         pytest.param(
-            httpx.Response(404, headers={"Kitty-API-Version": "1.2.0"}), id="undeclared status"
+            httpx.Response(404, headers={"Kitty-API-Version": "1.3.0"}), id="undeclared status"
         ),
     ],
 )
