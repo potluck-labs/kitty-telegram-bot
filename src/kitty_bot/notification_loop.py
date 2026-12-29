@@ -5,16 +5,25 @@ whom Telegram keeps failing for, or asks the bot to wait for, holds up nobody el
 
 The loop holds every Notification that isn't delivered yet, in the order the backend gave them. It
 renews their leases, except those of a chat after a failure that a wait doesn't cure. A sender only
-ever sends the oldest one of its recipient. If the bot loses the lease of that one, the sender waits
-until a later pull brings it back, so a newer one never overtakes it. A lease is lost when the
+ever sends the oldest one that names its chat. If the bot loses the lease of that one, the sender
+waits until a later pull brings it back, or until the loop gives up on it. A lease is lost when the
 backend says so or when it runs out by the bot's own clock, and only a pull brings it back. The loop
 also holds every ack until the backend takes it, so a Notification that was sent and comes back is
 acked again, and not sent again.
 
 A group chat that becomes a supergroup gets a new chat id, and a send to the old one then fails and
-names the new one. From then on, the loop treats what is for either chat as one queue, which only
-the sender of the new chat sends. Before that sender sends what still names the old chat, it moves
-the link of the chat (see supergroup_migration.py).
+names the new one. From then on, the sender of the old chat only moves the link (see
+supergroup_migration.py). What it holds then names the new chat, and the sender of the new chat
+sends it. So no chat ever has two senders.
+
+So a newer Notification for one chat id doesn't overtake an older one that the loop still holds. For
+a chat that got a new id, a newer one that names the new id can overtake an older one that names the
+old id, in two cases:
+
+- The loop doesn't know the new id yet. The update handler can move the link while the older one
+  still waits to be sent to the old chat, such as for as long as Telegram asked.
+- The link hasn't moved within about one lease. The older one then waits for the move alone, because
+  a move that never works would silence the new chat for good.
 
 Delivery is still at least once, because a crash between a message and its ack repeats the
 message.
@@ -26,6 +35,7 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
+from functools import partial
 from itertools import islice
 from uuid import UUID
 
@@ -44,7 +54,7 @@ from aiogram.exceptions import (
 from kitty_bot.backend import BackendClient, BackendError, LeasedNotification
 from kitty_bot.channel_api.models import Ack, Id, Result
 from kitty_bot.notification_messages import GENERIC_MESSAGE, write_message
-from kitty_bot.supergroup_migration import move_link
+from kitty_bot.supergroup_migration import MigratedChats
 from kitty_bot.telegram import was_accepted
 
 logger = logging.getLogger(__name__)
@@ -135,11 +145,7 @@ class NotificationLoop:
         self._renewal: _Renewal | None = None
         # The chats that have a sender now.
         self._sending_to: set[str] = set()
-        # The new id of each chat that became a supergroup, by its old id. Telegram never uses an
-        # old id again.
-        self._new_chats: dict[str, str] = {}
-        # The key of each move of a link that isn't done yet, by the old id. Each try has the same.
-        self._move_keys: dict[str, str] = {}
+        self._migrated = MigratedChats(backend, clock=clock, new_uuid=new_uuid)
 
     def stop(self) -> None:
         """Let `run` finish the messages that are on their way, ack them, and return."""
@@ -160,10 +166,8 @@ class NotificationLoop:
                 except Exception as error:
                     _log_failure("The bot couldn't pull Notifications", error)
                     may_have_more = False
-                for chat_id in {self._chat_of(held): None for held in self._held.values()}:
-                    if chat_id not in self._sending_to:
-                        self._sending_to.add(chat_id)
-                        senders.create_task(self._send_in_order(chat_id))
+                for chat_id in {held.notification.chat_id: None for held in self._held.values()}:
+                    self._start_sender(chat_id, senders)
                 if not may_have_more:
                     await self._pause(_PULL_PAUSE_SECONDS)
         await self._send_acks()
@@ -180,11 +184,13 @@ class NotificationLoop:
         come back with what the backend knows by then, such as a new chat, and get another try.
         """
         now = self._clock()
-        failed_chats = {self._chat_of(held) for held in self._held.values() if held.has_failed}
+        failed_chats = {
+            held.notification.chat_id for held in self._held.values() if held.has_failed
+        }
         leased = {
             id_: held
             for id_, held in self._held.items()
-            if now < held.leased_until and self._chat_of(held) not in failed_chats
+            if now < held.leased_until and held.notification.chat_id not in failed_chats
         }
         end_soon = {
             id_
@@ -287,18 +293,33 @@ class NotificationLoop:
                 )
                 del self._held[id_]
 
-    async def _send_in_order(self, chat_id: str) -> None:
-        """Send what is held for one recipient, up to the first that can't be sent now."""
+    def _start_sender(self, chat_id: str, senders: asyncio.TaskGroup) -> None:
+        """Start the sender of a chat, unless the chat has one now."""
+        if chat_id not in self._sending_to:
+            self._sending_to.add(chat_id)
+            senders.create_task(self._send_in_order(chat_id, senders))
+
+    async def _send_in_order(self, chat_id: str, senders: asyncio.TaskGroup) -> None:
+        """Send what is held for one chat, up to the first that can't be sent now.
+
+        If the chat has a new id, move its link instead, and leave the rest to the new chat.
+        """
         try:
             while (held := self._next_for(chat_id)) and not self._stopping.is_set():
                 try:
-                    result = await self._send(held, chat_id)
+                    if chat_id in self._migrated:
+                        await self._keep_trying(held, partial(self._move_link, chat_id, senders))
+                        continue
+                    send = partial(self._send, held.notification, _message_of(held.notification))
+                    result = await self._keep_trying(held, send)
+                except TelegramMigrateToChat as error:
+                    # The next turn of the loop starts this sender again, and it moves the link.
+                    self._migrated.add(chat_id, str(error.migrate_to_chat_id))
+                    return
                 except Exception as error:
                     _log_failure("A Notification wasn't sent", error, held.notification)
                     # Without the lease, it gets another try as soon as the bot has one again.
                     held.has_failed = self._may_send(held, chat_id)
-                    return
-                if result is None:
                     return
                 id_ = held.notification.id
                 self._held.pop(id_.root, None)
@@ -306,17 +327,17 @@ class NotificationLoop:
         finally:
             self._sending_to.remove(chat_id)
 
-    def _chat_of(self, held: _Held) -> str:
-        """Give the chat that a Notification goes to now."""
-        chat_id = held.notification.chat_id
-        return self._new_chats.get(chat_id, chat_id)
-
     def _next_for(self, chat_id: str) -> _Held | None:
-        """Give the oldest Notification for a chat, or `None` if it has to come back first."""
+        """Give the oldest Notification for a chat, or `None` if it has to wait.
+
+        It waits for its lease, and for an older one that the move of a link brings to this chat.
+        """
         for held in self._held.values():
-            if self._chat_of(held) == chat_id:
+            if held.notification.chat_id == chat_id:
                 can_go = not held.has_failed and self._may_send(held, chat_id)
                 return held if can_go else None
+            if self._migrated.holds_up(held.notification.chat_id, chat_id):
+                return None
         return None
 
     def _may_send(self, held: _Held, chat_id: str) -> bool:
@@ -324,45 +345,22 @@ class NotificationLoop:
 
         One that comes back can name another chat. That chat's own sender then sends it.
         """
-        return self._chat_of(held) == chat_id and self._clock() < held.leased_until
+        return held.notification.chat_id == chat_id and self._clock() < held.leased_until
 
-    async def _send(self, held: _Held, chat_id: str) -> Result | None:
-        """Send one Notification, and send it again while Telegram can't take it.
+    async def _keep_trying[T](self, held: _Held, attempt: Callable[[], Awaitable[T]]) -> T:
+        """Send a Notification or move its link, again and again while that can succeed later.
 
-        Raise the last error when the bot may not send it any more or the loop stops. Give `None`
-        if that happens without an error, or if the chat has a new id. The next turn of the loop
-        starts the sender of the new chat.
+        Raise the last error when the bot may not send the Notification any more or the loop stops.
         """
-        text = _message_of(held.notification)
+        chat_id = held.notification.chat_id
         pause = _FIRST_PAUSE_SECONDS
         next_log = self._clock() + _LEASE_SECONDS
         while True:
             try:
-                if held.notification.chat_id != chat_id:
-                    await self._move_link(held.notification.chat_id, chat_id)
-                    if self._stopping.is_set() or not self._may_send(held, chat_id):
-                        return None
-                await self._bot.send_message(chat_id, text, request_timeout=SEND_SECONDS)
-            except TelegramMigrateToChat as error:
-                self._new_chats[chat_id] = str(error.migrate_to_chat_id)
-                return None
-            except _REFUSED:
-                logger.warning(
-                    "Telegram refuses a Notification for good",
-                    exc_info=True,
-                    extra={"notification_type": held.notification.type},
-                )
-                return Result.unreachable
+                return await attempt()
             except (*_CAN_SUCCEED_LATER, BackendError) as error:
                 if isinstance(error, BackendError) and not error.is_unconfirmed:
                     raise
-                if isinstance(error, ClientDecodeError) and was_accepted(error):
-                    logger.warning(
-                        "Telegram took a Notification, but the bot can't read its answer",
-                        exc_info=True,
-                        extra={"notification_type": held.notification.type},
-                    )
-                    return Result.delivered
                 if isinstance(error, TelegramRetryAfter):
                     wait: float = error.retry_after
                 else:
@@ -373,24 +371,38 @@ class NotificationLoop:
                 if self._clock() >= next_log:
                     _log_failure("A Notification still isn't sent", error, held.notification)
                     next_log = self._clock() + _LEASE_SECONDS
-            else:
-                return Result.delivered
 
-    async def _move_link(self, old_chat_id: str, new_chat_id: str) -> None:
+    async def _send(self, notification: LeasedNotification, text: str) -> Result:
+        """Send one Notification once, and say how that ended. Raise if Telegram didn't take it."""
+        try:
+            await self._bot.send_message(notification.chat_id, text, request_timeout=SEND_SECONDS)
+        except _REFUSED:
+            logger.warning(
+                "Telegram refuses a Notification for good",
+                exc_info=True,
+                extra={"notification_type": notification.type},
+            )
+            return Result.unreachable
+        except ClientDecodeError as error:
+            if not was_accepted(error):
+                raise
+            logger.warning(
+                "Telegram took a Notification, but the bot can't read its answer",
+                exc_info=True,
+                extra={"notification_type": notification.type},
+            )
+        return Result.delivered
+
+    async def _move_link(self, old_chat_id: str, senders: asyncio.TaskGroup) -> None:
         """Move the link of a chat, and all that the bot holds for it. A stop ends the call."""
-        if old_chat_id not in self._move_keys:
-            self._move_keys[old_chat_id] = str(self._new_uuid())
-        key = self._move_keys[old_chat_id]
-        await self._until_stopped(
-            move_link(self._backend, old_chat_id, new_chat_id, idempotency_key=key)
-        )
-        if self._stopping.is_set():
+        new_chat_id = await self._until_stopped(self._migrated.move_link(old_chat_id))
+        if new_chat_id is None:
             return
-        del self._move_keys[old_chat_id]
         # The backend did the same to its own.
         for held in self._held.values():
             if held.notification.chat_id == old_chat_id:
                 held.notification = replace(held.notification, chat_id=new_chat_id)
+        self._start_sender(new_chat_id, senders)
 
     async def _pause(self, seconds: float) -> bool:
         """Wait, and say if the loop still runs. A stop ends the wait."""

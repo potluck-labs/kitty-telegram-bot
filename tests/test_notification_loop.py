@@ -20,7 +20,7 @@ from aiogram.exceptions import (
 from aiogram.methods import GetUpdates, SendMessage
 from aiogram.types import Update
 
-from kitty_bot.backend import BackendError
+from kitty_bot.backend import BackendError, failure
 from kitty_bot.error_tracker import start_error_tracker
 from kitty_bot.notification_loop import NotificationLoop
 from tests.harness.backend import (
@@ -668,6 +668,102 @@ async def test_a_move_that_the_backend_refuses_is_tried_again_when_the_notificat
     assert moves(backend) == [move_to_new_chat(1)] * 2
     assert [chat for chat, _ in sent(telegram)] == [CHAT_ID, NEW_CHAT_ID, NEW_CHAT_ID]
     assert backend.acks == [(first["id"], "delivered"), (second["id"], "delivered")]
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        # Such as a new chat that already has a link of its own.
+        pytest.param(BackendError("the backend failed", is_server_error=True), id="unconfirmed"),
+        pytest.param(failure(problem(401, "invalid_api_key")), id="refused"),
+    ],
+)
+async def test_a_move_that_never_works_holds_up_the_new_chat_for_one_lease_only(
+    refusal: BackendError,
+    bot: Bot,
+    telegram: FakeTelegram,
+    backend: FakeBackend,
+    hand_time: TimeByHand,
+) -> None:
+    to_old = member_joined("Ben", chat=CHAT_ID)
+    to_new = [member_joined(name, chat=NEW_CHAT_ID) for name in ("Cara", "Dora")]
+    backend.queue_notifications(to_old, *to_new)
+    telegram.fail_sends(CHAT_ID, MIGRATED)
+    backend.fail_migrations(*[refusal] * 1000)
+
+    async with running_loop(bot, backend, hand_time):
+        # The first try is 2 seconds after the start.
+        await let_pass(hand_time, LEASE_SECONDS)
+        assert sent(telegram) == [(CHAT_ID, "Ben joined Flat 3B")]
+        await let_pass(hand_time, 2)
+        assert sent(telegram)[1:] == [
+            (NEW_CHAT_ID, "Cara joined Flat 3B"),
+            (NEW_CHAT_ID, "Dora joined Flat 3B"),
+        ]
+        tries = len(moves(backend))
+
+        later = member_joined("Emil", chat=NEW_CHAT_ID)
+        backend.queue_notifications(later)
+        await hand_time.move(2)
+        assert sent(telegram)[3:] == [(NEW_CHAT_ID, "Emil joined Flat 3B")]
+        await let_pass(hand_time, 2 * LEASE_SECONDS)
+
+    assert len(moves(backend)) > tries
+    assert moves(backend) == [move_to_new_chat(1)] * len(moves(backend))
+    assert len(sent(telegram)) == 4
+    assert backend.acks == [(item["id"], "delivered") for item in (*to_new, later)]
+
+
+async def test_a_newer_one_that_names_the_new_chat_waits_during_a_short_outage(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, hand_time: TimeByHand
+) -> None:
+    older, newer = member_joined("Ben", chat=CHAT_ID), member_joined("Cara", chat=NEW_CHAT_ID)
+    backend.queue_notifications(older, newer)
+    telegram.fail_sends(CHAT_ID, MIGRATED)
+    # The pauses are 1, 2, 4, 8, 16, and then 30 seconds, so the last try is after 241.
+    backend.fail_migrations(*no_answers(12))
+
+    async with running_loop(bot, backend, hand_time):
+        await let_pass(hand_time, 240)
+        assert sent(telegram) == [(CHAT_ID, "Ben joined Flat 3B")]
+        await let_pass(hand_time, 4)
+
+    assert moves(backend) == [move_to_new_chat(1)] * 13
+    assert sent(telegram)[1:] == [
+        (NEW_CHAT_ID, "Ben joined Flat 3B"),
+        (NEW_CHAT_ID, "Cara joined Flat 3B"),
+    ]
+    assert backend.acks == [(older["id"], "delivered"), (newer["id"], "delivered")]
+
+
+async def test_a_move_that_works_late_brings_the_older_ones_to_the_sender_of_the_new_chat(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, hand_time: TimeByHand
+) -> None:
+    to_old = [member_joined(name, chat=CHAT_ID) for name in ("Ben", "Cara")]
+    to_new = [member_joined(name, chat=NEW_CHAT_ID) for name in ("Dora", "Emil")]
+    backend.queue_notifications(*to_old, *to_new)
+    telegram.fail_sends(CHAT_ID, MIGRATED)
+    # The last try is 331 seconds after the first one.
+    backend.fail_migrations(*no_answers(15))
+    # Telegram asks the sender of the new chat to wait until after that.
+    telegram.fail_sends(NEW_CHAT_ID, too_fast(60))
+
+    async with running_loop(bot, backend, hand_time):
+        await let_pass(hand_time, LEASE_SECONDS + 2)
+        first_try = [(CHAT_ID, "Ben joined Flat 3B"), (NEW_CHAT_ID, "Dora joined Flat 3B")]
+        assert sent(telegram) == first_try
+        await let_pass(hand_time, 58)
+        assert moves(backend) == [move_to_new_chat(1)] * 16
+        assert sent(telegram) == first_try
+        await let_pass(hand_time, 2)
+
+    assert sent(telegram)[2:] == [
+        (NEW_CHAT_ID, "Dora joined Flat 3B"),
+        (NEW_CHAT_ID, "Ben joined Flat 3B"),
+        (NEW_CHAT_ID, "Cara joined Flat 3B"),
+        (NEW_CHAT_ID, "Emil joined Flat 3B"),
+    ]
+    assert backend.acks == [(item["id"], "delivered") for item in (to_new[0], *to_old, to_new[1])]
 
 
 async def test_a_notification_whose_lease_runs_out_during_a_move_goes_out_when_it_comes_back(
