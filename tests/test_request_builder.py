@@ -12,6 +12,7 @@ from kitty_bot.channel_api.models import (
     DirectoryGroup,
     DirectoryMember,
     Id,
+    Transaction,
 )
 from kitty_bot.drafts import (
     ExpenseDraft,
@@ -30,6 +31,15 @@ from kitty_bot.request_builder import (
     build_loan,
     build_settlement,
     build_transfer,
+    move_to_account,
+)
+from tests.harness.backend import (
+    FLAT_GROUP_ID,
+    category,
+    flat_member_id,
+    loan,
+    settlement,
+    shared_expense,
 )
 
 HAPPENED_AT = datetime(2026, 11, 20, 17, 30, tzinfo=UTC)
@@ -332,3 +342,84 @@ def test_a_settle_draft_becomes_a_request(
         "happened_at": "2026-11-20T17:30:00Z",
         "origin_chat_id": "-1001234567890",
     }
+
+
+ANA_ID, BEN_ID, CARA_ID = (flat_member_id(name) for name in ("Ana", "Ben", "Cara"))
+LUNCH = shared_expense("Eating out", {"Ana": 1500, "Ben": 1500}, payer="Ben", merchant="Lidl")
+LUNCH_FIELDS = {
+    "kind": "expense",
+    "amount": 3000,
+    "group_id": FLAT_GROUP_ID,
+    "category_id": category("Eating out")["id"],
+    "payer_member_id": BEN_ID,
+    "merchant": "Lidl",
+    "account_id": CASH_ID,
+}
+EQUAL_SPLIT = {"kind": "equal", "member_ids": [ANA_ID, BEN_ID]}
+EXACT_SPLIT = {
+    "kind": "exact",
+    "shares": [{"member_id": ANA_ID, "amount": 1000}, {"member_id": BEN_ID, "amount": 2000}],
+}
+PERCENT_SPLIT = {
+    "kind": "percent",
+    "shares": [
+        {"member_id": ANA_ID, "percent": 33.34},
+        {"member_id": BEN_ID, "percent": 33.33},
+        {"member_id": CARA_ID, "percent": 33.33},
+    ],
+}
+
+
+@pytest.mark.parametrize(
+    ("item", "body"),
+    [
+        pytest.param(
+            LUNCH | {"split": EQUAL_SPLIT}, LUNCH_FIELDS | {"split": EQUAL_SPLIT}, id="equal Split"
+        ),
+        pytest.param(
+            LUNCH | {"split": EXACT_SPLIT}, LUNCH_FIELDS | {"split": EXACT_SPLIT}, id="exact Split"
+        ),
+        pytest.param(
+            LUNCH | {"split": PERCENT_SPLIT},
+            LUNCH_FIELDS | {"split": PERCENT_SPLIT},
+            id="percent Split",
+        ),
+        pytest.param(
+            LUNCH | {"split": EQUAL_SPLIT, "note": "with dessert"},
+            LUNCH_FIELDS | {"split": EQUAL_SPLIT, "note": "with dessert"},
+            id="Expense with a Note",
+        ),
+        pytest.param(
+            loan("Ana", "Ben", note="for the trip"),
+            {
+                "kind": "loan",
+                "amount": 5000,
+                "group_id": FLAT_GROUP_ID,
+                "lender_member_id": ANA_ID,
+                "borrower_member_id": BEN_ID,
+                "account_id": CASH_ID,
+                "note": "for the trip",
+            },
+            id="Loan",
+        ),
+        pytest.param(
+            settlement("Ben", "Ana", balance="loan"),
+            {
+                "kind": "settlement",
+                "amount": 5000,
+                "group_id": FLAT_GROUP_ID,
+                "payer_member_id": BEN_ID,
+                "payee_member_id": ANA_ID,
+                "balance": "loan",
+                "account_id": CASH_ID,
+            },
+            id="Settlement",
+        ),
+    ],
+)
+def test_moving_a_transaction_to_an_account_keeps_every_other_field(
+    item: dict[str, object], body: dict[str, object]
+) -> None:
+    request = move_to_account(Transaction.model_validate(item), Id(UUID(CASH_ID)))
+
+    assert request.model_dump(mode="json", exclude_none=True) == body

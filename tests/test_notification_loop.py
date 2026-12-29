@@ -46,7 +46,7 @@ from tests.harness.backend import (
 from tests.harness.error_tracker import EU_DSN, FakeSentry
 from tests.harness.logs import LogOutput
 from tests.harness.private_values import ZELDAS_VALUES, assert_holds_no_private_value
-from tests.harness.receipts import receipt_buttons
+from tests.harness.receipts import SHORT_ID, receipt_buttons
 from tests.harness.running import running_bot, running_loop
 from tests.harness.telegram import FakeTelegram, buttons
 from tests.harness.time import TimeByHand, let_the_bot_act
@@ -264,7 +264,9 @@ async def test_untracked_money_added_goes_to_the_payer(
             " The money came from your Untracked money. Your Share is €15.00.",
         )
     ]
-    assert buttons_of_messages(telegram) == [receipt_buttons()]
+    assert buttons_of_messages(telegram) == [
+        [("Pick an Account", f"tx:pick:{SHORT_ID}:1"), *receipt_buttons()]
+    ]
     assert backend.acks == [(to_ben["id"], "delivered")]
 
 

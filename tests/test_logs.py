@@ -84,6 +84,7 @@ from tests.harness.private_values import (
     fail_to_connect,
     private_values_in,
 )
+from tests.harness.receipts import short_id_of
 from tests.harness.running import running_bot
 from tests.harness.telegram import FakeTelegram
 from tests.harness.time import TimeByHand, let_the_bot_act
@@ -593,6 +594,12 @@ TRANSACTION_PATH = f"/v1/transactions/{EXPENSE_OF_ZELDA['id']}"
 DELETE_DATA = "tx:delete:AYkKXayWd0u8zrMCCZqAXQ:1"
 YES_DATA = "tx:yes:AYkKXayWd0u8zrMCCZqAXQ:1"
 EDIT_DATA = "tx:edit:AYkKXayWd0u8zrMCCZqAXQ:1"
+PICK_DATA = "tx:pick:AYkKXayWd0u8zrMCCZqAXQ:1"
+# The same Expense while its money is still Untracked money, and the button of her other Account.
+UNTRACKED_EXPENSE = EXPENSE_OF_ZELDA | {
+    "my_account": transfer(untracked_money(0), SOCK)["my_account"]
+}
+TIN_DATA = f"a:AYkKXayWd0u8zrMCCZqAXQ:{short_id_of(TIN)}:1"
 LOAN_TO_ZELDA = loan(
     "Bramantius",
     "Zeldamina",
@@ -707,6 +714,8 @@ class Flow(NamedTuple):
     crashes: int
     # What the backend says about the chat.
     chat: httpx.Response = problem(404, "chat_not_linked")
+    # The Transaction that the backend gives.
+    read: dict[str, object] = EXPENSE_OF_ZELDA
 
 
 FLOWS = {
@@ -854,6 +863,17 @@ FLOWS = {
         crashes=2,
         chat=LINKED_TO_MILL,
     ),
+    "an Account is picked": Flow(
+        [tap(data, ZELDA_QUILL) for data in (PICK_DATA, TIN_DATA)],
+        ["getTransaction", "getDirectory", "getTransaction", "replaceTransaction"],
+        [
+            "Pick an Account:\n\nExpense €83,914.27 for Knoblauch at Quarkhaus from Untracked",
+            "Expense €83,914.27 for Knoblauch at Quarkhaus from Keksdose",
+        ],
+        OF_ZELDA | {"Group", "Placeholder Member"},
+        crashes=2,
+        read=UNTRACKED_EXPENSE,
+    ),
     "a Group loses its chat": Flow(
         [in_group_chat(UNLINK_IN_CHAT), in_private(COMMANDS["/group unlink"].text)],
         [
@@ -972,6 +992,7 @@ async def test_no_log_line_about_a_group_holds_a_private_value(
 ) -> None:
     start_error_tracker(EU_DSN, sentry)
     groups_api.get(WITH_CHAT_ID).mock(return_value=flow.chat)
+    groups_api.get(TRANSACTION_PATH).mock(return_value=read_transaction(flow.read))
     telegram.answer(AnswerCallbackQuery, True)
     telegram.answer(EditMessageText, True)
 
@@ -1013,6 +1034,7 @@ async def test_a_crash_about_a_group_leaves_private_values_out_of_the_logs_and_t
 ) -> None:
     start_error_tracker(EU_DSN, sentry)
     groups_api.get(WITH_CHAT_ID).mock(return_value=flow.chat)
+    groups_api.get(TRANSACTION_PATH).mock(return_value=read_transaction(flow.read))
     # In the chat itself, only a `/group unlink` that fails gets a reply.
     groups_api.delete(WITH_CHAT_ID).mock(
         side_effect=[problem(404, "chat_not_linked", detail="no: Tulpenplatz"), UNLINKED_CHAT]
