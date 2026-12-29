@@ -20,7 +20,6 @@ from aiogram.types import Message, User
 from aiogram.utils.formatting import sizeof
 
 from kitty_bot.backend import BackendClient, BackendError
-from kitty_bot.button_presses import NOT_FOUND, NOT_PERMITTED
 from kitty_bot.channel_api.models import Id, Transaction
 from kitty_bot.command_call import CommandCall, Reply
 from kitty_bot.command_list import (
@@ -47,6 +46,7 @@ from kitty_bot.receipt_messages import ReceiptMessage, topic_of
 from kitty_bot.receipts import write_receipt
 from kitty_bot.recording import ReadyRequest, explain_refusal, say_where_to_check
 from kitty_bot.transaction_buttons import receipt_buttons
+from kitty_bot.transaction_taps import NOT_FOUND, NOT_PERMITTED
 from kitty_bot.utf16 import MOST_MESSAGE_UNITS
 
 logger = logging.getLogger(__name__)

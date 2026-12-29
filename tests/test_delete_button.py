@@ -185,7 +185,7 @@ async def test_the_receipt_that_a_command_sends_has_a_delete_button(
     assert buttons(receipt) == receipt_buttons(kind=str(case.item["kind"]))
 
 
-async def press(
+async def tap_button(
     data: str,
     bot: Bot,
     backend: BackendClient,
@@ -217,12 +217,12 @@ def changed_text(telegram: FakeTelegram, chat: dict[str, Any] = PRIVATE) -> str:
 
 
 @EVERY_KIND
-async def test_a_press_on_delete_asks_first(
+async def test_a_tap_on_delete_asks_first(
     case: Case, bot: Bot, telegram: FakeTelegram, backend: FakeBackend
 ) -> None:
     backend.answer_read(read_transaction(case.item))
 
-    await press(DELETE, bot, backend, case.chat)
+    await tap_button(DELETE, bot, backend, case.chat)
 
     assert backend.calls == ["getTransaction"]
     question = changed(telegram, case.chat)
@@ -231,12 +231,12 @@ async def test_a_press_on_delete_asks_first(
 
 
 @EVERY_KIND
-async def test_a_press_on_yes_deletes_the_transaction_and_says_what_it_was(
+async def test_a_tap_on_yes_deletes_the_transaction_and_says_what_it_was(
     case: Case, bot: Bot, telegram: FakeTelegram, backend: FakeBackend
 ) -> None:
     backend.answer_read(read_transaction(case.item))
 
-    await press(YES, bot, backend, case.chat)
+    await tap_button(YES, bot, backend, case.chat)
 
     assert backend.calls == ["getTransaction", "deleteTransaction"]
     assert backend.writes == [
@@ -248,12 +248,12 @@ async def test_a_press_on_yes_deletes_the_transaction_and_says_what_it_was(
 
 
 @EVERY_KIND
-async def test_a_press_on_no_brings_the_receipt_back(
+async def test_a_tap_on_no_brings_the_receipt_back(
     case: Case, bot: Bot, telegram: FakeTelegram, backend: FakeBackend
 ) -> None:
     backend.answer_read(read_transaction(case.item))
 
-    await press(NO, bot, backend, case.chat)
+    await tap_button(NO, bot, backend, case.chat)
 
     assert backend.calls == ["getTransaction"]
     receipt = changed(telegram, case.chat)
@@ -286,7 +286,7 @@ FAILED = "Something went wrong on our side. Please tap the button again shortly.
 
 
 def popup(telegram: FakeTelegram) -> str:
-    """The text of the one thing that the bot did: a popup that only the presser sees."""
+    """The text of the one thing that the bot did: a popup that only the person who tapped sees."""
     [answer] = telegram.calls
     assert isinstance(answer, AnswerCallbackQuery)
     assert answer.callback_query_id == "99"
@@ -317,7 +317,7 @@ def popup(telegram: FakeTelegram) -> str:
         ),
     ],
 )
-async def test_a_presser_who_may_not_change_it_gets_only_a_popup(
+async def test_someone_who_may_not_change_it_gets_only_a_popup(
     found: httpx.Response,
     text: str,
     data: str,
@@ -329,7 +329,7 @@ async def test_a_presser_who_may_not_change_it_gets_only_a_popup(
 ) -> None:
     backend.answer_read(found)
 
-    await press(data, bot, backend, chat)
+    await tap_button(data, bot, backend, chat)
 
     assert popup(telegram) == text
     assert backend.calls == ["getTransaction"]
@@ -362,7 +362,7 @@ async def test_a_refused_delete_gives_only_a_popup(
     backend.answer_read(read_transaction(GROCERIES))
     backend.refuse_transaction_deletion(refusal)
 
-    await press(YES, bot, backend, chat)
+    await tap_button(YES, bot, backend, chat)
 
     assert popup(telegram) == text
     assert backend.calls == ["getTransaction", "deleteTransaction"]
@@ -374,12 +374,12 @@ DELETED = read_transaction(GROCERIES | {"deleted_at": "2025-11-24T17:00:00Z"})
 
 @EVERY_BUTTON
 @pytest.mark.parametrize("can_change", [True, False])
-async def test_a_press_on_a_deleted_transaction_says_that_it_is_deleted(
+async def test_a_tap_on_a_deleted_transaction_says_that_it_is_deleted(
     can_change: bool, data: str, bot: Bot, telegram: FakeTelegram, backend: FakeBackend
 ) -> None:
     backend.answer_read(read_transaction(DELETED.json() | {"can_change": can_change}))
 
-    await press(data, bot, backend, TELEGRAM_GROUP)
+    await tap_button(data, bot, backend, TELEGRAM_GROUP)
 
     assert backend.calls == ["getTransaction"]
     deleted = changed(telegram, TELEGRAM_GROUP)
@@ -393,7 +393,7 @@ async def test_a_yes_that_comes_after_the_yes_of_someone_else_says_that_it_is_de
     backend.answer_read(read_transaction(GROCERIES))
     backend.refuse_transaction_deletion(problem(409, "transaction_deleted"))
 
-    await press(YES, bot, backend, TELEGRAM_GROUP)
+    await tap_button(YES, bot, backend, TELEGRAM_GROUP)
 
     deleted = changed(telegram, TELEGRAM_GROUP)
     assert deleted.text == f"Deleted: {GROCERIES_IN_GROUP}"
@@ -411,12 +411,12 @@ CHANGED_GROCERIES = (
 
 
 @EVERY_BUTTON
-async def test_a_press_on_an_old_receipt_shows_the_current_one(
+async def test_a_tap_on_an_old_receipt_shows_the_current_one(
     data: str, bot: Bot, telegram: FakeTelegram, backend: FakeBackend
 ) -> None:
     backend.answer_read(SECOND_REVISION)
 
-    await press(data, bot, backend, TELEGRAM_GROUP)
+    await tap_button(data, bot, backend, TELEGRAM_GROUP)
 
     assert backend.calls == ["getTransaction"]
     current = changed(telegram, TELEGRAM_GROUP)
@@ -430,7 +430,7 @@ async def test_a_yes_just_after_an_edit_deletes_nothing_and_shows_the_current_re
     backend.answer_read(read_transaction(GROCERIES), SECOND_REVISION)
     backend.refuse_transaction_deletion(problem(412, "revision_conflict", current_revision=2))
 
-    await press(YES, bot, backend, TELEGRAM_GROUP)
+    await tap_button(YES, bot, backend, TELEGRAM_GROUP)
 
     assert backend.calls == ["getTransaction", "deleteTransaction", "getTransaction"]
     current = changed(telegram, TELEGRAM_GROUP)
@@ -447,14 +447,14 @@ async def test_a_yes_just_after_an_edit_that_took_the_rights_away_gives_only_a_p
     )
     backend.refuse_transaction_deletion(problem(412, "revision_conflict", current_revision=2))
 
-    await press(YES, bot, backend, TELEGRAM_GROUP)
+    await tap_button(YES, bot, backend, TELEGRAM_GROUP)
 
     assert popup(telegram) == NOT_PERMITTED
 
 
 @BOTH_CHATS
 @EVERY_BUTTON
-async def test_a_press_without_an_answer_of_the_backend_asks_for_another_one(
+async def test_a_tap_without_an_answer_of_the_backend_asks_for_another_one(
     data: str,
     chat: dict[str, Any],
     bot: Bot,
@@ -464,49 +464,49 @@ async def test_a_press_without_an_answer_of_the_backend_asks_for_another_one(
 ) -> None:
     backend.stop_answering()
 
-    await press(data, bot, backend, chat)
+    await tap_button(data, bot, backend, chat)
 
     assert popup(telegram) == FAILED
-    assert logs.messages("WARNING") == ["A press on a button failed"]
+    assert logs.messages("WARNING") == ["A tap on a button failed"]
 
 
-async def test_a_delete_that_may_have_worked_asks_for_another_press(
+async def test_a_delete_that_may_have_worked_asks_for_another_tap(
     bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
 ) -> None:
     backend.answer_read(read_transaction(GROCERIES))
     backend.refuse_transaction_deletion(problem(409, "request_in_progress"))
 
-    await press(YES, bot, backend)
+    await tap_button(YES, bot, backend)
 
-    # The next press reads the Transaction again, so it finds out.
+    # The next tap reads the Transaction again, so it finds out.
     assert popup(telegram) == FAILED
-    assert logs.messages("WARNING") == ["A press on a button failed"]
+    assert logs.messages("WARNING") == ["A tap on a button failed"]
     assert logs.lines()[0]["backend_code"] == "request_in_progress"
 
 
-async def test_the_rights_of_the_one_who_presses_yes_count_and_not_of_the_one_who_pressed_delete(
+async def test_the_rights_of_the_one_who_taps_yes_count_and_not_of_the_one_who_tapped_delete(
     bot: Bot, telegram: FakeTelegram, backend: FakeBackend
 ) -> None:
     backend.answer_read(read_transaction(GROCERIES), user="5550001")
     backend.answer_read(read_transaction(GROCERIES | {"can_change": False}), user="5550002")
-    await press(DELETE, bot, backend, TELEGRAM_GROUP, ANA)
+    await tap_button(DELETE, bot, backend, TELEGRAM_GROUP, ANA)
     assert buttons(changed(telegram, TELEGRAM_GROUP))[0] == ("Yes", YES)
     telegram.calls.clear()
 
-    await press(YES, bot, backend, TELEGRAM_GROUP, BEN)
+    await tap_button(YES, bot, backend, TELEGRAM_GROUP, BEN)
 
     assert popup(telegram) == NOT_PERMITTED
     assert backend.writes == []
 
 
-async def test_someone_else_than_the_one_who_pressed_delete_can_press_yes(
+async def test_someone_else_than_the_one_who_tapped_delete_can_tap_yes(
     bot: Bot, telegram: FakeTelegram, backend: FakeBackend
 ) -> None:
     backend.answer_read(read_transaction(GROCERIES))
-    await press(DELETE, bot, backend, TELEGRAM_GROUP, ANA)
+    await tap_button(DELETE, bot, backend, TELEGRAM_GROUP, ANA)
     telegram.calls.clear()
 
-    await press(YES, bot, backend, TELEGRAM_GROUP, BEN)
+    await tap_button(YES, bot, backend, TELEGRAM_GROUP, BEN)
 
     assert [write.actor_id for write in backend.writes] == ["5550002"]
     assert changed_text(telegram, TELEGRAM_GROUP) == f"Deleted: {GROCERIES_IN_GROUP}"
@@ -522,11 +522,11 @@ async def test_a_second_tap_on_yes_does_nothing_more(
     bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
 ) -> None:
     backend.answer_read(read_transaction(GROCERIES), DELETED)
-    await press(YES, bot, backend, TELEGRAM_GROUP)
+    await tap_button(YES, bot, backend, TELEGRAM_GROUP)
     telegram.calls.clear()
     telegram.refuse(EditMessageText, NOT_MODIFIED)
 
-    await press(YES, bot, backend, TELEGRAM_GROUP)
+    await tap_button(YES, bot, backend, TELEGRAM_GROUP)
 
     # The change asks for what the message shows already, so there is no new message.
     assert changed_text(telegram, TELEGRAM_GROUP) == f"Deleted: {GROCERIES_IN_GROUP}"
@@ -541,7 +541,7 @@ async def test_a_second_tap_on_another_button_does_nothing_more(
     backend.answer_read(read_transaction(GROCERIES))
     telegram.refuse(EditMessageText, NOT_MODIFIED)
 
-    await press(data, bot, backend)
+    await tap_button(data, bot, backend)
 
     changed(telegram)
     assert logs.getvalue() == ""
@@ -577,7 +577,7 @@ async def test_a_message_that_telegram_cannot_change_any_more_gets_a_new_one(
     backend.answer_read(read_transaction(GROCERIES))
     telegram.refuse(EditMessageText, "Bad Request: message can't be edited")
 
-    await press(data, bot, backend, chat)
+    await tap_button(data, bot, backend, chat)
 
     assert len(telegram.calls) == 3
     message = new_message(telegram, chat)
@@ -591,7 +591,7 @@ async def test_a_deleted_transaction_says_so_after_the_wait_that_telegram_asks_f
     backend.answer_read(read_transaction(GROCERIES))
     telegram.fail_next(EditMessageText, rate_limited(5))
 
-    await press(YES, bot, backend, TELEGRAM_GROUP, time=time)
+    await tap_button(YES, bot, backend, TELEGRAM_GROUP, time=time)
 
     assert time.now == 5
     del telegram.calls[1]
@@ -603,24 +603,24 @@ async def test_another_tap_says_that_it_is_deleted_if_telegram_asked_for_a_long_
 ) -> None:
     backend.answer_read(read_transaction(GROCERIES), DELETED)
     telegram.fail_next(EditMessageText, rate_limited(3600))
-    await press(YES, bot, backend, TELEGRAM_GROUP, time=time)
+    await tap_button(YES, bot, backend, TELEGRAM_GROUP, time=time)
     assert time.now == 0
     assert logs.messages("WARNING") == ["Telegram made the bot wait too long to send a message"]
     telegram.calls.clear()
 
-    await press(NO, bot, backend, TELEGRAM_GROUP, time=time)
+    await tap_button(NO, bot, backend, TELEGRAM_GROUP, time=time)
 
     assert changed_text(telegram, TELEGRAM_GROUP) == f"Deleted: {GROCERIES_IN_GROUP}"
 
 
 @EVERY_BUTTON
-async def test_a_press_in_a_chat_that_is_no_longer_linked_works(
+async def test_a_tap_in_a_chat_that_is_no_longer_linked_works(
     data: str, bot: Bot, telegram: FakeTelegram, backend: FakeBackend
 ) -> None:
     backend.answer_chat(problem(404, "chat_not_linked"))
     backend.answer_read(read_transaction(GROCERIES))
 
-    await press(data, bot, backend, TELEGRAM_GROUP)
+    await tap_button(data, bot, backend, TELEGRAM_GROUP)
 
     assert "getChat" not in backend.calls
     assert GROCERIES_IN_GROUP in changed_text(telegram, TELEGRAM_GROUP)
@@ -637,7 +637,7 @@ async def test_a_receipt_from_before_the_supergroup_changes_with_the_old_chat_id
 ) -> None:
     backend.answer_read(read_transaction(GROCERIES))
 
-    await press(data, bot, backend, OLD_CHAT)
+    await tap_button(data, bot, backend, OLD_CHAT)
 
     assert GROCERIES_IN_GROUP in changed_text(telegram, OLD_CHAT)
 
@@ -649,7 +649,7 @@ async def test_a_receipt_from_before_the_supergroup_that_cannot_change_goes_to_t
     telegram.refuse(EditMessageText, "Bad Request: message to edit not found")
     telegram.fail_sends(str(OLD_CHAT["id"]), upgraded(SendMessage(chat_id=1, text="x")))
 
-    await press(NO, bot, backend, OLD_CHAT)
+    await tap_button(NO, bot, backend, OLD_CHAT)
 
     assert [call.chat_id for call in telegram.calls if isinstance(call, SendMessage)] == [
         OLD_CHAT["id"],
@@ -668,7 +668,7 @@ async def test_a_change_that_telegram_refuses_because_of_the_supergroup_gets_a_n
     telegram.fail(EditMessageText, upgraded(EditMessageText(text="x")))
     telegram.fail_sends(str(OLD_CHAT["id"]), upgraded(SendMessage(chat_id=1, text="x")))
 
-    await press(NO, bot, backend, OLD_CHAT)
+    await tap_button(NO, bot, backend, OLD_CHAT)
 
     assert new_message(telegram, NEW_CHAT).text == GROCERIES_IN_GROUP
 
@@ -692,12 +692,12 @@ def upgraded(method: TelegramMethod[Any]) -> TelegramMigrateToChat:
     ],
     ids=["Expense", "Loan", "Settlement"],
 )
-async def test_a_message_in_a_group_chat_never_shows_the_account_of_the_presser(
+async def test_a_message_in_a_group_chat_never_shows_the_account_of_the_person_who_tapped(
     item: dict[str, object], data: str, bot: Bot, telegram: FakeTelegram, backend: FakeBackend
 ) -> None:
     backend.answer_read(read_transaction(item))
 
-    await press(data, bot, backend, TELEGRAM_GROUP, BEN)
+    await tap_button(data, bot, backend, TELEGRAM_GROUP, BEN)
 
     text = changed_text(telegram, TELEGRAM_GROUP)
     assert "Bank" not in text
@@ -707,13 +707,13 @@ async def test_a_message_in_a_group_chat_never_shows_the_account_of_the_presser(
 
 @EVERY_BUTTON
 @pytest.mark.parametrize("item", [income(CASH), transfer(CASH, BANK)], ids=["Income", "Transfer"])
-async def test_a_made_up_press_never_shows_an_account_in_a_group_chat(
+async def test_a_made_up_tap_never_shows_an_account_in_a_group_chat(
     item: dict[str, object], data: str, bot: Bot, telegram: FakeTelegram, backend: FakeBackend
 ) -> None:
     # No receipt of these kinds is ever in a group chat, but someone can make up the data.
     backend.answer_read(read_transaction(item))
 
-    await press(data, bot, backend, TELEGRAM_GROUP)
+    await tap_button(data, bot, backend, TELEGRAM_GROUP)
 
     assert popup(telegram) == NOT_FOUND
     assert backend.writes == []
@@ -726,7 +726,7 @@ async def test_the_question_about_a_long_receipt_still_fits_in_one_message(
     everyone = shared_expense("Groceries", {"Ana": 100} | dict.fromkeys(names, 100))
     backend.answer_read(read_transaction(everyone))
 
-    await press(DELETE, bot, backend, TELEGRAM_GROUP)
+    await tap_button(DELETE, bot, backend, TELEGRAM_GROUP)
 
     question = changed_text(telegram, TELEGRAM_GROUP)
     assert question.startswith("Delete this?\n\nExpense €151.00")
@@ -734,7 +734,7 @@ async def test_the_question_about_a_long_receipt_still_fits_in_one_message(
     assert sizeof(question) <= 4096
 
 
-async def test_a_press_on_a_message_that_telegram_no_longer_shows_the_bot_works(
+async def test_a_tap_on_a_message_that_telegram_no_longer_shows_the_bot_works(
     bot: Bot, telegram: FakeTelegram, backend: FakeBackend
 ) -> None:
     backend.answer_read(read_transaction(GROCERIES))
@@ -748,22 +748,22 @@ async def test_a_press_on_a_message_that_telegram_no_longer_shows_the_bot_works(
     assert changed_text(telegram, TELEGRAM_GROUP) == GROCERIES_IN_GROUP
 
 
-async def test_a_press_that_telegram_takes_no_answer_for_still_changes_the_message(
+async def test_a_tap_that_telegram_takes_no_answer_for_still_changes_the_message(
     bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
 ) -> None:
     backend.answer_read(read_transaction(GROCERIES))
     telegram.refuse(AnswerCallbackQuery, "Bad Request: query is too old")
 
-    await press(NO, bot, backend)
+    await tap_button(NO, bot, backend)
 
     changed(telegram)
     assert logs.messages("WARNING") == ["The bot couldn't answer a tap"]
 
 
 @EVERY_BUTTON
-async def test_a_press_by_someone_outside_the_allowlist_leaves_no_trace(
+async def test_a_tap_by_someone_outside_the_allowlist_leaves_no_trace(
     data: str, bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
 ) -> None:
-    await press(data, bot, backend, TELEGRAM_GROUP, CARA)
+    await tap_button(data, bot, backend, TELEGRAM_GROUP, CARA)
 
     assert_no_trace(telegram, backend, logs)

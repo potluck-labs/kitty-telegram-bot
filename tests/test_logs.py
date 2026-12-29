@@ -1283,7 +1283,7 @@ async def test_no_log_line_about_a_failed_call_holds_the_chat_id_of_its_path(
         ),
     ],
 )
-async def test_no_log_line_about_a_press_that_fails_holds_a_private_value(
+async def test_no_log_line_about_a_tap_that_fails_holds_a_private_value(
     operation: str,
     method: str,
     answer_to: Callable[[httpx.Request], httpx.Response],
@@ -1304,7 +1304,7 @@ async def test_no_log_line_about_a_press_that_fails_holds_a_private_value(
 
     check_request(operation, failing.calls.last.request)
     [line] = logs.lines()
-    assert (line["level"], line["message"]) == ("WARNING", "A press on a button failed")
+    assert (line["level"], line["message"]) == ("WARNING", "A tap on a button failed")
     assert [error["type"] for error in line["exception"]][:2] == (
         ["BackendError", cause] if cause else ["BackendError"]
     )

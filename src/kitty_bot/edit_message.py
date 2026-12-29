@@ -1,6 +1,6 @@
 """The message that the Edit button sends: a command to copy, and a reference on the last line.
 
-The bot stores nothing between the press and the reply. The reference says which revision a reply
+The bot stores nothing between the tap and the reply. The reference says which revision a reply
 edits, and which message has the receipt.
 """
 
