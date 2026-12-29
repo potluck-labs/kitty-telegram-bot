@@ -45,16 +45,14 @@ BUTTON_DATA = (
 def bot_acts_on(update: Update, commands: Iterable[Command]) -> bool:
     """Say if the bot does something with this update. It drops every other one (ADR 0008).
 
-    A ticket that adds a handler adds its updates here. A command needs nothing here
-    (see command_list.py).
+    A ticket that adds a handler adds its updates here, or in `skips_allowed_users` if the bot acts
+    on them whoever caused them. A command needs nothing here (see command_list.py).
     """
+    # These come first, because an anonymous admin sends some of them in the name of the chat.
+    if skips_allowed_users(update):
+        return True
     if update.callback_query is not None:
         return any(is_tap_with(data_type, update.callback_query) for data_type in BUTTON_DATA)
-    if update.my_chat_member is not None:
-        return is_removal(update.my_chat_member)
-    # An anonymous admin sends one of these in the name of the chat.
-    if update.message is not None and is_migration(update.message):
-        return True
     message = update.message or update.edited_message
     if message is not None and is_in_the_name_of_a_chat(message):
         return False
@@ -73,8 +71,8 @@ def bot_acts_on(update: Update, commands: Iterable[Command]) -> bool:
 def skips_allowed_users(update: Update) -> bool:
     """Say if the bot acts on this update whoever caused it, also outside `ALLOWED_USERS`.
 
-    A ticket that needs this adds its updates here. The bot must act on them for the chat, and
-    never for the person.
+    A ticket that needs this adds its updates here, and `bot_acts_on` lets them through too. The bot
+    must act on them for the chat, and never for the person.
     """
     # Anyone can remove the bot, and the link of the chat no longer works then.
     if update.my_chat_member is not None:
