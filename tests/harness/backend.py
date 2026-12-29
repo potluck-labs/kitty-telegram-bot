@@ -564,6 +564,8 @@ class Write(NamedTuple):
     member_id: str | None = None
     # The same for a chat.
     chat_id: str | None = None
+    # A Channel call names no actor.
+    is_channel_call: bool = False
 
 
 class FakeBackend:
@@ -1083,9 +1085,11 @@ class FakeBackend:
         if self._link_error is not None:
             raise self._link_error
 
-    async def unlink_chat(self, actor: Actor, chat_id: str, *, idempotency_key: str) -> None:
+    async def unlink_chat(self, actor: Actor | None, chat_id: str, *, idempotency_key: str) -> None:
         self.calls.append("unlinkChat")
-        self.writes.append(Write(None, idempotency_key, chat_id=chat_id))
+        self.writes.append(
+            Write(None, idempotency_key, chat_id=chat_id, is_channel_call=actor is None)
+        )
         if self._unlink_error is not None:
             raise self._unlink_error
 

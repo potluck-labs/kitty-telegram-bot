@@ -142,7 +142,12 @@ async def test_polling_asks_for_each_kind_of_update_that_the_bot_acts_on(
 
     [poll] = [call for call in telegram.calls if isinstance(call, GetUpdates)]
     assert poll.allowed_updates is not None
-    assert set(poll.allowed_updates) == {"message", "edited_message", "callback_query"}
+    assert set(poll.allowed_updates) == {
+        "message",
+        "edited_message",
+        "callback_query",
+        "my_chat_member",
+    }
 
 
 async def test_an_older_backend_contract_logs_a_warning(
