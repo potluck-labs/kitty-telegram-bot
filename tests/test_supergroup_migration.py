@@ -1,17 +1,14 @@
 """Whole updates about a group chat that becomes a supergroup, as issue #68 found them by hand."""
 
-from typing import Any
-
 import pytest
 from aiogram import Bot
 from aiogram.types import Update
 
 from kitty_bot.backend import ActorNotRegistered, BackendError, NoticeNotAccepted
-from kitty_bot.dispatcher import build_dispatcher
 from tests.harness.backend import FakeBackend, Write, problem
 from tests.harness.logs import LogOutput
 from tests.harness.telegram import FakeTelegram
-from tests.harness.updates import BEN, GROUP_ANONYMOUS_BOT, assert_no_trace, service_message
+from tests.harness.updates import BEN, GROUP_ANONYMOUS_BOT, assert_no_trace, feed, service_message
 
 pytestmark = pytest.mark.usefixtures("started_bot")
 
@@ -21,16 +18,14 @@ NEW_CHAT = {"id": NEW_ID, "type": "supergroup", "title": "Flat 3B"}
 
 
 # Telegram sends this one first.
-FROM_OLD_CHAT = {
-    "update_id": 41,
-    "message": service_message(
-        GROUP_ANONYMOUS_BOT, NEW_CHAT, sender_chat=NEW_CHAT, migrate_from_chat_id=OLD_ID
-    ),
-}
-TO_NEW_CHAT = {
-    "update_id": 42,
-    "message": service_message(BEN, OLD_CHAT, migrate_to_chat_id=NEW_ID),
-}
+FROM_OLD_CHAT = service_message(
+    {"sender_chat": NEW_CHAT, "migrate_from_chat_id": OLD_ID},
+    GROUP_ANONYMOUS_BOT,
+    NEW_CHAT,
+    update_id=41,
+)
+# Ben isn't on the allowlist.
+TO_NEW_CHAT = service_message({"migrate_to_chat_id": NEW_ID}, BEN, OLD_CHAT, update_id=42)
 BOTH_MESSAGES = pytest.mark.parametrize(
     "update",
     [
@@ -40,21 +35,20 @@ BOTH_MESSAGES = pytest.mark.parametrize(
 )
 
 
-async def feed(update: dict[str, Any], bot: Bot, backend: FakeBackend) -> None:
-    """Feed the update to a bot that has only Ana on its allowlist."""
-    dispatcher = build_dispatcher(frozenset({5550001}), backend)
-    await dispatcher.feed_update(bot, Update.model_validate(update))
-
-
 @BOTH_MESSAGES
 async def test_each_message_about_a_migration_moves_the_link_for_any_sender(
-    update: dict[str, Any], bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
+    update: Update, bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
 ) -> None:
     await feed(update, bot, backend)
 
     assert backend.calls == ["migrateChat"]
     assert backend.writes == [
-        Write({"new_chat_id": str(NEW_ID)}, f"tg:upd:{update['update_id']}", chat_id=str(OLD_ID))
+        Write(
+            {"new_chat_id": str(NEW_ID)},
+            f"tg:upd:{update.update_id}",
+            chat_id=str(OLD_ID),
+            is_channel_call=True,
+        )
     ]
     assert telegram.calls == []
     assert logs.getvalue() == ""
@@ -84,7 +78,7 @@ async def test_the_second_report_of_a_migration_changes_nothing(
 )
 @BOTH_MESSAGES
 async def test_a_move_that_fails_is_logged_and_the_chat_hears_nothing(
-    update: dict[str, Any],
+    update: Update,
     failure: BackendError | ActorNotRegistered | NoticeNotAccepted,
     bot: Bot,
     telegram: FakeTelegram,
@@ -105,8 +99,6 @@ async def test_a_move_that_fails_is_logged_and_the_chat_hears_nothing(
 async def test_another_service_message_from_a_stranger_leaves_no_trace(
     bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
 ) -> None:
-    raw = service_message(BEN, OLD_CHAT, new_chat_title="Flat 3C")
-
-    await feed({"update_id": 40, "message": raw}, bot, backend)
+    await feed(service_message({"new_chat_title": "Flat 3C"}, BEN, OLD_CHAT), bot, backend)
 
     assert_no_trace(telegram, backend, logs)

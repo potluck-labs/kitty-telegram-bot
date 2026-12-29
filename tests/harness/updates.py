@@ -24,6 +24,13 @@ ZELDA = {"id": ZELDA_ID, "is_bot": False, "first_name": "Zeldamina", "username":
 ZELDAS_CHAT = {"id": ZELDA_ID, "type": "private", "first_name": "Zeldamina"}
 PRIVATE = {"id": 5550001, "type": "private", "first_name": "Ana"}
 TELEGRAM_GROUP = {"id": -1001234567890, "type": "supergroup", "title": "Flat 3B"}
+# This bot, as Telegram names it in an update.
+KITTY = {
+    "id": 4200000042,
+    "is_bot": True,
+    "first_name": "Kitty test bot",
+    "username": "kitty_test_bot",
+}
 
 # Telegram puts this in `from` when the sender is an anonymous admin.
 GROUP_ANONYMOUS_BOT = {
@@ -46,15 +53,6 @@ def message(
     return raw if sender is None else raw | {"from": sender}
 
 
-def service_message(
-    sender: dict[str, Any], chat: dict[str, Any], **fields: object
-) -> dict[str, Any]:
-    """Build a message that Telegram writes itself, such as about a migration. It has no text."""
-    raw = message(sender, chat) | fields
-    del raw["text"]
-    return raw
-
-
 def tap(data: str | None, sender: dict[str, Any] = ANA) -> Update:
     """Build the update of a tap on a button in the sender's private chat."""
     query = {
@@ -65,6 +63,56 @@ def tap(data: str | None, sender: dict[str, Any] = ANA) -> Update:
         "message": message(None, {"id": sender["id"], "type": "private"}),
     }
     return Update.model_validate({"update_id": 1, "callback_query": query})
+
+
+def bot_status_changed(
+    old: dict[str, Any],
+    new: dict[str, Any],
+    sender: dict[str, Any] = ANA,
+    chat: dict[str, Any] = TELEGRAM_GROUP,
+) -> Update:
+    """Build the update about the place of the bot in a chat, such as `{"status": "left"}`."""
+    change = {
+        "chat": chat,
+        "from": sender,
+        "date": int(datetime.fromisoformat(SENT_AT).timestamp()),
+        "old_chat_member": old | {"user": KITTY},
+        "new_chat_member": new | {"user": KITTY},
+    }
+    return Update.model_validate({"update_id": 884213, "my_chat_member": change})
+
+
+def bot_removed(sender: dict[str, Any] = ANA, chat: dict[str, Any] = TELEGRAM_GROUP) -> Update:
+    """Build the update that Telegram sends when someone removes the bot from a group chat."""
+    return bot_status_changed({"status": "member"}, {"status": "left"}, sender, chat)
+
+
+def service_message(
+    content: dict[str, Any],
+    sender: dict[str, Any] = ANA,
+    chat: dict[str, Any] = TELEGRAM_GROUP,
+    *,
+    update_id: int = 884214,
+) -> Update:
+    """Build the update of a message that Telegram itself posts about a chat, with no text."""
+    raw = message(sender, chat) | content
+    del raw["text"]
+    return Update.model_validate({"update_id": update_id, "message": raw})
+
+
+def bot_added(sender: dict[str, Any] = ANA, chat: dict[str, Any] = TELEGRAM_GROUP) -> Update:
+    """Build the message that Telegram posts when someone adds the bot to a group chat."""
+    return service_message({"new_chat_members": [KITTY]}, sender, chat)
+
+
+async def feed(
+    update: Update,
+    bot: Bot,
+    backend: BackendClient,
+    allowed_users: frozenset[int] = frozenset({5550001}),
+) -> None:
+    """Feed an update to a bot that has Ana on its allowlist."""
+    await build_dispatcher(allowed_users, backend).feed_update(bot, update)
 
 
 async def send(

@@ -81,6 +81,8 @@ from tests.harness.updates import (
     ZELDA,
     ZELDA_ID,
     ZELDAS_CHAT,
+    bot_added,
+    bot_removed,
     message,
     service_message,
     tap,
@@ -530,17 +532,15 @@ def in_group_chat(text: str) -> Update:
     return Update.model_validate({"update_id": 1, "message": raw})
 
 
-# The two messages about it, in the order that Telegram sends them.
-FROM_OLD_CHAT = service_message(
-    GROUP_ANONYMOUS_BOT,
-    ZELDAS_GROUP_CHAT,
-    sender_chat=ZELDAS_GROUP_CHAT,
-    migrate_from_chat_id=OLD_CHAT["id"],
-)
-TO_NEW_CHAT = service_message(ZELDA_QUILL, OLD_CHAT, migrate_to_chat_id=ZELDAS_GROUP_CHAT["id"])
+BOT_REMOVED = bot_removed(ZELDA_QUILL, ZELDAS_GROUP_CHAT)
+# The two messages about a migration, in the order that Telegram sends them.
 MIGRATION = [
-    Update.model_validate({"update_id": number, "message": raw})
-    for number, raw in enumerate((FROM_OLD_CHAT, TO_NEW_CHAT), start=1)
+    service_message(
+        {"sender_chat": ZELDAS_GROUP_CHAT, "migrate_from_chat_id": OLD_CHAT["id"]},
+        GROUP_ANONYMOUS_BOT,
+        ZELDAS_GROUP_CHAT,
+    ),
+    service_message({"migrate_to_chat_id": ZELDAS_GROUP_CHAT["id"]}, ZELDA_QUILL, OLD_CHAT),
 ]
 
 
@@ -553,7 +553,7 @@ class Flow(NamedTuple):
     # The names of the private values that go through the bot.
     handled: set[str]
     # How many of the updates crash when Telegram refuses every message, and the last button is used
-    # up. Then each of them has something to say.
+    # up. Then each of them has something to say, except a removal of the bot.
     crashes: int
     # What the backend says about the chat.
     chat: httpx.Response = problem(404, "chat_not_linked")
@@ -641,6 +641,15 @@ FLOWS = {
         OF_ZELDA | {"Group", "chat title", "chat id", "old chat id"},
         # The bot has nothing to say about it.
         crashes=0,
+    ),
+    "the bot is removed and added again": Flow(
+        [BOT_REMOVED, bot_added(ZELDA_QUILL, ZELDAS_GROUP_CHAT)],
+        ["unlinkChat"],
+        ["Hi, I'm Kitty. To make a Group for this chat, send /start@kitty_test_bot here."],
+        OF_ZELDA | {"chat title", "chat id"},
+        # The bot has nothing to say after a removal.
+        crashes=1,
+        chat=LINKED_TO_MILL,
     ),
 }
 
@@ -747,7 +756,7 @@ async def test_a_crash_about_a_group_leaves_private_values_out_of_the_logs_and_t
 ) -> None:
     start_error_tracker(EU_DSN, sentry)
     groups_api.get(WITH_CHAT_ID).mock(return_value=flow.chat)
-    # In the chat itself, only an unlink that fails gets a reply.
+    # In the chat itself, only a `/group unlink` that fails gets a reply.
     groups_api.delete(WITH_CHAT_ID).mock(
         side_effect=[problem(404, "chat_not_linked", detail="no: Tulpenplatz"), UNLINKED_CHAT]
     )
@@ -877,21 +886,20 @@ FAILED_CALLS = [
         id="refusal",
     ),
 ]
-# The operation that fails, and the warning about it.
+# Each update, the operation that fails, and the warning about it.
 CALLS_WITH_CHAT_ID = {
-    START_IN_CHAT: ("getChat", "A /start in a group chat failed"),
-    "/group@kitty_test_bot": ("getChat", "A command failed"),
-    LINK_TAP: ("getChat", "A link of a chat failed"),
-    MEMBER_IN_CHAT: ("getChat", "A command failed"),
-    UNLINK_IN_CHAT: ("unlinkChat", "A command failed"),
+    "/start": (in_group_chat(START_IN_CHAT), "getChat", "A /start in a group chat failed"),
+    "/group": (in_group_chat("/group@kitty_test_bot"), "getChat", "A command failed"),
+    "tap that links": (in_group_chat(LINK_TAP), "getChat", "A link of a chat failed"),
+    "/member": (in_group_chat(MEMBER_IN_CHAT), "getChat", "A command failed"),
+    "/group unlink": (in_group_chat(UNLINK_IN_CHAT), "unlinkChat", "A command failed"),
+    "removal of the bot": (BOT_REMOVED, "unlinkChat", "An unlink after a removal failed"),
 }
 
 
 @pytest.mark.usefixtures("started_bot")
 @pytest.mark.parametrize(
-    "text",
-    CALLS_WITH_CHAT_ID,
-    ids=["/start", "/group", "tap that links", "/member", "/group unlink"],
+    ("update", "operation", "warning"), CALLS_WITH_CHAT_ID.values(), ids=CALLS_WITH_CHAT_ID
 )
 @pytest.mark.parametrize(
     ("answer_to", "cause"),
@@ -907,7 +915,9 @@ CALLS_WITH_CHAT_ID = {
 async def test_no_log_line_about_a_failed_call_holds_the_chat_id_of_its_path(
     answer_to: Callable[[httpx.Request], httpx.Response],
     cause: str | None,
-    text: str,
+    update: Update,
+    operation: str,
+    warning: str,
     groups_api: respx.MockRouter,
     bot: Bot,
     http_backend: HttpBackendClient,
@@ -917,13 +927,12 @@ async def test_no_log_line_about_a_failed_call_holds_the_chat_id_of_its_path(
     start_error_tracker(EU_DSN, sentry)
     # After this refusal, the bot reads which Group the chat has.
     groups_api.post("/v1/chats").mock(return_value=problem(409, "chat_already_linked"))
-    operation, warning = CALLS_WITH_CHAT_ID[text]
     groups_api.get(WITH_CHAT_ID).mock(return_value=LINKED_TO_MILL)
     method = "DELETE" if operation == "unlinkChat" else "GET"
     failing = groups_api.request(method, WITH_CHAT_ID).mock(side_effect=answer_to)
     dispatcher = build_dispatcher(frozenset({ZELDA_ID}), http_backend)
 
-    await dispatcher.feed_update(bot, in_group_chat(text))
+    await dispatcher.feed_update(bot, update)
 
     check_request(operation, failing.calls.last.request)
     [line] = logs.lines()

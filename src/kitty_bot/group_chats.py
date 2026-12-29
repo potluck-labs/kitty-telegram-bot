@@ -10,7 +10,7 @@
 from aiogram import Bot, Router
 from aiogram.enums import ChatType
 from aiogram.filters import ExceptionTypeFilter
-from aiogram.types import ErrorEvent, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.types import Chat, ErrorEvent, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from kitty_bot.backend import ActorNotRegistered, NoticeNotAccepted
 
@@ -24,9 +24,14 @@ NEW_NOTICE = (
 )
 
 
-def is_in_group_chat(message: Message) -> bool:
+def is_group_chat(chat: Chat) -> bool:
     """Say if Telegram calls the chat a group or a supergroup."""
-    return message.chat.type in {ChatType.GROUP, ChatType.SUPERGROUP}
+    return chat.type in {ChatType.GROUP, ChatType.SUPERGROUP}
+
+
+def is_in_group_chat(message: Message) -> bool:
+    """Say if the message is in a group chat."""
+    return is_group_chat(message.chat)
 
 
 def is_in_the_name_of_a_chat(message: Message) -> bool:

@@ -494,7 +494,7 @@ def moves(backend: FakeBackend) -> list[Write]:
 
 def move_to_new_chat(key: int, *, old: str = CHAT_ID, new: str = NEW_CHAT_ID) -> Write:
     """A move whose key was this UUID of the generator. The first one is 1."""
-    return Write({"new_chat_id": new}, str(UUID(int=key)), chat_id=old)
+    return Write({"new_chat_id": new}, str(UUID(int=key)), chat_id=old, is_channel_call=True)
 
 
 @pytest.mark.parametrize(

@@ -9,6 +9,7 @@ from aiogram import BaseMiddleware, Dispatcher
 from aiogram.dispatcher.middlewares.user_context import EVENT_FROM_USER_KEY
 from aiogram.types import TelegramObject, Update
 
+from kitty_bot.added_and_removed import added_and_removed_router, is_addition, is_removal
 from kitty_bot.backend import BackendClient
 from kitty_bot.command_list import (
     COMMANDS,
@@ -49,6 +50,8 @@ def bot_acts_on(update: Update, commands: Iterable[Command]) -> bool:
     """
     if update.callback_query is not None:
         return any(is_tap_with(data_type, update.callback_query) for data_type in BUTTON_DATA)
+    if update.my_chat_member is not None:
+        return is_removal(update.my_chat_member)
     # An anonymous admin sends one of these in the name of the chat.
     if update.message is not None and is_migration(update.message):
         return True
@@ -62,12 +65,21 @@ def bot_acts_on(update: Update, commands: Iterable[Command]) -> bool:
     return (
         is_private_start(update.message)
         or is_group_start(update.message)
+        or is_addition(update.message)
         or bool(read_command(update.message, commands))
     )
 
 
 def skips_allowed_users(update: Update) -> bool:
-    """Say if the bot acts on this update whoever sent it, also outside `ALLOWED_USERS`."""
+    """Say if the bot acts on this update whoever caused it, also outside `ALLOWED_USERS`.
+
+    A ticket that needs this adds its updates here. The bot must act on them for the chat, and
+    never for the person.
+    """
+    # Anyone can remove the bot, and the link of the chat no longer works then.
+    if update.my_chat_member is not None:
+        return is_removal(update.my_chat_member)
+    # Anyone can turn a group chat into a supergroup, and the link must follow it.
     return update.message is not None and is_migration(update.message)
 
 
@@ -86,11 +98,9 @@ class FirstHandler(BaseMiddleware):
     ) -> Any:
         if not isinstance(event, Update):
             return None
-        if not skips_allowed_users(event):
-            sender = data.get(EVENT_FROM_USER_KEY)
-            if sender is None or sender.id not in self._allowed_users:
-                return None
-        if not self._acts_on(event):
+        sender = data.get(EVENT_FROM_USER_KEY)
+        is_allowed = sender is not None and sender.id in self._allowed_users
+        if not (is_allowed or skips_allowed_users(event)) or not self._acts_on(event):
             return None
         message = event.message or event.edited_message
         if message is not None and await names_another_bot(message, data["bot"]):
@@ -126,6 +136,7 @@ def build_dispatcher(
         supergroup_migration_router(),
         sign_up_router(),
         start_in_group_chat_router(),
+        added_and_removed_router(),
         privacy_notice_router(),
         edited_commands_router(),
         commands_router(),

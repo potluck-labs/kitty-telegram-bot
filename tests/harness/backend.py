@@ -565,6 +565,8 @@ class Write(NamedTuple):
     member_id: str | None = None
     # The same for a chat.
     chat_id: str | None = None
+    # A Channel call names no actor.
+    is_channel_call: bool = False
 
 
 class FakeBackend:
@@ -1104,15 +1106,18 @@ class FakeBackend:
         if self._link_error is not None:
             raise self._link_error
 
-    async def unlink_chat(self, actor: Actor, chat_id: str, *, idempotency_key: str) -> None:
+    async def unlink_chat(self, actor: Actor | None, chat_id: str, *, idempotency_key: str) -> None:
         self.calls.append("unlinkChat")
-        self.writes.append(Write(None, idempotency_key, chat_id=chat_id))
+        self.writes.append(
+            Write(None, idempotency_key, chat_id=chat_id, is_channel_call=actor is None)
+        )
         if self._unlink_error is not None:
             raise self._unlink_error
 
     async def migrate_chat(self, chat_id: str, *, new_chat_id: str, idempotency_key: str) -> None:
         self.calls.append("migrateChat")
-        self.writes.append(Write({"new_chat_id": new_chat_id}, idempotency_key, chat_id=chat_id))
+        body: dict[str, object] = {"new_chat_id": new_chat_id}
+        self.writes.append(Write(body, idempotency_key, chat_id=chat_id, is_channel_call=True))
         if self._migration_errors:
             raise self._migration_errors.pop(0)
         # The backend moves each Notification that isn't acked too, leased or not.

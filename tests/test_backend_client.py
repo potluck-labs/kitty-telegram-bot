@@ -1359,6 +1359,19 @@ async def test_a_refused_unlink_says_why(
     assert refusal.value.code == code
 
 
+async def test_unlinking_a_chat_as_a_channel_call_names_no_actor(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    route = respx_mock.delete(CHAT_URL).mock(return_value=UNLINKED_CHAT)
+
+    await http_backend.unlink_chat(None, CHAT_ID, idempotency_key="tg:upd:884213")
+
+    request = route.calls.last.request
+    check_request("unlinkChat", request)
+    assert_channel_call(request, idempotency_key="tg:upd:884213")
+    assert request.content == b""
+
+
 def pull_route(respx_mock: respx.MockRouter) -> respx.Route:
     return respx_mock.get(f"{BACKEND_URL}/v1/notifications")
 
