@@ -1371,6 +1371,41 @@ def assert_channel_call(request: httpx.Request, *, idempotency_key: str | None =
     assert request.headers.get("Idempotency-Key") == idempotency_key
 
 
+NEW_CHAT_ID = "-1009876501234"
+
+
+async def migrate_the_flat_chat(backend: HttpBackendClient) -> None:
+    await backend.migrate_chat(CHAT_ID, new_chat_id=NEW_CHAT_ID, idempotency_key="tg:upd:42")
+
+
+async def test_moving_a_link_sends_the_new_chat_id_and_the_key_and_names_no_actor(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    response = chat_link("Flat 3B", chat_id=NEW_CHAT_ID)
+    check_response("migrateChat", response)
+    route = respx_mock.put(CHAT_URL).mock(return_value=response)
+
+    await migrate_the_flat_chat(http_backend)
+
+    request = route.calls.last.request
+    check_request("migrateChat", request)
+    assert_channel_call(request, idempotency_key="tg:upd:42")
+    assert json.loads(request.content) == {"new_chat_id": NEW_CHAT_ID}
+
+
+async def test_a_move_of_a_chat_with_no_link_says_so(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    response = problem(404, "chat_not_linked")
+    check_response("migrateChat", response)
+    respx_mock.put(CHAT_URL).mock(return_value=response)
+
+    with pytest.raises(BackendError) as refusal:
+        await migrate_the_flat_chat(http_backend)
+
+    assert refusal.value.code == "chat_not_linked"
+
+
 async def test_a_pull_leases_up_to_the_limit_and_names_no_actor(
     respx_mock: respx.MockRouter, http_backend: HttpBackendClient
 ) -> None:
