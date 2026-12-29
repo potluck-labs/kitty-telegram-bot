@@ -516,14 +516,7 @@ def balance_line(
 
     Only a line of `getMyBalances` has a Group. `FLAT_GROUP` is one.
     """
-    ids = {
-        "Ana": ANAS_FLAT_MEMBER_ID,
-        "Ben": BENS_FLAT_MEMBER_ID,
-        "Cara": CARAS_FLAT_MEMBER_ID,
-    }
-    owed_by, owed_to = (
-        {"id": ids.get(name) or placeholder_id(name), "name": name} for name in (debtor, creditor)
-    )
+    owed_by, owed_to = ({"id": flat_member_id(name), "name": name} for name in (debtor, creditor))
     line = {"kind": kind, "debtor": owed_by, "creditor": owed_to, "amount": amount}
     if in_group is None:
         return line

@@ -8,19 +8,16 @@ from typing import Any, NamedTuple
 import httpx
 import pytest
 from aiogram import Bot
-from aiogram.exceptions import TelegramMigrateToChat
-from aiogram.methods import AnswerCallbackQuery, EditMessageText, SendMessage, TelegramMethod
+from aiogram.methods import AnswerCallbackQuery, EditMessageText, SendMessage
 from aiogram.types import Update
 from aiogram.utils.formatting import sizeof
 
-from kitty_bot.backend import BackendClient
 from kitty_bot.dispatcher import build_dispatcher
 from tests.harness.backend import (
     BANK,
     CASH,
     FakeBackend,
     Write,
-    chat_link,
     expense,
     flat_group,
     income,
@@ -33,14 +30,25 @@ from tests.harness.backend import (
     untracked_money,
 )
 from tests.harness.logs import LogOutput
+from tests.harness.receipts import (
+    NEW_CHAT,
+    OLD_CHAT,
+    SHORT_ID,
+    TRANSACTION_ID,
+    link_flat_chat,
+    popup,
+    receipt_buttons,
+    tap_button,
+    upgraded,
+)
 from tests.harness.telegram import FakeTelegram, buttons, rate_limited
 from tests.harness.time import FakeTime
 from tests.harness.updates import (
     ANA,
     BEN,
-    CARA,
     PRIVATE,
     TELEGRAM_GROUP,
+    ZELDA,
     assert_no_trace,
     send,
     sent,
@@ -50,8 +58,6 @@ from tests.harness.updates import (
 
 pytestmark = pytest.mark.usefixtures("started_bot", "flat_chat")
 
-TRANSACTION_ID = "01890a5d-ac96-774b-bcce-b302099a805d"
-SHORT_ID = "AYkKXayWd0u8zrMCCZqAXQ"
 DELETE = f"tx:delete:{SHORT_ID}:1"
 YES = f"tx:yes:{SHORT_ID}:1"
 NO = f"tx:no:{SHORT_ID}:1"
@@ -60,16 +66,8 @@ NO = f"tx:no:{SHORT_ID}:1"
 @pytest.fixture
 def flat_chat(backend: FakeBackend, telegram: FakeTelegram) -> None:
     """Link the chat to Flat 3B, where Ana is a Member."""
-    telegram.answer(EditMessageText, True)
-    telegram.answer(AnswerCallbackQuery, True)
-    backend.answer_chat(chat_link("Flat 3B"))
+    link_flat_chat(backend, telegram)
     backend.answer_directory(CASH, BANK, untracked_money(0), more_groups=[flat_group()])
-
-
-def receipt_buttons(revision: int = 1, kind: str = "expense") -> list[tuple[str, str | None]]:
-    """The buttons of a receipt. That of an Expense has the Edit button too."""
-    delete = ("Delete", f"tx:delete:{SHORT_ID}:{revision}")
-    return [("Edit", f"tx:edit:{SHORT_ID}:{revision}"), delete] if kind == "expense" else [delete]
 
 
 class Case(NamedTuple):
@@ -185,20 +183,6 @@ async def test_the_receipt_that_a_command_sends_has_a_delete_button(
     assert buttons(receipt) == receipt_buttons(kind=str(case.item["kind"]))
 
 
-async def tap_button(
-    data: str,
-    bot: Bot,
-    backend: BackendClient,
-    chat: dict[str, Any] = PRIVATE,
-    sender: dict[str, Any] = ANA,
-    time: FakeTime | None = None,
-) -> None:
-    """Tap a button of a message in this chat. Ana and Ben are on the allowlist."""
-    wait = (time or FakeTime()).wait
-    dispatcher = build_dispatcher(frozenset({5550001, 5550002}), backend, wait=wait)
-    await dispatcher.feed_update(bot, tap(data, sender, chat, query_id="99"))
-
-
 def changed(telegram: FakeTelegram, chat: dict[str, Any] = PRIVATE) -> EditMessageText:
     """The one thing that the bot did besides answering the tap: a change of the message."""
     answer, change = telegram.calls
@@ -283,18 +267,6 @@ NEW_NOTICE = (
 )
 FORMER_MEMBER = "A Former Member has a part in this Transaction, so it can't be deleted."
 FAILED = "Something went wrong on our side. Please tap the button again shortly."
-
-
-def popup(telegram: FakeTelegram) -> str:
-    """The text of the one thing that the bot did: a popup that only the person who tapped sees."""
-    [answer] = telegram.calls
-    assert isinstance(answer, AnswerCallbackQuery)
-    assert answer.callback_query_id == "99"
-    assert answer.show_alert is True
-    assert answer.text is not None
-    # Telegram takes no longer one.
-    assert len(answer.text) <= 200
-    return answer.text
 
 
 @BOTH_CHATS
@@ -626,11 +598,6 @@ async def test_a_tap_in_a_chat_that_is_no_longer_linked_works(
     assert GROCERIES_IN_GROUP in changed_text(telegram, TELEGRAM_GROUP)
 
 
-# A group chat that became a supergroup, as issue #87 found it by hand.
-OLD_CHAT = {"id": -735100200, "type": "group", "title": "Flat 3B"}
-NEW_CHAT = {"id": -1007351002003, "type": "supergroup", "title": "Flat 3B"}
-
-
 @EVERY_BUTTON
 async def test_a_receipt_from_before_the_supergroup_changes_with_the_old_chat_id(
     data: str, bot: Bot, telegram: FakeTelegram, backend: FakeBackend
@@ -647,7 +614,7 @@ async def test_a_receipt_from_before_the_supergroup_that_cannot_change_goes_to_t
 ) -> None:
     backend.answer_read(read_transaction(GROCERIES))
     telegram.refuse(EditMessageText, "Bad Request: message to edit not found")
-    telegram.fail_sends(str(OLD_CHAT["id"]), upgraded(SendMessage(chat_id=1, text="x")))
+    telegram.fail_sends(str(OLD_CHAT["id"]), upgraded())
 
     await tap_button(NO, bot, backend, OLD_CHAT)
 
@@ -665,21 +632,12 @@ async def test_a_change_that_telegram_refuses_because_of_the_supergroup_gets_a_n
     bot: Bot, telegram: FakeTelegram, backend: FakeBackend
 ) -> None:
     backend.answer_read(read_transaction(GROCERIES))
-    telegram.fail(EditMessageText, upgraded(EditMessageText(text="x")))
-    telegram.fail_sends(str(OLD_CHAT["id"]), upgraded(SendMessage(chat_id=1, text="x")))
+    telegram.fail(EditMessageText, upgraded())
+    telegram.fail_sends(str(OLD_CHAT["id"]), upgraded())
 
     await tap_button(NO, bot, backend, OLD_CHAT)
 
     assert new_message(telegram, NEW_CHAT).text == GROCERIES_IN_GROUP
-
-
-def upgraded(method: TelegramMethod[Any]) -> TelegramMigrateToChat:
-    """The refusal of a call with the old chat id."""
-    return TelegramMigrateToChat(
-        method,
-        "Bad Request: group chat was upgraded to a supergroup chat",
-        migrate_to_chat_id=-1007351002003,
-    )
 
 
 @EVERY_BUTTON
@@ -764,6 +722,6 @@ async def test_a_tap_that_telegram_takes_no_answer_for_still_changes_the_message
 async def test_a_tap_by_someone_outside_the_allowlist_leaves_no_trace(
     data: str, bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
 ) -> None:
-    await tap_button(data, bot, backend, TELEGRAM_GROUP, CARA)
+    await tap_button(data, bot, backend, TELEGRAM_GROUP, ZELDA)
 
     assert_no_trace(telegram, backend, logs)

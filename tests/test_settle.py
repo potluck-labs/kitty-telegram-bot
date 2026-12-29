@@ -14,23 +14,19 @@ from tests.harness.backend import (
     CASH,
     FLAT_GROUP_ID,
     LISBON_GROUP,
-    REVOLUT,
     SENT_AT,
     FakeBackend,
     Write,
     balance_line,
-    chat_link,
     flat_group,
     flat_member_id,
     problem,
     settlement,
-    untracked_money,
 )
 from tests.harness.logs import LogOutput
 from tests.harness.telegram import FakeTelegram
+from tests.harness.two_members import EVERYONE, GROUP_KEY, PEOPLE, UNTRACKED
 from tests.harness.updates import (
-    ANA,
-    BEN,
     PRIVATE,
     TELEGRAM_GROUP,
     send,
@@ -39,21 +35,7 @@ from tests.harness.updates import (
     sent_to_group_and_sender,
 )
 
-pytestmark = pytest.mark.usefixtures("started_bot", "groups")
-
-UNTRACKED = untracked_money(0)
-PEOPLE = {"Ana": ANA, "Ben": BEN}
-EVERYONE = frozenset({5550001, 5550002})
-GROUP_KEY = "tg:-1001234567890:7"
-
-
-@pytest.fixture
-def groups(backend: FakeBackend) -> None:
-    """Link the chat to Flat 3B. The sender is Ana."""
-    backend.answer_chat(chat_link("Flat 3B"))
-    backend.answer_directory(
-        CASH, BANK, REVOLUT, UNTRACKED, more_groups=[flat_group(), LISBON_GROUP]
-    )
+pytestmark = pytest.mark.usefixtures("started_bot", "two_groups")
 
 
 def request_body(

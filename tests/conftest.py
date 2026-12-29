@@ -11,7 +11,17 @@ from aiogram.types import Message
 from kitty_bot import health
 from kitty_bot.backend import HttpBackendClient, open_http
 from kitty_bot.logs import configure_logging
-from tests.harness.backend import BACKEND_URL, FakeBackend
+from tests.harness.backend import (
+    BACKEND_URL,
+    BANK,
+    CASH,
+    LISBON_GROUP,
+    REVOLUT,
+    FakeBackend,
+    chat_link,
+    flat_group,
+    untracked_money,
+)
 from tests.harness.error_tracker import FakeSentry
 from tests.harness.logs import LogOutput
 from tests.harness.telegram import FakeTelegram, start_up
@@ -45,6 +55,15 @@ async def started_bot(bot: Bot, telegram: FakeTelegram) -> None:
 @pytest.fixture
 def backend() -> FakeBackend:
     return FakeBackend()
+
+
+@pytest.fixture
+def two_groups(backend: FakeBackend) -> None:
+    """Link the chat to Flat 3B. The sender is Ana, who shares Lisbon trip with Ben too."""
+    backend.answer_chat(chat_link("Flat 3B"))
+    backend.answer_directory(
+        CASH, BANK, REVOLUT, untracked_money(0), more_groups=[flat_group(), LISBON_GROUP]
+    )
 
 
 @pytest.fixture
