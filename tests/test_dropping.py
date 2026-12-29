@@ -161,7 +161,14 @@ async def test_an_update_the_bot_does_not_act_on_leaves_no_trace(
 
 
 @pytest.mark.parametrize(
-    "data", ["sign_up:x", "sign_up:3:4", "sign_up", "sign_up_command:x", "accept_notice:x"]
+    "data",
+    [
+        *("sign_up:x", "sign_up:3:4", "sign_up", "sign_up_command:x", "accept_notice:x"),
+        # test_transaction_buttons.py has every way that this data can be wrong.
+        pytest.param("tx:burn:AYkKXayWd0u8zrMCCZqAXQ:1", id="unknown action on a Transaction"),
+        pytest.param("tx:delete:AYkKXayWd0u8zrMCCZqAX:1", id="malformed Transaction id"),
+        pytest.param("tx:delete:AYkKXayWd0u8zrMCCZqAXQ:0", id="bad revision"),
+    ],
 )
 async def test_a_tap_with_button_data_the_bot_never_made_leaves_no_trace(
     data: str, bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput

@@ -7,7 +7,14 @@ from typing import Any, cast
 from aiogram import Bot
 from aiogram.client.session.base import BaseSession
 from aiogram.exceptions import TelegramBadRequest
-from aiogram.methods import GetMe, GetUpdates, SendMessage, SetMyCommands, TelegramMethod
+from aiogram.methods import (
+    EditMessageText,
+    GetMe,
+    GetUpdates,
+    SendMessage,
+    SetMyCommands,
+    TelegramMethod,
+)
 from aiogram.types import BotFullInfo, InlineKeyboardMarkup, Update
 from pydantic import TypeAdapter
 
@@ -121,7 +128,7 @@ async def start_up(bot: Bot, telegram: FakeTelegram) -> None:
     telegram.calls.clear()
 
 
-def buttons(call: SendMessage) -> list[tuple[str, str | None]]:
+def buttons(call: SendMessage | EditMessageText) -> list[tuple[str, str | None]]:
     if call.reply_markup is None:
         return []
     assert isinstance(call.reply_markup, InlineKeyboardMarkup)

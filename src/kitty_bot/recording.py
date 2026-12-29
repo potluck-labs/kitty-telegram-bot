@@ -28,6 +28,7 @@ from kitty_bot.resolver import (
     default_account,
     untracked_money_problem,
 )
+from kitty_bot.transaction_buttons import receipt_buttons
 
 logger = logging.getLogger(__name__)
 
@@ -80,7 +81,7 @@ async def record(
     request: TransactionRequest,
     replies_by_code: Mapping[str, str],
 ) -> str | Reply:
-    """Record the Transaction, and reply with its receipt.
+    """Record the Transaction, and reply with its receipt and the buttons that change it.
 
     In a group chat, the receipt shows no Account, and only the sender gets a line about their own.
 
@@ -111,8 +112,9 @@ async def record(
             return reply
         raise
     if not is_in_group_chat(call.message):
-        return write_receipt(transaction)
+        return Reply(write_receipt(transaction), receipt_buttons(transaction))
     return Reply(
         write_receipt(transaction, for_group_chat=True),
+        receipt_buttons(transaction),
         private_text=write_private_line(transaction, directory),
     )

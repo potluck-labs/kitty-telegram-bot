@@ -216,6 +216,12 @@ class BackendClient(Protocol):
         self, actor: Actor, request: TransactionRequest, *, idempotency_key: str
     ) -> Transaction: ...
 
+    async def get_transaction(self, actor: Actor, transaction_id: Id) -> Transaction: ...
+
+    async def delete_transaction(
+        self, actor: Actor, transaction_id: Id, *, revision: int, idempotency_key: str
+    ) -> None: ...
+
     async def get_chat(self, actor: Actor, chat_id: str) -> ChatLink: ...
 
     async def link_chat(
@@ -454,6 +460,26 @@ class HttpBackendClient:
         )
         return _parse(Transaction, response)
 
+    async def get_transaction(self, actor: Actor, transaction_id: Id) -> Transaction:
+        """Read the current revision of a Transaction, also of one that was deleted."""
+        return await self._read(
+            Transaction, f"/v1/transactions/{transaction_id.root}", headers=_actor_headers(actor)
+        )
+
+    async def delete_transaction(
+        self, actor: Actor, transaction_id: Id, *, revision: int, idempotency_key: str
+    ) -> None:
+        """Delete a Transaction, if `revision` is still its current one."""
+        await self._write(
+            "DELETE",
+            f"/v1/transactions/{transaction_id.root}",
+            None,
+            actor,
+            idempotency_key,
+            expected_status=204,
+            revision=revision,
+        )
+
     async def get_chat(self, actor: Actor, chat_id: str) -> ChatLink:
         """Read which Group a chat is linked to. The User may not be a Member of it."""
         return await self._read(ChatLink, f"/v1/chats/{chat_id}", headers=_actor_headers(actor))
@@ -658,16 +684,21 @@ class HttpBackendClient:
         *,
         expected_status: int,
         send_nulls: bool = False,
+        revision: int | None = None,
     ) -> httpx.Response:
         """Send a change for a User, or as a Channel call if `actor` is `None`.
 
         A body that is `None` isn't sent. A field of it that is `None` isn't sent either, unless
-        `send_nulls` is set.
+        `send_nulls` is set. With `revision`, the backend refuses the change of any other revision.
         """
+        headers = _actor_headers(actor) if actor else {}
+        headers["Idempotency-Key"] = idempotency_key
+        if revision is not None:
+            headers["If-Match"] = f'"{revision}"'
         response = await self._send(
             method,
             path,
-            headers=(_actor_headers(actor) if actor else {}) | {"Idempotency-Key": idempotency_key},
+            headers=headers,
             json=None
             if body is None
             else body.model_dump(mode="json", exclude_none=not send_nulls),

@@ -18,6 +18,7 @@ from kitty_bot.command_list import (
     read_command,
 )
 from kitty_bot.commands import names_another_bot
+from kitty_bot.delete_button import delete_button_router
 from kitty_bot.edited_commands import edited_commands_router, is_edit_to_answer
 from kitty_bot.group_chats import group_chats_router, is_in_the_name_of_a_chat
 from kitty_bot.joining import AgreeToNewNoticeForLink
@@ -32,6 +33,7 @@ from kitty_bot.sign_up import (
 from kitty_bot.start_in_group_chat import is_group_start, start_in_group_chat_router
 from kitty_bot.supergroup_migration import is_migration, supergroup_migration_router
 from kitty_bot.taps import is_tap_with
+from kitty_bot.transaction_buttons import TransactionButton
 
 BUTTON_DATA = (
     AgreeToSignUp,
@@ -39,6 +41,7 @@ BUTTON_DATA = (
     AgreeToSignUpForLink,
     AgreeToNewNotice,
     AgreeToNewNoticeForLink,
+    TransactionButton,
 )
 
 
@@ -136,6 +139,7 @@ def build_dispatcher(
         start_in_group_chat_router(),
         added_and_removed_router(),
         privacy_notice_router(),
+        delete_button_router(),
         edited_commands_router(),
         commands_router(),
     )

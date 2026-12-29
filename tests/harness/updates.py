@@ -74,14 +74,20 @@ def _tap_to_mention(name: str, text: str) -> dict[str, Any]:
     }
 
 
-def tap(data: str | None, sender: dict[str, Any] = ANA) -> Update:
-    """Build the update of a tap on a button in the sender's private chat."""
+def tap(
+    data: str | None,
+    sender: dict[str, Any] = ANA,
+    chat: dict[str, Any] | None = None,
+    *,
+    query_id: str = "4382bfdwdsb323b2d9",
+) -> Update:
+    """Build the update of a tap on a button. Without `chat`, it is in the sender's private chat."""
     query = {
-        "id": "4382bfdwdsb323b2d9",
+        "id": query_id,
         "from": sender,
         "chat_instance": "1",
         "data": data,
-        "message": message(None, {"id": sender["id"], "type": "private"}),
+        "message": message(None, chat or {"id": sender["id"], "type": "private"}),
     }
     return Update.model_validate({"update_id": 1, "callback_query": query})
 
