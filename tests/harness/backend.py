@@ -60,7 +60,7 @@ def answer(status: int, body: object = None) -> httpx.Response:
 
 CREATED_USER = httpx.Response(
     201,
-    headers={"Kitty-API-Version": "1.2.0"},
+    headers={"Kitty-API-Version": "1.3.0"},
     json={
         "user_id": "01890a5d-ac96-774b-bcce-b302099a8057",
         "personal_group": {"id": "01890a5d-ac96-774b-bcce-b302099a8058", "name": "Ana"},
@@ -142,7 +142,7 @@ def flat_group(*, me: str = "Ana", placeholders: Sequence[str] = ()) -> dict[str
 
 DIRECTORY = httpx.Response(
     200,
-    headers={"Kitty-API-Version": "1.2.0"},
+    headers={"Kitty-API-Version": "1.3.0"},
     json={
         "user_id": "01890a5d-ac96-774b-bcce-b302099a8057",
         "time_zone": TIME_ZONE,
@@ -180,7 +180,7 @@ DIRECTORY = httpx.Response(
     },
 )
 
-ACCEPTED_NOTICE = httpx.Response(204, headers={"Kitty-API-Version": "1.2.0"})
+ACCEPTED_NOTICE = httpx.Response(204, headers={"Kitty-API-Version": "1.3.0"})
 CHANGED_TIME_ZONE = answer(204)
 DELETED_ACCOUNT = answer(204)
 UNLINKED_CHAT = answer(204)
@@ -530,7 +530,7 @@ def problem(
         body["errors"] = [{"field": name, "code": why} for name, why in field_codes.items()]
     return httpx.Response(
         status,
-        headers={"Kitty-API-Version": "1.2.0", "Content-Type": "application/problem+json"},
+        headers={"Kitty-API-Version": "1.3.0", "Content-Type": "application/problem+json"},
         json=body,
     )
 

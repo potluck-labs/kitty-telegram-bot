@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Kitty Channel API
-  version: 1.2.0
+  version: 1.3.0
   description: |
     Every endpoint and Notification type between a Channel, such as the Telegram bot, and the Kitty backend.
 
@@ -22,7 +22,7 @@ info:
     | `Authorization` | Every request except `GET /health` | `Bearer <Channel API key>`. The key tells the backend which Channel calls. |
     | `Kitty-Actor` | Every request except `GET /health`, `GET /v1/privacy-notice`, and Channel calls | The acting Channel identity, such as the Telegram user id. |
     | `Kitty-Actor-Username` | Every request that has `Kitty-Actor` | The actor's Telegram @username without the `@`. Left out if they have none. The backend stores the latest one on the Channel identity. A username is unique in Telegram at any one time, so the backend also removes the same username from every other Channel identity in that Channel. |
-    | `Idempotency-Key` | Every `POST`, `PUT`, `PATCH`, and `DELETE`, except `POST /v1/notifications/acks` | Made from the Telegram update, so a retry of the same update sends the same key: `tg:<chat_id>:<message_id>` for a command, `tg:cb:<callback_query_id>` for a button press, and `tg:upd:<update_id>` for a chat event. A draft gets a UUID when the bot creates it, and the bot stores the UUID with the draft. |
+    | `Idempotency-Key` | Every `POST`, `PUT`, `PATCH`, and `DELETE`, except `POST /v1/notifications/acks` | Made from the Telegram update, so a retry of the same update sends the same key: `tg:<chat_id>:<message_id>` for a command, `tg:cb:<callback_query_id>` for a button press, and `tg:upd:<update_id>` for a chat event. When one update leads to a second write, the key of the second write has a suffix, such as `tg:cb:<callback_query_id>:join` or `tg:<chat_id>:<message_id>:link`. A call that comes from no update, such as a lease renewal, gets a UUID, and its retries reuse the UUID. A draft gets a UUID when the bot creates it, and the bot stores the UUID with the draft. |
     | `If-Match` | `PUT` and `DELETE` on a Transaction only | The `ETag` value, with its quotes, such as `If-Match: "1"`. |
 
     The backend stores the response to each request with an `Idempotency-Key` and returns it again for a retry with the same key and body.
@@ -150,7 +150,7 @@ info:
     | 403 | `actor_not_registered` | No User has this Channel identity. The bot shows the privacy notice. |
     | 403 | `notice_not_accepted` | The User hasn't accepted the current notice. Carries `current_version`. Every endpoint returns it except reading and accepting the notice, the export, Erasure, and Channel calls. A User who refuses new terms can still take their data and leave. |
     | 403 | `not_permitted` | The User can see it but may not do this. |
-    | 404 | `not_found` | It doesn't exist, or the User can't see it. This applies everywhere a request names it: in the path or in the body. |
+    | 404 | `not_found` | It doesn't exist, or the User can't see it. This applies everywhere a request names it: in the path or in the body. The one exception is the `group_id` of a Transaction `PUT`, which gets `group_changed`. |
     | 409 | `request_in_progress` | A request with this `Idempotency-Key` is still running. |
     | 409 | one code per rule | A domain rule refuses the request. `limit_reached` carries `limit`, and `open_balances` carries `lines`. |
     | 412 | `revision_conflict` | The `If-Match` revision is not the current one. Carries `current_revision`. |
@@ -158,7 +158,7 @@ info:
     | 422 | `validation_failed` | Carries `errors: [{field, code}]`. Each operation lists its field codes. |
     | 428 | `if_match_required` | A Transaction `PUT` or `DELETE` has no `If-Match`. |
 
-    The idempotency check runs before the revision check.
+    The idempotency check runs before the revision check. On a deleted Transaction, `409 transaction_deleted` wins over `412 revision_conflict`.
 
 servers:
   - url: /
@@ -1546,7 +1546,7 @@ paths:
 
         The bot always sends `happened_at`: the Telegram message's send time, or the time from `on:`. "Defaults to now" is only a fallback for other Channels. The backend stores `happened_on` from the sender's time zone (ADR 0014).
 
-        `account_id` is always the sender's own side. When it is missing, the sender's side uses their Default Account, or Untracked money if they have none. Income with no Account is an error. Another Member's side always goes to that Member's Untracked money.
+        `account_id` is always the sender's own side. When it is missing, the sender's side uses their Default Account, or Untracked money if they have none. Income with no Account is an error. Another Member's side always goes to that Member's Untracked money. When the sender is not on either side of the money, an `account_id` gets `sender_has_no_side`. A Loan or Settlement where the sender is neither Member gets `403 not_permitted` instead.
 
         Writes `transaction_recorded` and `untracked_money_added` as the Notification rules say. `transaction_recorded` is written only when `origin_chat_id` is missing or is not the Group's linked chat.
       parameters:
@@ -1612,6 +1612,7 @@ paths:
             | `category_not_in_group` | The Category belongs to another Group the sender is in. |
             | `percent_invalid` | A percentage is zero or below, or has more than two decimal places. |
             | `account_is_untracked` | `account_id` is Untracked money. |
+            | `sender_has_no_side` | The request has an `account_id`, but the sender is not on either side of the money, such as an Expense that another Member paid. The field is `account_id`. |
             | `same_account` | A Transfer's two Accounts are the same. |
             | `same_member` | A Loan or Settlement names one Member on both sides. |
             | `no_account` | Income, and the sender has no Account yet. |
@@ -1638,6 +1639,7 @@ paths:
                                 - category_not_in_group
                                 - percent_invalid
                                 - account_is_untracked
+                                - sender_has_no_side
                                 - same_account
                                 - same_member
                                 - no_account
@@ -1652,7 +1654,7 @@ paths:
       operationId: getTransaction
       summary: Read a Transaction
       description: |
-        Returns the current revision, including one that was deleted, with `deleted_at` set.
+        Returns the current revision. A deleted Transaction comes back as it was before the delete, with `deleted_at` set. Its `revision` and the `ETag` also stay at the last revision before the delete.
 
         Who may read it:
 
@@ -1683,14 +1685,17 @@ paths:
       operationId: replaceTransaction
       summary: Edit a Transaction
       description: |
-        Replaces the whole Transaction as a new revision. Needs `If-Match`. The body is the same as for `POST /v1/transactions` and must keep the same `kind`.
+        Replaces the whole Transaction as a new revision. Needs `If-Match`. The body is the same as for `POST /v1/transactions` and must keep the same `kind` and the same `group_id`.
 
         - A `PUT` without `happened_at` keeps both `happened_at` and `happened_on`. A `PUT` with it computes `happened_on` again, in the zone of the User who sends the edit.
         - When `account_id` is missing and the person on that side is unchanged, their Account stays, even if it is now a Closed Account. When the person changed, the new side follows the rule for recording.
         - If the `amount` and the `split` are the same as in the previous revision, every Share stays as it was. The leftover cent does not move. The backend picks a new random Member only when the amount or the Split changes.
+        - Two Splits are the same when they have the same `kind`, the same Members, and, for `exact` and `percent`, the same number for each Member. The order doesn't matter.
         - An edit may change the Category, Merchant, Note, date, and Shares between current Members, as long as every Former Member's Postings stay exactly the same. Otherwise it gets `former_member_affected`.
+        - An edit can't move a Transaction to another Group. Any `group_id` other than the Transaction's own gets `group_changed` on the field `group_id`. This includes a Group that the sender can't see, so the answer never says whether that Group exists. This is the one exception to `404 not_found` for a Group named in a body.
+        - `transaction_deleted` wins over `revision_conflict`, so a late edit learns that the Transaction was deleted, not that its revision is old.
 
-        Writes `transaction_edited`, and `untracked_money_added` for a new person whose side went to Untracked money.
+        Writes `transaction_edited`, and `untracked_money_added` for a User who is new on that side of the money and whose side went to Untracked money. A User who was already there gets `transaction_edited`.
       parameters:
         - $ref: '#/components/parameters/KittyActor'
         - $ref: '#/components/parameters/KittyActorUsername'
@@ -1726,7 +1731,7 @@ paths:
                   - properties: {code: {enum: [request_in_progress, transaction_deleted, account_closed, former_member_affected]}}
         '412': {$ref: '#/components/responses/RevisionConflict'}
         '422':
-          description: '`idempotency_key_reused`, or `validation_failed` with the field codes of `POST /v1/transactions`, plus `kind_changed`.'
+          description: '`idempotency_key_reused`, or `validation_failed` with the field codes of `POST /v1/transactions`, plus `kind_changed` and `group_changed`.'
           headers:
             Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
           content:
@@ -1748,19 +1753,21 @@ paths:
                                 - category_not_in_group
                                 - percent_invalid
                                 - account_is_untracked
+                                - sender_has_no_side
                                 - same_account
                                 - same_member
                                 - no_account
                                 - note_too_long
                                 - happened_at_in_future
                                 - kind_changed
+                                - group_changed
         '428': {$ref: '#/components/responses/IfMatchRequired'}
     delete:
       tags: [Transactions]
       operationId: deleteTransaction
       summary: Delete a Transaction
       description: |
-        Deletes it. Needs `If-Match`.
+        Deletes it. Needs `If-Match`. `transaction_deleted` wins over `revision_conflict`, as for an edit.
 
         Writes `transaction_deleted`.
       parameters:
@@ -1930,6 +1937,7 @@ paths:
         - The actor never gets a Notification about their own action.
         - **Group** means: one Notification to the Group's linked chat. If the Group has no chat, one Notification to each User Member in their private chat instead.
         - On one Transaction change, a User gets at most one Notification. `untracked_money_added` replaces `transaction_recorded` or `transaction_edited` for that User.
+        - On an edit, `untracked_money_added` goes only to a User who is new on that side of the money. A User who was already there gets `transaction_edited`.
         - `transaction_recorded` is written only when `origin_chat_id` is missing or is not the Group's linked chat. People in the linked chat already see the receipt there.
 
         Adding or deleting a Category, Account changes (closing and reopening too), and Placeholder Member changes write no Notification. Neither does rotating the Invite code or a Claim code expiring. When the Group owner leaves or is erased, the new Group owner rides inside `member_left` or `member_erased`, so each change still writes one Notification.
@@ -2045,7 +2053,7 @@ components:
       in: header
       required: true
       description: |
-        Made from the Telegram update, so a retry of the same update sends the same key: `tg:<chat_id>:<message_id>` for a command, `tg:cb:<callback_query_id>` for a button press, and `tg:upd:<update_id>` for a chat event. A draft gets a UUID when the bot creates it, and the bot stores the UUID with the draft.
+        Made from the Telegram update, so a retry of the same update sends the same key: `tg:<chat_id>:<message_id>` for a command, `tg:cb:<callback_query_id>` for a button press, and `tg:upd:<update_id>` for a chat event. When one update leads to a second write, the key of the second write has a suffix, such as `tg:cb:<callback_query_id>:join` or `tg:<chat_id>:<message_id>:link`. A call that comes from no update, such as a lease renewal, gets a UUID, and its retries reuse the UUID. A draft gets a UUID when the bot creates it, and the bot stores the UUID with the draft.
       schema: {type: string, minLength: 1}
     IfMatch:
       name: If-Match
@@ -2157,7 +2165,7 @@ components:
               - $ref: '#/components/schemas/Problem'
               - properties: {code: {enum: [actor_not_registered, notice_not_accepted, not_permitted]}}
     NotFound:
-      description: '`not_found`: it doesn''t exist, or the User can''t see it. This applies everywhere a request names it: in the path or in the body.'
+      description: '`not_found`: it doesn''t exist, or the User can''t see it. This applies everywhere a request names it: in the path or in the body. The one exception is the `group_id` of a Transaction `PUT`, which gets `group_changed`.'
       headers:
         Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
       content:
@@ -2197,7 +2205,7 @@ components:
               - $ref: '#/components/schemas/Problem'
               - properties: {code: {const: idempotency_key_reused}}
     RevisionConflict:
-      description: '`revision_conflict`: the `If-Match` revision is not the current one. Carries `current_revision`.'
+      description: '`revision_conflict`: the `If-Match` revision is not the current one. Carries `current_revision`. A deleted Transaction gets `409 transaction_deleted` instead.'
       headers:
         Kitty-API-Version: {$ref: '#/components/headers/KittyApiVersion'}
       content:
@@ -2869,7 +2877,7 @@ components:
         - $ref: '#/components/schemas/TransactionAccount'
         - type: 'null'
     Revision:
-      description: The revision number. The `ETag` holds the same number.
+      description: The revision number. The `ETag` holds the same number. On a deleted Transaction, it is the last revision before the delete.
       type: integer
       minimum: 1
     TransactionAmount:
@@ -3225,7 +3233,7 @@ components:
             transaction: {$ref: '#/components/schemas/Transaction'}
             my_share: {$ref: '#/components/schemas/MyShare'}
     NotificationUntrackedMoneyAdded:
-      description: A revision puts money in a User's Untracked money. To that User. It replaces `transaction_recorded` or `transaction_edited` for them.
+      description: A revision puts money in a User's Untracked money. To that User. An edit writes it only if the User is new on that side of the money. It replaces `transaction_recorded` or `transaction_edited` for them.
       type: object
       required: [id, type, recipient, created_at, data]
       properties:

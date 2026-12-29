@@ -522,7 +522,11 @@ class MyAccount(RootModel[TransactionAccount | None]):
 
 class Revision(RootModel[int]):
     root: Annotated[
-        int, Field(description="The revision number. The `ETag` holds the same number.", ge=1)
+        int,
+        Field(
+            description="The revision number. The `ETag` holds the same number. On a deleted Transaction, it is the last revision before the delete.",
+            ge=1,
+        ),
     ]
 
 
