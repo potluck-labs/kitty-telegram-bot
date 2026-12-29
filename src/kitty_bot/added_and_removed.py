@@ -2,9 +2,9 @@
 
 import logging
 
-from aiogram import Router
+from aiogram import Bot, Router
 from aiogram.enums import ChatMemberStatus
-from aiogram.types import ChatMemberUpdated, Update
+from aiogram.types import ChatMemberUpdated, Message, Update
 
 from kitty_bot.backend import (
     ActorNotRegistered,
@@ -15,6 +15,17 @@ from kitty_bot.backend import (
 from kitty_bot.group_chats import is_group_chat
 
 logger = logging.getLogger(__name__)
+
+
+def is_addition(message: Message) -> bool:
+    """Say if this message tells the chat that someone added the bot.
+
+    The `my_chat_member` update can't say this, because one also arrives for the new chat when a
+    chat becomes a supergroup.
+    """
+    bot = message.bot
+    members = message.new_chat_members or []
+    return bot is not None and any(member.id == bot.id for member in members)
 
 
 def is_removal(change: ChatMemberUpdated) -> bool:
@@ -32,8 +43,20 @@ def is_removal(change: ChatMemberUpdated) -> bool:
 def added_and_removed_router() -> Router:
     """Build a new router, because aiogram lets each one join only one dispatcher."""
     router = Router()
+    router.message.register(welcome_chat, is_addition)
     router.my_chat_member.register(unlink_chat, is_removal)
     return router
+
+
+async def welcome_chat(message: Message, bot: Bot) -> None:
+    """Say how the chat gets a Group.
+
+    The command names the bot, because a plain one may not reach it (ADR 0008).
+    """
+    await message.answer(
+        f"Hi, I'm Kitty. To make a Group for this chat, send /start@{(await bot.me()).username}"
+        " here. To use a Group you have, send /group link in our private chat."
+    )
 
 
 async def unlink_chat(

@@ -8,6 +8,8 @@ from typing import Any
 import httpx
 import pytest
 from aiogram import Bot
+from aiogram.methods import SendMessage
+from aiogram.types import Update
 
 from tests.harness.backend import FakeBackend, Write, problem
 from tests.harness.logs import LogOutput
@@ -15,12 +17,16 @@ from tests.harness.telegram import FakeTelegram
 from tests.harness.updates import (
     ANA,
     BEN,
+    CARA,
+    KITTY,
     PRIVATE,
     TELEGRAM_GROUP,
     assert_no_trace,
+    bot_added,
     bot_removed,
     bot_status_changed,
     feed,
+    service_message,
 )
 
 pytestmark = pytest.mark.usefixtures("started_bot")
@@ -154,3 +160,71 @@ async def test_any_other_change_of_the_bot_in_a_chat_leaves_no_trace(
     await feed(bot_status_changed(old, new, ANA, chat), bot, backend)
 
     assert_no_trace(telegram, backend, logs)
+
+
+@pytest.mark.parametrize("chat", [BASIC_GROUP, TELEGRAM_GROUP], ids=["group", "supergroup"])
+@pytest.mark.parametrize("members", [[KITTY], [BEN, KITTY]], ids=["alone", "with a person"])
+async def test_an_addition_posts_a_welcome_message(
+    members: list[dict[str, Any]],
+    chat: dict[str, Any],
+    bot: Bot,
+    telegram: FakeTelegram,
+    backend: FakeBackend,
+    logs: LogOutput,
+) -> None:
+    await feed(bot_status_changed(LEFT, MEMBER, ANA, chat), bot, backend)
+    await feed(service_message({"new_chat_members": members}, ANA, chat), bot, backend)
+
+    [welcome] = telegram.calls
+    assert isinstance(welcome, SendMessage)
+    assert welcome.chat_id == chat["id"]
+    # With privacy mode on, a plain `/start` may not reach the bot (ADR 0008).
+    assert welcome.text == (
+        "Hi, I'm Kitty. To make a Group for this chat, send /start@kitty_test_bot here."
+        " To use a Group you have, send /group link in our private chat."
+    )
+    assert backend.calls == []
+    assert logs.getvalue() == ""
+
+
+OTHER_BOT = KITTY | {"id": 4200000043, "username": "other_bot"}
+BY_ANONYMOUS_ADMIN = {"sender_chat": TELEGRAM_GROUP}
+
+
+@pytest.mark.parametrize(
+    "update",
+    [
+        pytest.param(bot_added(BEN), id="by someone outside the allowlist"),
+        pytest.param(
+            service_message({"new_chat_members": [KITTY]} | BY_ANONYMOUS_ADMIN, ANONYMOUS_ADMIN),
+            id="by an anonymous admin",
+        ),
+        pytest.param(service_message({"new_chat_members": [CARA]}), id="of a person"),
+        pytest.param(service_message({"new_chat_members": [OTHER_BOT]}), id="of another bot"),
+    ],
+)
+async def test_an_addition_of_someone_else_or_by_a_stranger_leaves_no_trace(
+    update: Update, bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
+) -> None:
+    await feed(update, bot, backend)
+
+    assert_no_trace(telegram, backend, logs)
+
+
+async def test_a_chat_that_becomes_a_supergroup_is_neither_added_nor_removed(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
+) -> None:
+    for update in (
+        bot_status_changed(LEFT, MEMBER, ANA, TELEGRAM_GROUP),
+        service_message(
+            {"migrate_from_chat_id": BASIC_GROUP["id"]} | BY_ANONYMOUS_ADMIN,
+            ANONYMOUS_ADMIN,
+            TELEGRAM_GROUP,
+        ),
+        service_message({"migrate_to_chat_id": TELEGRAM_GROUP["id"]}, ANA, BASIC_GROUP),
+    ):
+        await feed(update, bot, backend)
+
+    assert "unlinkChat" not in backend.calls
+    assert telegram.calls == []
+    assert logs.getvalue() == ""

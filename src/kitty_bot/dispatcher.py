@@ -9,7 +9,7 @@ from aiogram import BaseMiddleware, Dispatcher
 from aiogram.dispatcher.middlewares.user_context import EVENT_FROM_USER_KEY
 from aiogram.types import TelegramObject, Update
 
-from kitty_bot.added_and_removed import added_and_removed_router, is_removal
+from kitty_bot.added_and_removed import added_and_removed_router, is_addition, is_removal
 from kitty_bot.backend import BackendClient
 from kitty_bot.command_list import (
     COMMANDS,
@@ -61,6 +61,7 @@ def bot_acts_on(update: Update, commands: Iterable[Command]) -> bool:
     return (
         is_private_start(update.message)
         or is_group_start(update.message)
+        or is_addition(update.message)
         or bool(read_command(update.message, commands))
     )
 

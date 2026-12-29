@@ -79,6 +79,22 @@ def bot_removed(sender: dict[str, Any] = ANA, chat: dict[str, Any] = TELEGRAM_GR
     return bot_status_changed({"status": "member"}, {"status": "left"}, sender, chat)
 
 
+def service_message(
+    content: dict[str, Any],
+    sender: dict[str, Any] = ANA,
+    chat: dict[str, Any] = TELEGRAM_GROUP,
+) -> Update:
+    """Build the update of a message that Telegram itself posts about a chat, with no text."""
+    raw = message(sender, chat) | content
+    del raw["text"]
+    return Update.model_validate({"update_id": 884214, "message": raw})
+
+
+def bot_added(sender: dict[str, Any] = ANA, chat: dict[str, Any] = TELEGRAM_GROUP) -> Update:
+    """Build the message that Telegram posts when someone adds the bot to a group chat."""
+    return service_message({"new_chat_members": [KITTY]}, sender, chat)
+
+
 async def feed(
     update: Update,
     bot: Bot,
