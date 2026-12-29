@@ -1,19 +1,29 @@
 """Writes the message of a Notification from its `data` alone (ADR 0005)."""
 
+from aiogram.utils.formatting import sizeof
+
+from kitty_bot.amounts import format_cents
 from kitty_bot.channel_api.models import (
+    Direction,
+    ExpenseTransaction,
+    MyShare,
     Notification,
     NotificationChatLinked,
     NotificationChatUnlinked,
     NotificationGroupRenamed,
     NotificationMemberJoined,
+    NotificationTransactionRecorded,
+    NotificationUntrackedMoneyAdded,
     Reason,
 )
+from kitty_bot.receipts import spent_on, write_receipt
+from kitty_bot.utf16 import MOST_MESSAGE_UNITS
 
 GENERIC_MESSAGE = "Something happened in Kitty that I can't show you yet."
 
 
 def write_message(content: Notification) -> str | None:
-    """Give the message, or `None` for a type that has no message here yet."""
+    """Give the message, or `None` for a type or a Transaction that has no words here yet."""
     match content.root:
         case NotificationMemberJoined(data=data):
             return f"{data.member.name} joined {data.group.name}"
@@ -39,5 +49,51 @@ def write_message(content: Notification) -> str | None:
                 f" {data.group.name}. The Group stays."
                 " To link it to a chat again, send /group link."
             )
+        case NotificationTransactionRecorded() as recorded:
+            return _transaction_recorded(recorded)
+        case NotificationUntrackedMoneyAdded() as added:
+            return _untracked_money_added(added)
         case _:
             return None
+
+
+def _transaction_recorded(notification: NotificationTransactionRecorded) -> str | None:
+    """Write who recorded a Transaction and the recipient's Share, and then the receipt."""
+    data = notification.data
+    recorder = data.transaction.root.recorded_by
+    if recorder is None:
+        return None  # An Income or a Transfer. Only its owner may record one.
+    start = f"{recorder.name} recorded this Transaction.{_my_share(data.my_share)}\n\n"
+    try:
+        receipt = write_receipt(data.transaction, most_units=MOST_MESSAGE_UNITS - sizeof(start))
+    except NotImplementedError:
+        return None  # A Loan or a Settlement has no receipt yet.
+    return start + receipt
+
+
+def _untracked_money_added(notification: NotificationUntrackedMoneyAdded) -> str | None:
+    """Write what someone recorded about money that the recipient paid or received."""
+    data = notification.data
+    transaction = data.transaction.root
+    match transaction:
+        case ExpenseTransaction():
+            what = f"for {spent_on(transaction)}"
+        case _:
+            return None  # A Loan or a Settlement has no words here yet.
+    match data.direction:
+        case Direction.paid:
+            verb, where = "paid", "came from"
+        case Direction.received:
+            verb, where = "received", "went to"
+    return (
+        f"{transaction.recorded_by.name} recorded that you {verb} {format_cents(data.amount.root)}"
+        f" {what} in {transaction.group.name}."
+        f" The money {where} your Untracked money.{_my_share(data.my_share)}"
+    )
+
+
+def _my_share(my_share: MyShare | None) -> str:
+    """Write the sentence about the recipient's Share, or nothing if they have none."""
+    if my_share is None or my_share.root is None:
+        return ""
+    return f" Your Share is {format_cents(my_share.root)}."

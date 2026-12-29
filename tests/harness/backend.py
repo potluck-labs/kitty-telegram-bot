@@ -331,6 +331,40 @@ def shared_expense(
     }
 
 
+def loan(lender: str, borrower: str, *, amount: int = 5000) -> dict[str, object]:
+    """Build a Loan in Flat 3B that its lender recorded, as the borrower sees it."""
+    return _between(lender, borrower, amount) | {
+        "kind": "loan",
+        "lender": _flat_member(lender),
+        "borrower": _flat_member(borrower),
+    }
+
+
+def settlement(
+    payer: str, payee: str, *, amount: int = 5000, balance: str = "shared"
+) -> dict[str, object]:
+    """Build a Settlement in Flat 3B that its payer recorded, as the payee sees it."""
+    return _between(payer, payee, amount) | {
+        "kind": "settlement",
+        "payer": _flat_member(payer),
+        "payee": _flat_member(payee),
+        "balance": balance,
+    }
+
+
+def _between(giver: str, receiver: str, amount: int) -> dict[str, object]:
+    """Build the fields that a Loan and a Settlement share. The giver recorded it."""
+    return _first_revision(amount, SENT_AT, None) | {
+        "group": {"id": FLAT_GROUP_ID, "name": "Flat 3B"},
+        "recorded_by": _flat_member(giver),
+        "my_account": _side(untracked_money(0)),
+    }
+
+
+def _flat_member(name: str) -> dict[str, object]:
+    return {"id": flat_member_id(name), "name": name}
+
+
 def flat_member_id(name: str) -> str:
     """Give the id of a Member of `flat_group()`. Anyone but the three Users is a placeholder."""
     users = {
@@ -563,6 +597,31 @@ def chat_unlinked(
         },
         user=user,
         chat=chat,
+    )
+
+
+def transaction_recorded(
+    item: dict[str, object], *, my_share: int | None, user: str
+) -> dict[str, object]:
+    """Build a `transaction_recorded` Notification. `shared_expense()` makes the Transaction."""
+    return notification(
+        "transaction_recorded", {"transaction": item, "my_share": my_share}, user=user
+    )
+
+
+def untracked_money_added(
+    item: dict[str, object], *, direction: str = "paid", my_share: int | None, user: str
+) -> dict[str, object]:
+    """Build an `untracked_money_added` Notification about all the money of a Transaction."""
+    return notification(
+        "untracked_money_added",
+        {
+            "transaction": item,
+            "amount": item["amount"],
+            "direction": direction,
+            "my_share": my_share,
+        },
+        user=user,
     )
 
 
