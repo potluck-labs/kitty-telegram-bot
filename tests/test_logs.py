@@ -2,8 +2,8 @@
 
 The first tests check single lines. The others send Zelda's commands as whole updates, through the
 real backend client, and look for her values in everything that the bot logs. The last ones do the
-same for Groups, with the crash reports too: a flow that lets people or a chat into a Group, a pull
-of Notifications, or a failed call belongs there.
+same for Groups and shared money, with the crash reports too: a flow in a group chat, a tap on a
+button, a pull of Notifications, or a failed call belongs there.
 """
 
 import json
@@ -1641,13 +1641,16 @@ async def test_no_log_line_about_a_pull_or_an_ack_that_fails_holds_a_private_val
     logs: LogOutput,
 ) -> None:
     start_error_tracker(EU_DSN, sentry)
-    pulls = iter([leased(*ABOUT_TRANSACTIONS)])
-    groups_api.get("/v1/notifications").mock(side_effect=lambda _: next(pulls, leased()))
-    groups_api.post("/v1/notifications/acks").mock(return_value=ACKED)
     # The first pull works, so the bot has every Notification in its hands when a call fails.
-    fails = {"leaseNotifications": lambda request: next(pulls, None) or answer_to(request)}
-    method = "GET" if operation == "leaseNotifications" else "POST"
-    failing = groups_api.request(method, path).mock(side_effect=fails.get(operation, answer_to))
+    first_pull = iter([leased(*ABOUT_TRANSACTIONS)])
+    if operation == "leaseNotifications":
+        groups_api.post("/v1/notifications/acks").mock(return_value=ACKED)
+        failing = groups_api.get(path).mock(
+            side_effect=lambda request: next(first_pull, None) or answer_to(request)
+        )
+    else:
+        groups_api.get("/v1/notifications").mock(side_effect=lambda _: next(first_pull, leased()))
+        failing = groups_api.post(path).mock(side_effect=answer_to)
 
     async with running_bot(bot, http_backend, hand_time, ZELDA_ID):
         await hand_time.move(2)
