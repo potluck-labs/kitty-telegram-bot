@@ -36,6 +36,11 @@ def reply_to(text: str) -> str:
             "/income <amount> [account] [on:] [note:]",
             "/income 2400 bank note:salary november",
         ),
+        (
+            "/loan",
+            "/loan <amount> <borrower> [by:] [from:] [into:] [in:] [on:] [note:]",
+            "/loan 50 @ben note:for the deposit",
+        ),
         ("/balance x", "/balance [in:]", "/balance in:flat-3b"),
         ("/timezone lisbon on:today", "/timezone [zone]", "/timezone lisbon"),
         (

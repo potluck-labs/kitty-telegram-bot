@@ -136,6 +136,14 @@ def _explain(problem: DraftProblem, usage: CommandUsage) -> str:
             return f"A Note has at most {MOST_NOTE_CHARACTERS} characters, and this one is longer."
         case CommandProblemKind.NOT_THE_PAYER:
             return "from: works only when you are the Payer. Only the Payer can pick the Account."
+        case CommandProblemKind.SAME_MEMBER:
+            return "The same Member is on both sides. Without by:, the money comes from you."
+        case CommandProblemKind.SENDER_ON_NO_SIDE:
+            return "You are on neither side. Only one of the two Members can record this."
+        case CommandProblemKind.NOT_THE_GIVER:
+            return "from: works only when the money comes from you. If you received it, use into:."
+        case CommandProblemKind.NOT_THE_RECEIVER:
+            return "into: works only when you received the money. If it comes from you, use from:."
         case SplitProblemKind.MIXED:
             return (
                 "A Split can't mix amounts and percentages."

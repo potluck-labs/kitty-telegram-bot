@@ -16,6 +16,7 @@ from kitty_bot.channel_api.models import (
     ExactSplit,
     ExpenseRequest,
     IncomeRequest,
+    LoanRequest,
     OriginChatId,
     PercentSplit,
     Share,
@@ -27,6 +28,7 @@ from kitty_bot.channel_api.models import (
 from kitty_bot.drafts import (
     ExpenseDraft,
     IncomeDraft,
+    LoanDraft,
     SplitDraft,
     SplitKind,
     TransferDraft,
@@ -51,6 +53,21 @@ class ExpenseParts:
     happened_at: datetime
 
 
+@dataclass(frozen=True, repr=False)
+class TwoMemberParts:
+    """What the names in the draft of a Loan or a Settlement mean.
+
+    It holds personal data, so `repr` shows none of it.
+    """
+
+    group: DirectoryGroup
+    giver: DirectoryMember
+    receiver: DirectoryMember
+    # The sender's own, for either side. Without one, the backend picks it as for an Expense.
+    account: DirectoryAccount | None
+    happened_at: datetime
+
+
 def build_expense(draft: ExpenseDraft, parts: ExpenseParts, chat_id: int) -> TransactionRequest:
     """Build the request of an Expense."""
     return TransactionRequest(
@@ -63,6 +80,23 @@ def build_expense(draft: ExpenseDraft, parts: ExpenseParts, chat_id: int) -> Tra
             split=_build_split(draft.split, parts.split_members),
             account_id=parts.account.id if parts.account else None,
             merchant=draft.merchant,
+            note=draft.note,
+            happened_at=parts.happened_at,
+            origin_chat_id=OriginChatId(ChannelId(str(chat_id))),
+        )
+    )
+
+
+def build_loan(draft: LoanDraft, parts: TwoMemberParts, chat_id: int) -> TransactionRequest:
+    """Build the request of a Loan."""
+    return TransactionRequest(
+        LoanRequest(
+            kind="loan",
+            amount=required(draft.amount),
+            group_id=parts.group.id,
+            lender_member_id=parts.giver.id,
+            borrower_member_id=parts.receiver.id,
+            account_id=parts.account.id if parts.account else None,
             note=draft.note,
             happened_at=parts.happened_at,
             origin_chat_id=OriginChatId(ChannelId(str(chat_id))),

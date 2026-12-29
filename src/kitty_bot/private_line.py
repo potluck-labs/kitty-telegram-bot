@@ -3,10 +3,9 @@
 The receipt in the chat never shows an Account, so this line says which one the sender used.
 """
 
-from kitty_bot.channel_api.models import Directory, Transaction
-from kitty_bot.resolver import default_account
-
-PAID_FROM_UNTRACKED = "Paid from Untracked money. Add your Accounts with /account new."
+from kitty_bot.channel_api.models import Directory, LoanTransaction, MemberRef, Transaction
+from kitty_bot.receipts import ADD_ACCOUNTS
+from kitty_bot.resolver import default_account, own_member
 
 
 def write_private_line(transaction: Transaction, directory: Directory) -> str | None:
@@ -18,8 +17,22 @@ def write_private_line(transaction: Transaction, directory: Directory) -> str | 
     account = own_side.root if own_side else None
     if account is None:
         return None
+    verb = "Received into" if _came_in(transaction, directory) else "Paid from"
     if account.is_untracked:
-        return PAID_FROM_UNTRACKED
+        return f"{verb} Untracked money. {ADD_ACCOUNTS}"
     default = default_account(directory)
     mark = " (default)" if default and default.id == account.id else ""
-    return f"Paid from your {account.name}{mark}"
+    return f"{verb} your {account.name}{mark}"
+
+
+def _came_in(transaction: Transaction, directory: Directory) -> bool:
+    """Say if the sender received the money. The Transaction doesn't say who the sender is."""
+    match transaction.root:
+        case LoanTransaction(borrower=receiver):
+            return _is_sender(receiver, directory)
+        case _:
+            return False
+
+
+def _is_sender(member: MemberRef, directory: Directory) -> bool:
+    return any(own_member(group).id == member.id for group in directory.groups)

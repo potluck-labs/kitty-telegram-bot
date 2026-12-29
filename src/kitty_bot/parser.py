@@ -26,6 +26,7 @@ from kitty_bot.drafts import (
     GroupAction,
     GroupDraft,
     IncomeDraft,
+    LoanDraft,
     MemberAction,
     MemberDraft,
     SplitDraft,
@@ -72,6 +73,21 @@ def parse_income(text: CommandText, _: Sequence[str]) -> IncomeDraft:
     return IncomeDraft(
         amount=arguments.amount(read_transaction_amount),
         account=arguments.optional_word(),
+        on=arguments.option("on"),
+        note=arguments.option("note"),
+        problems=arguments.problems(),
+    )
+
+
+def parse_loan(text: CommandText, _: Sequence[str]) -> LoanDraft:
+    arguments = Arguments(text, keys=("by", "from", "into", "in", "on", "note"))
+    return LoanDraft(
+        amount=arguments.amount(read_transaction_amount),
+        receiver=arguments.word(),
+        giver=arguments.option("by"),
+        from_account=arguments.option("from"),
+        into_account=arguments.option("into"),
+        group=arguments.option("in"),
         on=arguments.option("on"),
         note=arguments.option("note"),
         problems=arguments.problems(),

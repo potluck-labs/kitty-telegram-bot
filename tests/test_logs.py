@@ -57,6 +57,7 @@ from tests.harness.backend import (
     leased,
     link_code,
     linked_chat,
+    loan,
     member_joined,
     new_group,
     placeholder_id,
@@ -278,6 +279,20 @@ COMMANDS = {
             )
         ),
     ),
+    "/loan": Command(
+        "/loan 27381.64 waldemarius from:keksdose in:windmuehle note:kaution",
+        "createTransaction",
+        created_transaction(
+            loan(
+                "Zeldamina",
+                "Waldemarius",
+                amount=2738164,
+                own_account=TIN,
+                group_name="Windmuehle",
+                note="kaution",
+            )
+        ),
+    ),
 }
 
 # What `getGroup` answers about `MILL`.
@@ -310,6 +325,7 @@ PRIVATE_VALUES = {
     "Note of the Expense": "geheimer dip",
     "Note of the Income": "flohmarkt",
     "Note of the Transfer": "notgroschen",
+    "Note of the Loan": "kaution",
     "zone": "Reykjavik",
     "opening balance as typed": "72640.58",
     "opening balance in cents": "7264058",
@@ -325,6 +341,8 @@ PRIVATE_VALUES = {
     "Income in cents": "6135892",
     "Transfer as typed": "94827.35",
     "Transfer in cents": "9482735",
+    "Loan as typed": "27381.64",
+    "Loan in cents": "2738164",
 } | {f"text of {name}": command.text for name, command in COMMANDS.items()}
 
 
@@ -511,6 +529,28 @@ BALANCE_IN_CHAT = "/balance@kitty_test_bot"
 EXPENSE_IN_CHAT = (
     "/expense@kitty_test_bot 83914.27 knoblauch at:Quarkhaus from:sparstrumpf note:geheimer dip"
 )
+LOAN_IN_CHAT = (
+    "/loan@kitty_test_bot 83914.27 me by:@bram_utrecht into:sparstrumpf note:geheimer dip"
+)
+
+EXPENSE_OF_ZELDA = shared_expense(
+    "Knoblauch",
+    {"Zeldamina": 5000011, "Bramantius": 3391416},
+    payer="Zeldamina",
+    paid_from=SOCK,
+    group_name="Windmuehle",
+    merchant="Quarkhaus",
+    note="geheimer dip",
+)
+LOAN_TO_ZELDA = loan(
+    "Bramantius",
+    "Zeldamina",
+    amount=8391427,
+    recorded_by="Zeldamina",
+    own_account=SOCK,
+    group_name="Windmuehle",
+    note="geheimer dip",
+) | {"borrower": {"id": ANAS_FLAT_MEMBER_ID, "name": "Zeldamina"}}
 
 GROUP_VALUES = ZELDAS_VALUES | {
     "last name": "Quillfeather",
@@ -535,6 +575,7 @@ GROUP_VALUES = ZELDAS_VALUES | {
     "text of /member in a chat": MEMBER_IN_CHAT,
     "text of /balance in a chat": BALANCE_IN_CHAT,
     "text of /expense in a chat": EXPENSE_IN_CHAT,
+    "text of /loan in a chat": LOAN_IN_CHAT,
     "balance in cents": "7391846",
     "balance as shown": "73,918.46",
     "Expense as shown": "83,914.27",
@@ -675,6 +716,16 @@ FLOWS = {
         crashes=1,
         chat=LINKED_TO_MILL,
     ),
+    "a Loan in a group chat": Flow(
+        [in_group_chat(LOAN_IN_CHAT)],
+        ["getChat", "getDirectory", "createTransaction"],
+        # The second one goes to Zelda alone.
+        ["Loan €83,914.27\nLent by Bramantius to Zeldamina", "Received into your Spar"],
+        OF_ZELDA
+        | {"Group", "chat title", "chat id", "Placeholder Member", "text of /loan in a chat"},
+        crashes=1,
+        chat=LINKED_TO_MILL,
+    ),
     "a Group loses its chat": Flow(
         [in_group_chat(UNLINK_IN_CHAT), in_private(COMMANDS["/group unlink"].text)],
         [
@@ -720,6 +771,10 @@ def groups_api(backend_api: respx.MockRouter) -> respx.MockRouter:
         is_for_chat = "chat" in json.loads(request.content)
         return created_group(new_group("Windmuehle" if is_for_chat else "Bootstour"))
 
+    def record(request: httpx.Request) -> httpx.Response:
+        is_loan = json.loads(request.content)["kind"] == "loan"
+        return created_transaction(LOAN_TO_ZELDA if is_loan else EXPENSE_OF_ZELDA)
+
     backend_api.get("/v1/notifications").mock(return_value=leased())
     backend_api.get(WITH_CHAT_ID).mock(return_value=problem(404, "chat_not_linked"))
     backend_api.delete(WITH_CHAT_ID).mock(return_value=UNLINKED_CHAT)
@@ -738,19 +793,7 @@ def groups_api(backend_api: respx.MockRouter) -> respx.MockRouter:
         return_value=balances(own_line | {"group": {"id": FLAT_GROUP_ID, "name": "Windmuehle"}})
     )
     backend_api.get("/v1/me/accounts").mock(return_value=accounts(SOCK, untracked_money(0)))
-    backend_api.post("/v1/transactions").mock(
-        return_value=created_transaction(
-            shared_expense(
-                "Knoblauch",
-                {"Zeldamina": 5000011, "Bramantius": 3391416},
-                payer="Zeldamina",
-                paid_from=SOCK,
-                group_name="Windmuehle",
-                merchant="Quarkhaus",
-                note="geheimer dip",
-            )
-        )
-    )
+    backend_api.post("/v1/transactions").mock(side_effect=record)
     backend_api.post("/v1/groups").mock(side_effect=create_group)
     backend_api.post(LINK_CODE_PATH).mock(return_value=link_code(LINK_CODE))
     backend_api.post("/v1/chats").mock(return_value=linked_chat("Windmuehle"))
@@ -918,6 +961,17 @@ NOTIFICATIONS = {
         "Expense €83,914.27 for Knoblauch at Quarkhaus\nGroup: Windmuehle\n"
         "Paid by Bramantius\n€50,000.11: Zeldamina\n€33,914.16: Bramantius\n24 Nov 2025\n"
         "Note: geheimer dip",
+    ),
+    "untracked_money_added from a Loan": (
+        untracked_money_added(
+            loan("Bramantius", "Zeldamina", amount=8391427, group_name="Windmuehle"),
+            direction="received",
+            my_share=None,
+            user=TO_ZELDA,
+        ),
+        TO_ZELDA,
+        "Bramantius recorded a Loan in Windmuehle. Bramantius lent you €83,914.27."
+        " The money went to your Untracked money.",
     ),
     "untracked_money_added": (
         untracked_money_added(

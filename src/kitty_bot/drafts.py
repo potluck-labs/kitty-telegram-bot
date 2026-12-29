@@ -25,6 +25,12 @@ class CommandProblemKind(StrEnum):
     NOTE_TOO_LONG = "note_too_long"
     # `from:` names an Account of the sender, but another Member is the Payer.
     NOT_THE_PAYER = "not_the_payer"
+    # These four are about money that one Member gives another. The first two have no input.
+    SAME_MEMBER = "same_member"
+    SENDER_ON_NO_SIDE = "sender_on_no_side"
+    # `from:` works only for a sender who gives the money, and `into:` for one who receives it.
+    NOT_THE_GIVER = "not_the_giver"
+    NOT_THE_RECEIVER = "not_the_receiver"
 
 
 class SplitProblemKind(StrEnum):
@@ -169,6 +175,26 @@ class IncomeDraft(CommandDraft):
     account: str | None = None
     on: str | None = None
     note: str | None = None
+
+
+class TwoMemberDraft(CommandDraft):
+    """What the drafts of a Loan and of a Settlement share: one Member gives another one money."""
+
+    amount: int | None = None
+    # The lender or the payer. `None` is the sender.
+    giver: str | None = None
+    # The borrower or the payee.
+    receiver: str | None = None
+    # Someone can type both, but one of them is always a problem. The sender has only one side.
+    from_account: str | None = None
+    into_account: str | None = None
+    group: str | None = None
+    on: str | None = None
+    note: str | None = None
+
+
+class LoanDraft(TwoMemberDraft):
+    command: Literal["loan"] = "loan"
 
 
 class AccountAction(StrEnum):
