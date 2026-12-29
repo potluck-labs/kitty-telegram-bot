@@ -29,6 +29,7 @@ from kitty_bot.sign_up import (
     sign_up_router,
 )
 from kitty_bot.start_in_group_chat import is_group_start, start_in_group_chat_router
+from kitty_bot.supergroup_migration import is_migration, supergroup_migration_router
 from kitty_bot.taps import is_tap_with
 
 BUTTON_DATA = (
@@ -48,6 +49,9 @@ def bot_acts_on(update: Update, commands: Iterable[Command]) -> bool:
     """
     if update.callback_query is not None:
         return any(is_tap_with(data_type, update.callback_query) for data_type in BUTTON_DATA)
+    # An anonymous admin sends one of these in the name of the chat.
+    if update.message is not None and is_migration(update.message):
+        return True
     message = update.message or update.edited_message
     if message is not None and is_in_the_name_of_a_chat(message):
         return False
@@ -60,6 +64,11 @@ def bot_acts_on(update: Update, commands: Iterable[Command]) -> bool:
         or is_group_start(update.message)
         or bool(read_command(update.message, commands))
     )
+
+
+def skips_allowed_users(update: Update) -> bool:
+    """Say if the bot acts on this update whoever sent it, also outside `ALLOWED_USERS`."""
+    return update.message is not None and is_migration(update.message)
 
 
 class FirstHandler(BaseMiddleware):
@@ -75,10 +84,13 @@ class FirstHandler(BaseMiddleware):
         event: TelegramObject,
         data: dict[str, Any],
     ) -> Any:
-        sender = data.get(EVENT_FROM_USER_KEY)
-        if sender is None or sender.id not in self._allowed_users:
+        if not isinstance(event, Update):
             return None
-        if not isinstance(event, Update) or not self._acts_on(event):
+        if not skips_allowed_users(event):
+            sender = data.get(EVENT_FROM_USER_KEY)
+            if sender is None or sender.id not in self._allowed_users:
+                return None
+        if not self._acts_on(event):
             return None
         message = event.message or event.edited_message
         if message is not None and await names_another_bot(message, data["bot"]):
@@ -111,6 +123,7 @@ def build_dispatcher(
     dispatcher.include_routers(
         # Its error handlers come first, because the others would show the privacy notice.
         group_chats_router(),
+        supergroup_migration_router(),
         sign_up_router(),
         start_in_group_chat_router(),
         privacy_notice_router(),

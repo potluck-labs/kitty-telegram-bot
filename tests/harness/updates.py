@@ -25,6 +25,14 @@ ZELDAS_CHAT = {"id": ZELDA_ID, "type": "private", "first_name": "Zeldamina"}
 PRIVATE = {"id": 5550001, "type": "private", "first_name": "Ana"}
 TELEGRAM_GROUP = {"id": -1001234567890, "type": "supergroup", "title": "Flat 3B"}
 
+# Telegram puts this in `from` when the sender is an anonymous admin.
+GROUP_ANONYMOUS_BOT = {
+    "id": 1087968824,
+    "is_bot": True,
+    "first_name": "Group",
+    "username": "GroupAnonymousBot",
+}
+
 
 def message(
     sender: dict[str, Any] | None, chat: dict[str, Any] = PRIVATE, text: str = "37 lidl"
