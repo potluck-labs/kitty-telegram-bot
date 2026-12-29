@@ -295,31 +295,6 @@ async def test_an_expense_of_the_sender_alone_is_recorded_in_a_group(
     assert reply.text.startswith("Expense ")
 
 
-SHARED = "Kitty can't record shared Expenses yet."
-
-
-@pytest.mark.parametrize(
-    "options",
-    [
-        pytest.param("in:flat3b", id="no split, so every member shares"),
-        pytest.param("split:me,@ben", id="the split chooses the group"),
-        pytest.param("split:@ben", id="only another member"),
-        pytest.param("split:@ben=16,me=4", id="exact"),
-        pytest.param("split:@ana=60%,@ben=40%", id="percent"),
-    ],
-)
-async def test_an_expense_that_another_member_shares_is_not_recorded(
-    options: str, bot: Bot, telegram: FakeTelegram, backend: FakeBackend
-) -> None:
-    backend.answer_directory(CASH, BANK, UNTRACKED, more_groups=[FLAT_GROUP])
-
-    await send(f"/expense 20 groceries {options}", bot, backend)
-
-    assert backend.calls == ["getDirectory"]
-    [reply] = sent(telegram)
-    assert reply.text == SHARED
-
-
 UNKNOWN_BEN = 'No Member is named "@ben". Type the whole name or username. The closest is Ana.'
 
 
@@ -340,27 +315,6 @@ async def test_an_expense_that_names_a_wrong_member_is_not_recorded(
     assert backend.calls == ["getDirectory"]
     [reply] = sent(telegram)
     assert reply.text == f"{explanations}{USAGE}"
-
-
-@pytest.mark.parametrize(
-    "options",
-    [
-        pytest.param("by:@ben", id="the payer chooses the group"),
-        pytest.param("by:@ben in:flat3b split:me", id="the command names the group"),
-        pytest.param("by:@ben split:@ben,me", id="the payer has a share"),
-        pytest.param("by:@ben from:bank", id="an account of the sender"),
-    ],
-)
-async def test_an_expense_that_another_member_paid_is_not_recorded(
-    options: str, bot: Bot, telegram: FakeTelegram, backend: FakeBackend
-) -> None:
-    backend.answer_directory(CASH, BANK, UNTRACKED, more_groups=[FLAT_GROUP])
-
-    await send(f"/expense 20 groceries {options}", bot, backend)
-
-    assert backend.calls == ["getDirectory"]
-    [reply] = sent(telegram)
-    assert reply.text == SHARED
 
 
 @pytest.mark.parametrize(
@@ -389,7 +343,7 @@ async def test_an_expense_that_another_member_paid_is_not_recorded(
         ),
     ],
 )
-async def test_another_problem_of_a_shared_expense_comes_first(
+async def test_an_expense_in_a_group_with_a_wrong_name_is_not_recorded(
     command: str, explanation: str, bot: Bot, telegram: FakeTelegram, backend: FakeBackend
 ) -> None:
     backend.answer_directory(CASH, REVOLUT, UNTRACKED, more_groups=[FLAT_GROUP])

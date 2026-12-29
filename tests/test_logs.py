@@ -61,10 +61,10 @@ from tests.harness.backend import (
     new_group,
     placeholder_id,
     problem,
+    shared_expense,
     transfer,
     untracked_money,
 )
-from tests.harness.commands import parse_command
 from tests.harness.contract import check_request, check_response
 from tests.harness.error_tracker import EU_DSN, FakeSentry, run_until_crash
 from tests.harness.logs import LogOutput
@@ -251,6 +251,31 @@ COMMANDS = {
         "createTransaction",
         created_transaction(transfer(SOCK, TIN, amount=9482735, note="notgroschen")),
     ),
+    "/expense with exact amounts": Command(
+        "/expense 83914.27 knoblauch split:@zelda_porto=50000.11,@bram_utrecht=33914.16",
+        "createTransaction",
+        created_transaction(
+            shared_expense(
+                "Knoblauch",
+                {"Zeldamina": 5000011, "Bramantius": 3391416},
+                payer="Zeldamina",
+                paid_from=SOCK,
+                group_name="Windmuehle",
+            )
+        ),
+    ),
+    "/expense with percentages": Command(
+        "/expense 83914.27 knoblauch by:waldemarius split:zeldamina=61%,bramantius=39%",
+        "createTransaction",
+        created_transaction(
+            shared_expense(
+                "Knoblauch",
+                {"Zeldamina": 5118770, "Bramantius": 3272657},
+                payer="Waldemarius",
+                group_name="Windmuehle",
+            )
+        ),
+    ),
 }
 
 # What `getGroup` answers about `MILL`.
@@ -260,21 +285,6 @@ MILL_WITH_CHAT = group(
     chat_title="Tulpenplatz",
     chat_id=str(ZELDAS_GROUP_CHAT["id"]),
 )
-
-# The bot sends no request for these until milestone 4. Then they belong in `COMMANDS` again.
-SHARED_EXPENSES = {
-    "/expense with exact amounts": Command(
-        "/expense 83914.27 knoblauch split:@zelda_porto=50000.11,@bram_utrecht=33914.16",
-        "createTransaction",
-        created_transaction(expense("Knoblauch", SOCK, amount=8391427)),
-    ),
-    "/expense with percentages": Command(
-        "/expense 83914.27 knoblauch by:me split:zeldamina=61%,bramantius=39%",
-        "createTransaction",
-        created_transaction(expense("Knoblauch", SOCK, amount=8391427)),
-    ),
-}
-ALL_COMMANDS = COMMANDS | SHARED_EXPENSES
 
 # What no log line may hold. An amount in cents has 7 digits, so the 6 digits of the microseconds
 # in the time of a line can't look like one.
@@ -313,7 +323,7 @@ PRIVATE_VALUES = {
     "Income in cents": "6135892",
     "Transfer as typed": "94827.35",
     "Transfer in cents": "9482735",
-} | {f"text of {name}": command.text for name, command in ALL_COMMANDS.items()}
+} | {f"text of {name}": command.text for name, command in COMMANDS.items()}
 
 
 @pytest.fixture
@@ -385,13 +395,6 @@ async def test_no_log_line_about_recording_holds_a_private_value(
         request = change.calls.last.request
         check_request(command.operation, request)
         handled += [json.dumps(update), request.content.decode()]
-    for command in SHARED_EXPENSES.values():
-        update = update_of(command)
-        await dispatcher.feed_update(bot, Update.model_validate(update))
-        # There is no request, so the draft shows the amounts in cents.
-        draft = parse_command(command.text)
-        assert draft is not None
-        handled += [json.dumps(update), draft.model_dump_json()]
 
     # The bot had every value in its hands, and it reached the code that logs. The two codes come
     # only in an answer of the backend.
@@ -470,7 +473,7 @@ async def test_no_log_line_about_a_link_code_that_does_not_load_holds_it(
     assert_holds_no_private_value(logs.getvalue(), PRIVATE_VALUES)
 
 
-@pytest.mark.parametrize("command", ALL_COMMANDS.values(), ids=ALL_COMMANDS)
+@pytest.mark.parametrize("command", COMMANDS.values(), ids=COMMANDS)
 async def test_a_crash_after_a_command_leaves_private_values_out_of_the_logs_and_the_report(
     command: Command,
     backend_api: respx.MockRouter,
