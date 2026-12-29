@@ -63,6 +63,17 @@ async def tap_button(
     await dispatcher.feed_update(bot, tap(data, sender, chat, query_id="99", place=place))
 
 
+def changed_message(telegram: FakeTelegram, chat: dict[str, Any] = PRIVATE) -> EditMessageText:
+    """The one thing that the bot did besides answering the tap: a change of message 7."""
+    answer, change = telegram.calls
+    assert isinstance(answer, AnswerCallbackQuery)
+    assert answer.text is None
+    assert isinstance(change, EditMessageText)
+    assert (change.chat_id, change.message_id) == (chat["id"], 7)
+    telegram.calls.clear()
+    return change
+
+
 def popup(telegram: FakeTelegram) -> str:
     """The text of the one thing that the bot did: a popup that only the person who tapped sees."""
     [answer] = telegram.calls

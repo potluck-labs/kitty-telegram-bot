@@ -5,7 +5,7 @@ Ana is the recipient, and Cash is her Account on the Transaction.
 
 import pytest
 from aiogram import Bot
-from aiogram.methods import AnswerCallbackQuery, EditMessageText, SendMessage
+from aiogram.methods import EditMessageText
 
 from tests.harness.backend import (
     CASH,
@@ -28,11 +28,12 @@ from tests.harness.edits import (
 from tests.harness.receipts import (
     SHORT_ID,
     TRANSACTION_ID,
+    changed_message,
     link_flat_chat,
     receipt_buttons,
     tap_button,
 )
-from tests.harness.running import running_loop
+from tests.harness.running import deliver_to_user
 from tests.harness.telegram import FakeTelegram, buttons
 from tests.harness.time import TimeByHand
 from tests.harness.updates import ANA, PRIVATE
@@ -68,36 +69,6 @@ def flat_chat(backend: FakeBackend, telegram: FakeTelegram) -> None:
     answer_directory(backend)
 
 
-async def deliver(
-    item: dict[str, object],
-    bot: Bot,
-    telegram: FakeTelegram,
-    backend: FakeBackend,
-    hand_time: TimeByHand,
-) -> dict[str, str]:
-    """Let the loop send a Notification to Ana, and give the data of each button by its label."""
-    backend.queue_notifications(item)
-    async with running_loop(bot, backend, hand_time):
-        pass
-    [notification] = telegram.calls
-    assert isinstance(notification, SendMessage)
-    assert notification.chat_id == TO_ANA
-    telegram.calls.clear()
-    backend.calls.clear()
-    return {label: data for label, data in buttons(notification) if data is not None}
-
-
-def changed(telegram: FakeTelegram) -> EditMessageText:
-    """The one thing that the bot did besides answering the tap: a change of the Notification."""
-    answer, change = telegram.calls
-    assert isinstance(answer, AnswerCallbackQuery)
-    assert answer.text is None
-    assert isinstance(change, EditMessageText)
-    assert (change.chat_id, change.message_id) == (PRIVATE["id"], 7)
-    telegram.calls.clear()
-    return change
-
-
 @EVERY_TYPE
 async def test_edit_changes_the_notification_into_the_new_receipt(
     item: dict[str, object],
@@ -106,7 +77,7 @@ async def test_edit_changes_the_notification_into_the_new_receipt(
     backend: FakeBackend,
     hand_time: TimeByHand,
 ) -> None:
-    data = await deliver(item, bot, telegram, backend, hand_time)
+    data = await deliver_to_user(TO_ANA, item, bot, telegram, backend, hand_time)
     backend.answer_read(read_transaction(SECOND))
     backend.answer_edit(GROCERIES | {"revision": 3})
 
@@ -148,12 +119,12 @@ async def test_delete_asks_first_and_changes_the_notification_in_place(
     backend: FakeBackend,
     hand_time: TimeByHand,
 ) -> None:
-    data = await deliver(item, bot, telegram, backend, hand_time)
+    data = await deliver_to_user(TO_ANA, item, bot, telegram, backend, hand_time)
     backend.answer_read(read_transaction(SECOND))
 
     await tap_button(data["Delete"], bot, backend)
 
-    question = changed(telegram)
+    question = changed_message(telegram)
     assert question.text == f"Delete this?\n\n{SECOND_RECEIPT}"
     yes, _ = buttons(question)
     assert yes == ("Yes", f"tx:yes:{SHORT_ID}:2")
@@ -163,7 +134,7 @@ async def test_delete_asks_first_and_changes_the_notification_in_place(
     assert backend.writes == [
         Write(None, "tg:cb:99", transaction_id=TRANSACTION_ID, revision=2, actor_id=TO_ANA)
     ]
-    deleted = changed(telegram)
+    deleted = changed_message(telegram)
     assert deleted.text == f"Deleted: {SECOND_RECEIPT}"
     assert buttons(deleted) == []
 
@@ -173,12 +144,12 @@ async def test_a_button_of_an_old_revision_shows_the_current_receipt(
     label: str, bot: Bot, telegram: FakeTelegram, backend: FakeBackend, hand_time: TimeByHand
 ) -> None:
     recorded = transaction_recorded(GROCERIES, my_share=1845, user=TO_ANA)
-    data = await deliver(recorded, bot, telegram, backend, hand_time)
+    data = await deliver_to_user(TO_ANA, recorded, bot, telegram, backend, hand_time)
     backend.answer_read(read_transaction(SECOND))
 
     await tap_button(data[label], bot, backend)
 
-    current = changed(telegram)
+    current = changed_message(telegram)
     assert current.text == (
         f"This Transaction has changed. This is how it is now:\n\n{SECOND_RECEIPT}"
     )
@@ -191,12 +162,12 @@ async def test_a_button_of_a_deleted_transaction_says_that_it_is_deleted(
     label: str, bot: Bot, telegram: FakeTelegram, backend: FakeBackend, hand_time: TimeByHand
 ) -> None:
     edited = transaction_edited(GROCERIES, SECOND, edited_by="Ben", user=TO_ANA)
-    data = await deliver(edited, bot, telegram, backend, hand_time)
+    data = await deliver_to_user(TO_ANA, edited, bot, telegram, backend, hand_time)
     backend.answer_read(read_transaction(SECOND | {"deleted_at": SENT_AT}))
 
     await tap_button(data[label], bot, backend)
 
-    deleted = changed(telegram)
+    deleted = changed_message(telegram)
     assert deleted.text == f"Deleted: {SECOND_RECEIPT}"
     assert buttons(deleted) == []
     assert backend.writes == []

@@ -8,12 +8,14 @@ from itertools import count
 from uuid import UUID
 
 from aiogram import Bot
+from aiogram.methods import SendMessage
 
 from kitty_bot.app import run
 from kitty_bot.backend import BackendClient
 from kitty_bot.dispatcher import build_dispatcher
 from kitty_bot.notification_loop import NotificationLoop
 from tests.harness.backend import FakeBackend
+from tests.harness.telegram import FakeTelegram, buttons
 from tests.harness.time import TimeByHand, let_the_bot_act
 
 
@@ -81,3 +83,26 @@ async def running_loop(
             await running
     finally:
         running.cancel()
+
+
+async def deliver_to_user(
+    user: str,
+    item: dict[str, object],
+    bot: Bot,
+    telegram: FakeTelegram,
+    backend: FakeBackend,
+    hand_time: TimeByHand,
+) -> dict[str, str]:
+    """Let the loop send a Notification to a User, and give the data of each button by its label.
+
+    `user` is the Telegram id. Forget the calls that it took.
+    """
+    backend.queue_notifications(item)
+    async with running_loop(bot, backend, hand_time):
+        pass
+    [notification] = telegram.calls
+    assert isinstance(notification, SendMessage)
+    assert notification.chat_id == user
+    telegram.calls.clear()
+    backend.calls.clear()
+    return {label: data for label, data in buttons(notification) if data is not None}
