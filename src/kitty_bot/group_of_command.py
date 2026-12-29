@@ -70,6 +70,17 @@ async def find_group_to_edit_in(
     return GroupToRecordIn(directory, kept)
 
 
+def reply_to_group_changed(call: CommandCall[Any], own: GroupRef, name: str | None) -> str:
+    """Give the reply when the backend says that an edit names another Group.
+
+    `find_group_to_edit_in` checks this itself, so the backend refuses it only if the two disagree.
+    """
+    moved = DraftProblem(
+        kind=NameProblemKind.NOT_THE_SAME_GROUP, input=name or own.name, candidates=(own.name,)
+    )
+    return call.usage_reply(moved)
+
+
 async def find_group_to_manage(call: CommandCall[Any], name: str | None) -> DirectoryGroup | str:
     """Find the Group that the command is about, or give the reply that says why not.
 

@@ -39,10 +39,12 @@ def link_flat_chat(backend: FakeBackend, telegram: FakeTelegram) -> None:
     backend.answer_chat(chat_link("Flat 3B"))
 
 
-def receipt_buttons(revision: int = 1, kind: str = "expense") -> list[tuple[str, str | None]]:
-    """The buttons of a receipt. That of an Expense has the Edit button too."""
-    delete = ("Delete", f"tx:delete:{SHORT_ID}:{revision}")
-    return [("Edit", f"tx:edit:{SHORT_ID}:{revision}"), delete] if kind == "expense" else [delete]
+def receipt_buttons(revision: int = 1) -> list[tuple[str, str | None]]:
+    """The buttons of a receipt."""
+    return [
+        ("Edit", f"tx:edit:{SHORT_ID}:{revision}"),
+        ("Delete", f"tx:delete:{SHORT_ID}:{revision}"),
+    ]
 
 
 async def tap_button(

@@ -16,7 +16,6 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from pydantic import BeforeValidator, PlainSerializer
 
 from kitty_bot.channel_api.models import Id, Transaction
-from kitty_bot.editable_kinds import editable_kind_of
 
 
 def write_short_id(id_: Id) -> str:
@@ -85,7 +84,4 @@ def button_row(transaction: Transaction, *labels: tuple[str, ButtonAction]) -> I
 
 def receipt_buttons(transaction: Transaction) -> InlineKeyboardMarkup:
     """Build the buttons under the receipt of a Transaction."""
-    delete = ("Delete", ButtonAction.DELETE)
-    if editable_kind_of(transaction):
-        return button_row(transaction, ("Edit", ButtonAction.EDIT), delete)
-    return button_row(transaction, delete)
+    return button_row(transaction, ("Edit", ButtonAction.EDIT), ("Delete", ButtonAction.DELETE))

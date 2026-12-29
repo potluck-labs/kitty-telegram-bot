@@ -36,7 +36,6 @@ from kitty_bot.drafts import (
     CommandProblemKind,
     DraftProblem,
 )
-from kitty_bot.edit_button import CANT_EDIT_HERE
 from kitty_bot.edit_message import EditReference, read_reference
 from kitty_bot.editable_kinds import editable_kind_of
 from kitty_bot.group_chats import is_in_group_chat
@@ -159,8 +158,6 @@ async def _save(edit: _Edit, call: CommandCall[Any]) -> str | Reply | None:
     if isinstance(before, Reply):
         return before
     kind = editable_kind_of(before)
-    if kind is None:
-        return Reply(CANT_EDIT_HERE)
     if edit.sent.name != kind.command:
         return await _explain_other_command(call, edit, kind.command)
     if call.draft.problems:

@@ -9,7 +9,6 @@ from kitty_bot.drafts import (
     CommandProblemKind,
     DraftProblem,
     ExpenseDraft,
-    NameProblemKind,
     SplitDraft,
     SplitProblemKind,
     required,
@@ -18,6 +17,7 @@ from kitty_bot.group_of_command import (
     GroupToRecordIn,
     find_group_to_edit_in,
     find_group_to_record_in,
+    reply_to_group_changed,
 )
 from kitty_bot.recording import (
     ReadyRequest,
@@ -78,13 +78,8 @@ async def read_expense_edit(
     ready = _read(call, found, read_new_moment(call, found.directory))
     if isinstance(ready, str):
         return ready
-    # The bot checks this itself, so the backend refuses it only if the two disagree.
-    own = expense.group.name
-    moved = DraftProblem(
-        kind=NameProblemKind.NOT_THE_SAME_GROUP, input=call.draft.group or own, candidates=(own,)
-    )
-    replies = {**ready.replies_by_code, "group_changed": call.usage_reply(moved)}
-    return replace(ready, replies_by_code=replies)
+    moved = reply_to_group_changed(call, expense.group, call.draft.group)
+    return replace(ready, replies_by_code={**ready.replies_by_code, "group_changed": moved})
 
 
 def _read(

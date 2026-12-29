@@ -167,7 +167,7 @@ EVERY_KIND = pytest.mark.parametrize("case", CASES)
 
 
 @EVERY_KIND
-async def test_the_receipt_that_a_command_sends_has_a_delete_button(
+async def test_the_receipt_that_a_command_sends_has_both_buttons(
     case: Case, bot: Bot, telegram: FakeTelegram, backend: FakeBackend
 ) -> None:
     backend.answer_transaction(case.item)
@@ -180,7 +180,7 @@ async def test_the_receipt_that_a_command_sends_has_a_delete_button(
         receipt, private_line = sent_to_group_and_sender(telegram)
         assert buttons(private_line) == []
     assert receipt.text == case.receipt
-    assert buttons(receipt) == receipt_buttons(kind=str(case.item["kind"]))
+    assert buttons(receipt) == receipt_buttons()
 
 
 def changed(telegram: FakeTelegram, chat: dict[str, Any] = PRIVATE) -> EditMessageText:
@@ -243,7 +243,7 @@ async def test_a_tap_on_no_brings_the_receipt_back(
     receipt = changed(telegram, case.chat)
     # In a group chat, the receipt of each case leaves out Cash.
     assert receipt.text == case.receipt
-    assert buttons(receipt) == receipt_buttons(kind=str(case.item["kind"]))
+    assert buttons(receipt) == receipt_buttons()
 
 
 BOTH_CHATS = pytest.mark.parametrize(

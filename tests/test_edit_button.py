@@ -24,13 +24,9 @@ from tests.harness.backend import (
     category,
     expense,
     flat_member_id,
-    income,
-    loan,
     problem,
     read_transaction,
-    settlement,
     shared_expense,
-    transfer,
 )
 from tests.harness.edits import (
     CANT_EDIT_HERE,
@@ -77,7 +73,6 @@ from tests.harness.updates import (
     assert_no_trace,
     message,
     send,
-    sent,
     sent_to_group,
 )
 
@@ -131,27 +126,6 @@ async def test_the_receipt_of_an_expense_has_an_edit_button_next_to_delete(
     assert receipt.text == RECEIPT
     assert buttons(receipt) == receipt_buttons()
     assert private_line.text == "Paid from your Bank"
-
-
-@pytest.mark.parametrize(
-    ("text", "item"),
-    [
-        ("/income 50", income(CASH)),
-        ("/transfer 50 cash bank", transfer(CASH, BANK)),
-        ("/loan 50 @ben in:flat3b", loan("Ana", "Ben", own_account=CASH)),
-        ("/settle 50 @ben loan in:flat3b", settlement("Ana", "Ben", own_account=CASH)),
-    ],
-    ids=["Income", "Transfer", "Loan", "Settlement"],
-)
-async def test_the_other_four_kinds_have_no_edit_button(
-    text: str, item: dict[str, object], bot: Bot, telegram: FakeTelegram, backend: FakeBackend
-) -> None:
-    backend.answer_transaction(item)
-
-    await send(text, bot, backend)
-
-    [receipt] = sent(telegram)
-    assert buttons(receipt) == [("Delete", f"tx:delete:{SHORT_ID}:1")]
 
 
 async def test_a_tap_on_edit_sends_the_command_to_copy_with_the_reference(
@@ -316,7 +290,6 @@ async def test_a_tap_without_a_directory_asks_for_another_one(
             flat(),
             id="a Note with a line break",
         ),
-        pytest.param(loan("Ana", "Ben"), flat(), id="another kind, from made-up data"),
     ],
 )
 async def test_what_a_command_cannot_hold_cannot_be_edited_here(

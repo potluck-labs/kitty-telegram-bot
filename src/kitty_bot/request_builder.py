@@ -69,7 +69,8 @@ class TwoMemberParts:
     receiver: DirectoryMember
     # The sender's own, for either side. Without one, the backend picks it as for an Expense.
     account: DirectoryAccount | None
-    happened_at: datetime
+    # `None` only in an edit, which then keeps the date.
+    happened_at: datetime | None
 
 
 def build_expense(draft: ExpenseDraft, parts: ExpenseParts, chat_id: int) -> TransactionRequest:
@@ -129,9 +130,13 @@ def build_settlement(
 
 
 def build_income(
-    draft: IncomeDraft, account: DirectoryAccount | None, happened_at: datetime
+    draft: IncomeDraft, account: DirectoryAccount | None, happened_at: datetime | None
 ) -> TransactionRequest:
-    """Build the request of an Income. Without `account`, the backend uses the Default Account."""
+    """Build the request of an Income.
+
+    Without `account`, the backend uses the Default Account, and an edit keeps the Account that the
+    Income has. Only an edit can lack `happened_at`, and it then keeps the date.
+    """
     return TransactionRequest(
         IncomeRequest(
             kind="income",
@@ -147,9 +152,12 @@ def build_transfer(
     draft: TransferDraft,
     from_account: DirectoryAccount,
     to_account: DirectoryAccount,
-    happened_at: datetime,
+    happened_at: datetime | None,
 ) -> TransactionRequest:
-    """Build the request of a Transfer from one of the sender's Accounts to another."""
+    """Build the request of a Transfer from one of the sender's Accounts to another.
+
+    Only an edit can lack `happened_at`, and it then keeps the date.
+    """
     return TransactionRequest(
         TransferRequest(
             kind="transfer",
