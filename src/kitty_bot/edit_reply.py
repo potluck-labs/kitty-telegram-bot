@@ -145,8 +145,9 @@ class _Kind(NamedTuple):
 
     # The name of the command that records this kind.
     command: str
-    # Turns the command into the request, or gives the reply that says why not.
-    read: Callable[[CommandCall[Any], Any], Awaitable[ReadyRequest | str]]
+    # Turns the command into the request, or gives the reply that says why not. The number is that
+    # of the Members when the sender got the command.
+    read: Callable[[CommandCall[Any], Any, int], Awaitable[ReadyRequest | str | Reply]]
 
 
 # A kind that isn't here can't be edited, and its receipt has no Edit button.
@@ -181,8 +182,8 @@ async def _save(
         return await _explain_other_command(call, sent, right, chat)
     if call.draft.problems:
         return call.usage_reply()
-    ready = await kind.read(call, before.root)
-    if isinstance(ready, str):
+    ready = await kind.read(call, before.root, reference.member_count)
+    if not isinstance(ready, ReadyRequest):
         return ready
     try:
         # The backend checks the revision, so a retry of this update gets the same answer again.

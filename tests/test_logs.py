@@ -668,7 +668,7 @@ def edit_in_group_chat() -> Update:
     """Reply to the message that the Edit button sends."""
     question = (
         "@zelda_porto, copy this command, change it, and send it as a reply to this message:\n\n"
-        f"{COMMAND_TO_COPY}\n\nReference: AYkKXayWd0u8zrMCCZqAXQ:1:{ZELDAS_GROUP_CHAT['id']}:7"
+        f"{COMMAND_TO_COPY}\n\nReference: AYkKXayWd0u8zrMCCZqAXQ:1:3:{ZELDAS_GROUP_CHAT['id']}:7"
     )
     code = {
         "type": "code",

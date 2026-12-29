@@ -5,6 +5,8 @@ Payer and the Group, because without them it would mean the sender and maybe ano
 no Account and no date. An edit without them keeps both, and a group chat never sees an Account.
 """
 
+from typing import NamedTuple
+
 from kitty_bot.amounts import type_cents
 from kitty_bot.channel_api.models import (
     Directory,
@@ -28,7 +30,14 @@ class _CannotWrite(Exception):
     """No command can say this. The message holds no personal data."""
 
 
-def write_command(transaction: Transaction, directory: Directory) -> str | None:
+class WrittenCommand(NamedTuple):
+    """A command, and how many Members the Group had when the bot wrote it."""
+
+    text: str
+    member_count: int
+
+
+def write_command(transaction: Transaction, directory: Directory) -> WrittenCommand | None:
     """Write the command, or give `None` if no command reads back as the same Transaction.
 
     `directory` is that of any Member of the Group.
@@ -43,7 +52,7 @@ def write_command(transaction: Transaction, directory: Directory) -> str | None:
         return None
 
 
-def _write_expense(expense: ExpenseTransaction, directory: Directory) -> str:
+def _write_expense(expense: ExpenseTransaction, directory: Directory) -> WrittenCommand:
     group = own_group(directory, expense.group)
     if group is None:
         raise _CannotWrite("the Group is not in the directory")
@@ -73,7 +82,7 @@ def _write_expense(expense: ExpenseTransaction, directory: Directory) -> str:
     # the bot reads the command itself first. A line break or a word such as `note:` changes it.
     if parse_expense(CommandText(arguments), ()) != draft:
         raise _CannotWrite("the command reads back as something else")
-    return f"/expense {arguments}"
+    return WrittenCommand(f"/expense {arguments}", len(group.members))
 
 
 def _name_member(member_id: Id, group: DirectoryGroup) -> str:

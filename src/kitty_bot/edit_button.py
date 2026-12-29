@@ -34,12 +34,19 @@ async def send_command(_: CallbackQuery, tap: Tap) -> None:
         await tap.refuse(refusal)
         return
     receipt, person = tap.message, tap.query.from_user
-    reference = EditReference(
-        tap.button.transaction_id, tap.button.revision, receipt.chat_id, receipt.message_id
-    )
     command = write_command(transaction, directory)
-    if command is None or not fits(person, command, reference):
+    if command is None:
+        await tap.answer(CANT_EDIT_HERE)
+        return
+    reference = EditReference(
+        tap.button.transaction_id,
+        tap.button.revision,
+        command.member_count,
+        receipt.chat_id,
+        receipt.message_id,
+    )
+    if not fits(person, command.text, reference):
         await tap.answer(CANT_EDIT_HERE)
         return
     await tap.answer()
-    await send_command_to_copy(receipt, person, command, reference)
+    await send_command_to_copy(receipt, person, command.text, reference)

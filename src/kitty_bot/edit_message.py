@@ -1,7 +1,7 @@
 """The message that the Edit button sends: a command to copy, and a reference on the last line.
 
 The bot stores nothing between the tap and the reply. The reference says which revision a reply
-edits, and which message has the receipt.
+edits, how many Members the Group had, and which message has the receipt.
 """
 
 import re
@@ -18,7 +18,9 @@ from kitty_bot.transaction_buttons import read_revision, read_short_id, write_sh
 from kitty_bot.utf16 import MOST_MESSAGE_UNITS
 
 # No Telegram id has more than 16 digits.
-_REFERENCE = re.compile(r"Reference: ([^:]+):([0-9]{1,19}):(-?[1-9][0-9]{0,15}):([1-9][0-9]{0,15})")
+_REFERENCE = re.compile(
+    r"Reference: ([^:]+):([0-9]{1,19}):([1-9][0-9]{0,8}):(-?[1-9][0-9]{0,15}):([1-9][0-9]{0,15})"
+)
 
 
 @dataclass(frozen=True, repr=False)
@@ -28,13 +30,15 @@ class EditReference:
     transaction_id: Id
     # The one that the command was written from.
     revision: int
+    # How many Members the Group had then. A command without `split:` means all of them.
+    member_count: int
     # The receipt. After a group chat became a supergroup, only its old chat id finds an old one.
     chat_id: int
     message_id: int
 
     def write(self) -> str:
         """Write the last line of the message."""
-        numbers = f"{self.revision}:{self.chat_id}:{self.message_id}"
+        numbers = f"{self.revision}:{self.member_count}:{self.chat_id}:{self.message_id}"
         return f"Reference: {write_short_id(self.transaction_id)}:{numbers}"
 
 
@@ -57,7 +61,11 @@ def read_reference(message: Message) -> EditReference | None:
         return None
     try:
         reference = EditReference(
-            read_short_id(match[1]), read_revision(match[2]), int(match[3]), int(match[4])
+            read_short_id(match[1]),
+            read_revision(match[2]),
+            int(match[3]),
+            int(match[4]),
+            int(match[5]),
         )
     except ValueError:
         return None
