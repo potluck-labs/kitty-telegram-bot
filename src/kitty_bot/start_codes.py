@@ -16,7 +16,7 @@ def read_start_code(message: Message) -> dict[str, SecretStr]:
 
     No text there gives an empty dict, which aiogram takes as "not for this handler".
     """
-    start_code = text_after_command(message).strip()
+    start_code = text_after_command(message).typed.strip()
     return {"start_code": SecretStr(start_code)} if start_code else {}
 
 

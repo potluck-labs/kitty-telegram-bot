@@ -375,6 +375,26 @@ def test_a_mention_is_one_name_in_each_form_of_a_split(
     assert draft == ExpenseDraft(amount=3690, category="groceries", split=split)
 
 
+def test_a_mention_alone_is_a_rename_without_a_new_name() -> None:
+    draft = parse_command("/member rename Ben Novak", ["Ben Novak"])
+
+    assert draft is not None
+    assert draft.problems == (DraftProblem(kind=CommandProblemKind.MISSING_ARGUMENT, input=""),)
+
+
+def test_the_order_in_which_telegram_lists_the_mentions_does_not_matter() -> None:
+    draft = parse_command("/expense 12 rent split:Novak, Ben,Wu, Li", ["Wu, Li", "Novak, Ben"])
+
+    assert isinstance(draft, ExpenseDraft)
+    assert draft.split == SplitDraft(kind=SplitKind.EQUAL, members=("Novak, Ben", "Wu, Li"))
+
+
+def test_a_mention_on_the_command_word_changes_nothing() -> None:
+    text = "/member rename dad Father"
+
+    assert parse_command(text, ["/member"]) == parse_command(text)
+
+
 def test_an_emoji_before_or_in_a_mention_does_not_move_it() -> None:
     """Telegram counts each of these emoji as two characters, and Python as one."""
     names = ("Novak, Ben", "Wu \N{FOX FACE}, Li", "Roy, Al")
@@ -407,10 +427,6 @@ def test_a_typed_private_use_character_stays_as_typed_next_to_a_mention() -> Non
         (
             "/expense Novak, Ben rent",
             DraftProblem(kind=AmountProblemKind.NOT_AN_AMOUNT, input="Novak, Ben"),
-        ),
-        (
-            "/member rename Novak, Ben",
-            DraftProblem(kind=CommandProblemKind.MISSING_ARGUMENT, input=""),
         ),
         (
             "/income 50\nNovak, Ben",

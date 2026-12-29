@@ -21,21 +21,15 @@ def command_name(message: Message) -> str | None:
     return command[1] if command else None
 
 
-def text_after_command(message: Message) -> str:
+def text_after_command(message: Message) -> CommandText:
     """Return ` 12 lidl` for `/expense 12 lidl`, and an empty text if there is no command.
 
     The white space stays, because a line break after the command word matters to a parser.
     """
     command = _match_command(message)
-    return command.string[command.end() :] if command else ""
-
-
-def command_text_of(message: Message) -> CommandText:
-    """Give the same text as `text_after_command`, in which each tap-to-mention is one name."""
-    command = _match_command(message)
     if command is None:
         return CommandText("")
-    return CommandText.of(command.string, message.entities or (), command.end())
+    return CommandText.after(command.end(), command.string, message.entities or ())
 
 
 def command_key_of(message: Message) -> str:

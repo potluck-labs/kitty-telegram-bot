@@ -146,11 +146,11 @@ class Arguments:
     """
 
     def __init__(self, text: CommandText, keys: tuple[str, ...] | None = ()) -> None:
-        self._with_names = text.with_names
+        self._text = text
         line, *more_lines = text.marked.splitlines() or [""]
         first_key = None if keys is None else _KEY.search(line)
         self._words = line[: first_key.start() if first_key else None].split()
-        self._more_lines = self._with_names("\n".join(more_lines).strip())
+        self._more_lines = self._text.with_names("\n".join(more_lines).strip())
         self._problems: list[DraftProblem] = []
         self._is_missing_one = False
         # Every key is in here, so `option()` fails for one that the command doesn't have.
@@ -159,7 +159,7 @@ class Arguments:
         self._read_options(line, first_key, keys or ())
 
     def optional_word(self) -> str | None:
-        return self._with_names(self._words.pop(0)) if self._words else None
+        return self._text.with_names(self._words.pop(0)) if self._words else None
 
     def word(self) -> str | None:
         """Take a word that the command requires."""
@@ -169,7 +169,7 @@ class Arguments:
 
     def optional_rest(self) -> str | None:
         """Take every word that is left, such as the city `New York`."""
-        rest = self._with_names(" ".join(self._words))
+        rest = self._text.with_names(" ".join(self._words))
         self._words = []
         return rest or None
 
@@ -205,14 +205,14 @@ class Arguments:
 
     def option(self, key: str) -> str | None:
         value = self._options[key]
-        return None if value is None else self._with_names(value)
+        return None if value is None else self._text.with_names(value)
 
     def split(self, amount: int | None) -> SplitDraft | None:
         """Read `split:`. `amount` is that of the Expense, or `None` if it has a problem."""
         marked = self._options["split"]
         if marked is None:
             return None
-        split = read_split(marked, amount, self._with_names)
+        split = read_split(self._text.part(marked), amount)
         if isinstance(split, SplitDraft):
             return split
         self._option_problems += split
@@ -224,7 +224,7 @@ class Arguments:
         if self._is_missing_one:
             problems.append(DraftProblem(kind=CommandProblemKind.MISSING_ARGUMENT, input=""))
         if self._words:
-            extra = self._with_names(" ".join(self._words))
+            extra = self._text.with_names(" ".join(self._words))
             problems.append(DraftProblem(kind=CommandProblemKind.UNEXPECTED_ARGUMENT, input=extra))
         problems += self._option_problems
         if self._more_lines:
@@ -252,7 +252,7 @@ class Arguments:
                 )
             elif key in seen:
                 self._add_option_problem(CommandProblemKind.REPEATED_OPTION, match[0])
-            elif key == "note" and len(self._with_names(value)) > MOST_NOTE_CHARACTERS:
+            elif key == "note" and len(self._text.with_names(value)) > MOST_NOTE_CHARACTERS:
                 self._add_option_problem(CommandProblemKind.NOTE_TOO_LONG, match[0])
             elif value:
                 self._options[key] = value

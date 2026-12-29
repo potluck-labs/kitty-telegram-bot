@@ -31,7 +31,7 @@ from kitty_bot.actors import actor_of
 from kitty_bot.backend import BackendClient, BackendError
 from kitty_bot.command_call import CommandCall, Reply
 from kitty_bot.command_text import CommandText
-from kitty_bot.commands import command_name, command_text_of
+from kitty_bot.commands import command_name, text_after_command
 from kitty_bot.drafts import AccountAction, CommandDraft, GroupAction, MemberAction
 from kitty_bot.expense import record_expense, say_that_shared_expenses_wait
 from kitty_bot.group_chats import is_in_group_chat
@@ -263,7 +263,7 @@ def read_command(message: Message, commands: Iterable[Command]) -> dict[str, Any
     command = next((each for each in commands if each.name == name), None)
     if chat is None or command is None:
         return {}
-    return {"draft": command.read(command_text_of(message)), "command": command, "chat": chat}
+    return {"draft": command.read(text_after_command(message)), "command": command, "chat": chat}
 
 
 def commands_router() -> Router:

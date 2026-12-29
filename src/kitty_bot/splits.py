@@ -1,9 +1,9 @@
 """Reads `split:` into the Members it names and their numbers. It never looks up a name."""
 
 import re
-from collections.abc import Callable
 
 from kitty_bot.amounts import AmountProblem, read_transaction_amount
+from kitty_bot.command_text import CommandText
 from kitty_bot.drafts import DraftProblem, SplitDraft, SplitKind, SplitProblemKind
 from kitty_bot.match_key import username_key
 
@@ -11,25 +11,20 @@ from kitty_bot.match_key import username_key
 _PERCENT = re.compile(r"(100|[1-9][0-9]?)%")
 
 
-def read_split(
-    marked: str, amount: int | None, with_names: Callable[[str], str]
-) -> SplitDraft | list[DraftProblem]:
+def read_split(text: CommandText, amount: int | None) -> SplitDraft | list[DraftProblem]:
     """Read one of the three forms: `@ana,@ben`, `@ana=20,@ben=16.90`, or `@ana=60%,@ben=40%`.
 
     `amount` is that of the Expense, which exact amounts must add up to. Without it, nothing
     checks their sum.
-
-    `marked` has a mark for each tap-to-mention, and `with_names` puts the names back into a part.
     """
-    text = with_names(marked)
-    parts = [part.partition("=") for part in _split_at_commas(marked)]
-    members = tuple(with_names(name.strip()) for name, _, _ in parts)
-    typed_numbers = [with_names(number.strip()) for _, equals, number in parts if equals]
+    parts = [part.partition("=") for part in _split_at_commas(text.marked)]
+    members = tuple(text.with_names(name.strip()) for name, _, _ in parts)
+    typed_numbers = [text.with_names(number.strip()) for _, equals, number in parts if equals]
     if not all(members) or not all(typed_numbers) or len(typed_numbers) not in (0, len(members)):
-        return [DraftProblem(kind=SplitProblemKind.UNCLEAR, input=text)]
+        return [DraftProblem(kind=SplitProblemKind.UNCLEAR, input=text.typed)]
     percentages = [number for number in typed_numbers if number.endswith("%")]
     if percentages and len(percentages) < len(typed_numbers):
-        return [DraftProblem(kind=SplitProblemKind.MIXED, input=text)]
+        return [DraftProblem(kind=SplitProblemKind.MIXED, input=text.typed)]
 
     problems = _listed_twice(members)
     numbers: list[int] = []
@@ -46,7 +41,7 @@ def read_split(
         return SplitDraft(kind=SplitKind.EQUAL, members=members)
     total = 100 if percentages else amount
     if total is not None and sum(numbers) != total:
-        return [DraftProblem(kind=SplitProblemKind.DOES_NOT_ADD_UP, input=text)]
+        return [DraftProblem(kind=SplitProblemKind.DOES_NOT_ADD_UP, input=text.typed)]
     kind = SplitKind.PERCENT if percentages else SplitKind.EXACT
     return SplitDraft(kind=kind, members=members, numbers=tuple(numbers))
 
