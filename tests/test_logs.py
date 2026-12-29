@@ -78,6 +78,7 @@ from tests.harness.telegram import FakeTelegram
 from tests.harness.time import TimeByHand, let_the_bot_act
 from tests.harness.updates import (
     GROUP_ANONYMOUS_BOT,
+    MENTIONED_ID,
     ZELDA,
     ZELDA_ID,
     ZELDAS_CHAT,
@@ -197,6 +198,8 @@ class Command(NamedTuple):
     # The operation that makes the change, and its answer when it works.
     operation: str
     done: httpx.Response
+    # The names in the text that are a tap-to-mention.
+    mentions: tuple[str, ...] = ()
 
 
 COMMANDS = {
@@ -219,6 +222,12 @@ COMMANDS = {
         "/member rename waldemarius Kunigundula in:windmuehle",
         "renameMember",
         answer(200, group_member(PLACEHOLDER_ID, "Kunigundula", is_placeholder=True)),
+    ),
+    "/member rename with a tap-to-mention": Command(
+        "/member rename Waldemarius Kunigundula in:windmuehle",
+        "renameMember",
+        answer(200, group_member(PLACEHOLDER_ID, "Kunigundula", is_placeholder=True)),
+        mentions=("Waldemarius",),
     ),
     "/timezone": Command("/timezone reykjavik", "setTimeZone", CHANGED_TIME_ZONE),
     "/expense": Command(
@@ -271,6 +280,7 @@ PRIVATE_VALUES = {
     "Username of the other Member": "bram_utrecht",
     "first name of the other Member": "Bramantius",
     "Placeholder Member": "Waldemarius",
+    "Telegram id in the tap-to-mention": str(MENTIONED_ID),
     "new Placeholder Member": "Ottokarinus",
     "new name of the Placeholder Member": "Kunigundula",
     "Group": "Windmuehle",
@@ -321,7 +331,7 @@ def backend_api() -> Iterator[respx.MockRouter]:
 
 
 def update_of(command: Command) -> dict[str, object]:
-    return {"update_id": 1, "message": message(ZELDA, ZELDAS_CHAT, command.text)}
+    return {"update_id": 1, "message": message(ZELDA, ZELDAS_CHAT, command.text, command.mentions)}
 
 
 def refuse(command: Command) -> httpx.Response:

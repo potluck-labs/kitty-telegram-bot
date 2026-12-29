@@ -300,6 +300,53 @@ async def test_any_member_renames_a_placeholder_member(
     assert logs.getvalue() == ""
 
 
+@pytest.mark.parametrize("mentioned", ["Ben Novak", "BÉN NOVÁK", "Ben, Novak"])
+async def test_a_tap_to_mention_names_a_placeholder_member(
+    mentioned: str, bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
+) -> None:
+    backend.answer_chat(chat_link("Flat 3B"))
+    backend.answer_directory(more_groups=[flat_group(placeholders=["Ben Novak"])])
+    backend.answer_member_rename(
+        group_member(placeholder_id("Ben Novak"), "Big Ben", is_placeholder=True)
+    )
+    text = f"/member rename {mentioned} Big Ben"
+
+    await send(text, bot, backend, TELEGRAM_GROUP, mentions=[mentioned])
+
+    assert backend.calls == ["getChat", "getDirectory", "renameMember"]
+    assert backend.writes == [
+        Write(
+            {"name": "Big Ben"},
+            "tg:-1001234567890:7",
+            group_id=FLAT_GROUP_ID,
+            member_id=placeholder_id("Ben Novak"),
+        )
+    ]
+    assert sent_to_group(telegram).text == "Ben Novak is now Big Ben in Flat 3B."
+    assert logs.getvalue() == ""
+
+
+# The Member is named Ben, so the first one is too long, and the second one is only a prefix.
+@pytest.mark.parametrize("mentioned", ["Ben Novak", "Be"])
+async def test_a_tap_to_mention_that_matches_no_member_gets_the_closest_names(
+    mentioned: str, bot: Bot, telegram: FakeTelegram, backend: FakeBackend, logs: LogOutput
+) -> None:
+    backend.answer_chat(chat_link("Flat 3B"))
+    backend.answer_directory(more_groups=[FLAT_GROUP])
+    text = f"/member rename {mentioned} Benny"
+
+    await send(text, bot, backend, TELEGRAM_GROUP, mentions=[mentioned])
+
+    assert backend.calls == ["getChat", "getDirectory"]
+    assert sent_to_group(telegram).text == (
+        f'No Member is named "{mentioned}". Type the whole name or username.'
+        " The closest are Ben and Ana.\n\n"
+        "Usage: /member@kitty_test_bot rename <name> <new name> [in:]\n"
+        "Example: /member@kitty_test_bot rename me Benny"
+    )
+    assert logs.getvalue() == ""
+
+
 # A name isn't compared with itself, so Ben can become BEN.
 @pytest.mark.parametrize("named", ["me", "ben", "@ben_lisbon"])
 @pytest.mark.parametrize("new_name", ["Benny", "BEN"])

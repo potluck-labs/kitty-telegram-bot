@@ -5,6 +5,8 @@ import re
 from aiogram import Bot
 from aiogram.types import Message
 
+from kitty_bot.command_text import CommandText
+
 _COMMAND = re.compile(r"/(\w+)(?:@(\w+))?(?!\S)", re.ASCII)
 
 
@@ -26,6 +28,14 @@ def text_after_command(message: Message) -> str:
     """
     command = _match_command(message)
     return command.string[command.end() :] if command else ""
+
+
+def command_text_of(message: Message) -> CommandText:
+    """Give the same text as `text_after_command`, in which each tap-to-mention is one name."""
+    command = _match_command(message)
+    if command is None:
+        return CommandText("")
+    return CommandText.of(command.string, message.entities or (), command.end())
 
 
 def command_key_of(message: Message) -> str:
