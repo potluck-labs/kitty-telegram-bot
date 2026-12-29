@@ -30,6 +30,7 @@ from kitty_bot.accounts import (
 from kitty_bot.actors import actor_of
 from kitty_bot.backend import BackendClient, BackendError
 from kitty_bot.command_call import CommandCall, Reply
+from kitty_bot.command_text import CommandText
 from kitty_bot.commands import command_name, text_after_command
 from kitty_bot.drafts import AccountAction, CommandDraft, GroupAction, MemberAction
 from kitty_bot.expense import record_expense, say_that_shared_expenses_wait
@@ -92,7 +93,7 @@ class Command:
     name: str
     description: str
     # Reads the text after the command word. It also gets the names of the actions below.
-    parse: Callable[[str, Sequence[str]], CommandDraft]
+    parse: Callable[[CommandText, Sequence[str]], CommandDraft]
     # Every command has `None`, which is the command without an action.
     actions: Mapping[str | None, Action]
     # Where each action works that doesn't say it itself.
@@ -101,7 +102,7 @@ class Command:
     # The menu of group chats leaves out a command that has only this answer there.
     group_fallback: Handler = point_to_private_chat
 
-    def read(self, text: str) -> CommandDraft:
+    def read(self, text: CommandText) -> CommandDraft:
         """Read the text after the command word."""
         return self.parse(text, [action for action in self.actions if action is not None])
 

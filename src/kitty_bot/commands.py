@@ -5,6 +5,8 @@ import re
 from aiogram import Bot
 from aiogram.types import Message
 
+from kitty_bot.command_text import CommandText
+
 _COMMAND = re.compile(r"/(\w+)(?:@(\w+))?(?!\S)", re.ASCII)
 
 
@@ -19,13 +21,15 @@ def command_name(message: Message) -> str | None:
     return command[1] if command else None
 
 
-def text_after_command(message: Message) -> str:
+def text_after_command(message: Message) -> CommandText:
     """Return ` 12 lidl` for `/expense 12 lidl`, and an empty text if there is no command.
 
     The white space stays, because a line break after the command word matters to a parser.
     """
     command = _match_command(message)
-    return command.string[command.end() :] if command else ""
+    if command is None:
+        return CommandText("")
+    return CommandText.after(command.end(), command.string, message.entities or ())
 
 
 def command_key_of(message: Message) -> str:

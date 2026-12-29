@@ -10,6 +10,7 @@ from kitty_bot.actors import actor_of
 from kitty_bot.backend import BackendClient, BackendError
 from kitty_bot.command_call import CommandCall
 from kitty_bot.command_list import COMMANDS, Action, Chats, Command, read_command
+from kitty_bot.command_text import CommandText
 from kitty_bot.dispatcher import build_dispatcher
 from kitty_bot.drafts import CommandDraft, CommandProblemKind, DraftProblem
 from kitty_bot.parser import Arguments
@@ -21,7 +22,7 @@ class PetDraft(CommandDraft):
     name: str | None = None
 
 
-def parse_pet(text: str, actions: Sequence[str]) -> PetDraft:
+def parse_pet(text: CommandText, actions: Sequence[str]) -> PetDraft:
     arguments = Arguments(text)
     action = arguments.action(actions)
     name = arguments.rest() if action in {"adopt", "feed"} else None
@@ -62,13 +63,17 @@ PET = Command(
 )
 
 
-def _read(text: str) -> dict[str, Any]:
-    return read_command(Message.model_validate(message(ANA, PRIVATE, text)), COMMANDS)
+def _read(text: str, mentions: Sequence[str] = ()) -> dict[str, Any]:
+    raw = message(ANA, PRIVATE, text, mentions)
+    return read_command(Message.model_validate(raw), COMMANDS)
 
 
-def parse_command(text: str) -> CommandDraft | None:
-    """Read the text of one of the bot's commands, or give `None` for any other text."""
-    draft: CommandDraft | None = _read(text).get("draft")
+def parse_command(text: str, mentions: Sequence[str] = ()) -> CommandDraft | None:
+    """Read the text of one of the bot's commands, or give `None` for any other text.
+
+    Each of `mentions` is a name in the text that is a tap-to-mention.
+    """
+    draft: CommandDraft | None = _read(text, mentions).get("draft")
     return draft
 
 

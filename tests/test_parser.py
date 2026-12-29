@@ -339,6 +339,129 @@ def test_a_split_is_not_added_up_without_the_amount_of_the_expense() -> None:
     assert draft.problems == (DraftProblem(kind=AmountProblemKind.NOT_POSITIVE, input="0"),)
 
 
+# The second and the third have what cuts a Split, and the last one has what looks like an option.
+MENTIONED_NAMES = ("Ben Novak", "Novak, Ben", "Ben = Novak", "Ben by: Novak")
+
+
+@pytest.mark.parametrize("name", MENTIONED_NAMES)
+def test_a_mention_is_one_fixed_argument(name: str) -> None:
+    draft = parse_command(f"/member rename {name} Big Ben", [name])
+
+    assert draft == MemberDraft(action=MemberAction.RENAME, member=name, new_name="Big Ben")
+
+
+@pytest.mark.parametrize("name", MENTIONED_NAMES)
+def test_a_mention_is_one_name_in_by(name: str) -> None:
+    draft = parse_command(f"/expense 12 rent by:{name} from:bank", [name])
+
+    assert draft == ExpenseDraft(amount=1200, category="rent", payer=name, from_account="bank")
+
+
+@pytest.mark.parametrize("name", MENTIONED_NAMES)
+@pytest.mark.parametrize(
+    ("typed", "kind", "numbers"),
+    [
+        ("split:@ana,{},me", SplitKind.EQUAL, ()),
+        ("split:@ana=20,{}=16,40,me=0.50", SplitKind.EXACT, (2000, 1640, 50)),
+        ("split:@ana=50%, {} = 40%, me=10%", SplitKind.PERCENT, (50, 40, 10)),
+    ],
+)
+def test_a_mention_is_one_name_in_each_form_of_a_split(
+    typed: str, kind: SplitKind, numbers: tuple[int, ...], name: str
+) -> None:
+    draft = parse_command(f"/expense 36.90 groceries {typed.format(name)}", [name])
+
+    split = SplitDraft(kind=kind, members=("@ana", name, "me"), numbers=numbers)
+    assert draft == ExpenseDraft(amount=3690, category="groceries", split=split)
+
+
+def test_a_mention_alone_is_a_rename_without_a_new_name() -> None:
+    draft = parse_command("/member rename Ben Novak", ["Ben Novak"])
+
+    assert draft is not None
+    assert draft.problems == (DraftProblem(kind=CommandProblemKind.MISSING_ARGUMENT, input=""),)
+
+
+def test_the_order_in_which_telegram_lists_the_mentions_does_not_matter() -> None:
+    draft = parse_command("/expense 12 rent split:Novak, Ben,Wu, Li", ["Wu, Li", "Novak, Ben"])
+
+    assert isinstance(draft, ExpenseDraft)
+    assert draft.split == SplitDraft(kind=SplitKind.EQUAL, members=("Novak, Ben", "Wu, Li"))
+
+
+def test_a_mention_on_the_command_word_changes_nothing() -> None:
+    text = "/member rename dad Father"
+
+    assert parse_command(text, ["/member"]) == parse_command(text)
+
+
+def test_an_emoji_before_or_in_a_mention_does_not_move_it() -> None:
+    """Telegram counts each of these emoji as two characters, and Python as one."""
+    names = ("Novak, Ben", "Wu \N{FOX FACE}, Li", "Roy, Al")
+    text = f"/expense 12 rent at:\N{MONEY BAG}\N{HOUSE BUILDING} split:{','.join(names)}"
+    draft = parse_command(text, names)
+
+    assert draft == ExpenseDraft(
+        amount=1200,
+        category="rent",
+        merchant="\N{MONEY BAG}\N{HOUSE BUILDING}",
+        split=SplitDraft(kind=SplitKind.EQUAL, members=names),
+    )
+
+
+def test_a_typed_private_use_character_stays_as_typed_next_to_a_mention() -> None:
+    draft = parse_command("/member rename Ben Novak \ue000 Ben", ["Ben Novak"])
+
+    assert draft == MemberDraft(
+        action=MemberAction.RENAME, member="Ben Novak", new_name="\ue000 Ben"
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "problem"),
+    [
+        (
+            "/account close bank Novak, Ben",
+            DraftProblem(kind=CommandProblemKind.UNEXPECTED_ARGUMENT, input="Novak, Ben"),
+        ),
+        (
+            "/expense Novak, Ben rent",
+            DraftProblem(kind=AmountProblemKind.NOT_AN_AMOUNT, input="Novak, Ben"),
+        ),
+        (
+            "/income 50\nNovak, Ben",
+            DraftProblem(kind=CommandProblemKind.MORE_LINES, input="Novak, Ben"),
+        ),
+        (
+            "/expense 12 rent split:Novak, Ben=5,me",
+            DraftProblem(kind=SplitProblemKind.UNCLEAR, input="Novak, Ben=5,me"),
+        ),
+        (
+            "/expense 12 rent split:Novak, Ben=5,me=6",
+            DraftProblem(kind=SplitProblemKind.DOES_NOT_ADD_UP, input="Novak, Ben=5,me=6"),
+        ),
+        (
+            f"/income 50 note:Novak, Ben{'x' * 191}",
+            DraftProblem(kind=CommandProblemKind.NOTE_TOO_LONG, input="note:"),
+        ),
+    ],
+)
+def test_a_problem_shows_and_counts_a_mention_as_its_name(text: str, problem: DraftProblem) -> None:
+    draft = parse_command(text, ["Novak, Ben"])
+
+    assert draft is not None
+    assert draft.problems == (problem,)
+
+
+def test_a_name_mentioned_twice_in_a_split_is_a_problem() -> None:
+    draft = parse_command(
+        "/expense 12 rent split:Novak, Ben,novak, ben", ["Novak, Ben", "novak, ben"]
+    )
+
+    assert draft is not None
+    assert draft.problems == (DraftProblem(kind=SplitProblemKind.LISTED_TWICE, input="novak, ben"),)
+
+
 RECORDING_COMMANDS = ("/expense 12 groceries", "/transfer 200 bank cash", "/income 50")
 
 

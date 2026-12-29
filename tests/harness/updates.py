@@ -7,6 +7,7 @@ from typing import Any
 from aiogram import Bot
 from aiogram.methods import AnswerCallbackQuery, SendMessage
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from aiogram.utils.formatting import sizeof
 
 from kitty_bot.backend import BackendClient
 from kitty_bot.command_list import COMMANDS, Command
@@ -41,16 +42,36 @@ GROUP_ANONYMOUS_BOT = {
 }
 
 
+# The person that every tap-to-mention names. Kitty doesn't use the id.
+MENTIONED_ID = 5550642
+
+
 def message(
-    sender: dict[str, Any] | None, chat: dict[str, Any] = PRIVATE, text: str = "37 lidl"
+    sender: dict[str, Any] | None,
+    chat: dict[str, Any] = PRIVATE,
+    text: str = "37 lidl",
+    mentions: Sequence[str] = (),
 ) -> dict[str, Any]:
-    raw = {
+    """Build a message. Each of `mentions` is a name in the text that is a tap-to-mention."""
+    raw: dict[str, Any] = {
         "message_id": 7,
         "date": int(datetime.fromisoformat(SENT_AT).timestamp()),
         "chat": chat,
         "text": text,
     }
+    if mentions:
+        raw["entities"] = [_tap_to_mention(name, text) for name in mentions]
     return raw if sender is None else raw | {"from": sender}
+
+
+def _tap_to_mention(name: str, text: str) -> dict[str, Any]:
+    """Build the entity that Telegram puts on the first place of a name in a text."""
+    return {
+        "type": "text_mention",
+        "offset": sizeof(text[: text.index(name)]),
+        "length": sizeof(name),
+        "user": {"id": MENTIONED_ID, "is_bot": False, "first_name": name},
+    }
 
 
 def tap(data: str | None, sender: dict[str, Any] = ANA) -> Update:
@@ -120,9 +141,10 @@ async def send(
     commands: Sequence[Command] = COMMANDS,
     sent_at: datetime | None = None,
     allowed_users: frozenset[int] = frozenset({5550001}),
+    mentions: Sequence[str] = (),
 ) -> None:
     """Send a message to a bot that has Ana on its allowlist. `message()` has its send time."""
-    raw = message(sender, chat, text)
+    raw = message(sender, chat, text, mentions)
     if sent_at is not None:
         raw["date"] = int(sent_at.timestamp())
     update = Update.model_validate({"update_id": 1, "message": raw})

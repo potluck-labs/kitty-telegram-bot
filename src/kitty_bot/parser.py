@@ -14,6 +14,7 @@ from kitty_bot.amounts import (
     read_opening_balance,
     read_transaction_amount,
 )
+from kitty_bot.command_text import CommandText
 from kitty_bot.drafts import (
     MOST_NOTE_CHARACTERS,
     AccountAction,
@@ -36,7 +37,7 @@ from kitty_bot.splits import read_split
 _KEY = re.compile(r"(?<!\S)([^\W\d_]+):")
 
 
-def parse_expense(text: str, _: Sequence[str]) -> ExpenseDraft:
+def parse_expense(text: CommandText, _: Sequence[str]) -> ExpenseDraft:
     arguments = Arguments(text, keys=("at", "by", "from", "split", "in", "on", "note"))
     amount = arguments.amount(read_transaction_amount)
     return ExpenseDraft(
@@ -53,7 +54,7 @@ def parse_expense(text: str, _: Sequence[str]) -> ExpenseDraft:
     )
 
 
-def parse_transfer(text: str, _: Sequence[str]) -> TransferDraft:
+def parse_transfer(text: CommandText, _: Sequence[str]) -> TransferDraft:
     arguments = Arguments(text, keys=("on", "note"))
     return TransferDraft(
         amount=arguments.amount(read_transaction_amount),
@@ -65,7 +66,7 @@ def parse_transfer(text: str, _: Sequence[str]) -> TransferDraft:
     )
 
 
-def parse_income(text: str, _: Sequence[str]) -> IncomeDraft:
+def parse_income(text: CommandText, _: Sequence[str]) -> IncomeDraft:
     arguments = Arguments(text, keys=("on", "note"))
     return IncomeDraft(
         amount=arguments.amount(read_transaction_amount),
@@ -76,7 +77,7 @@ def parse_income(text: str, _: Sequence[str]) -> IncomeDraft:
     )
 
 
-def parse_account(text: str, actions: Sequence[str]) -> AccountDraft:
+def parse_account(text: CommandText, actions: Sequence[str]) -> AccountDraft:
     arguments = Arguments(text)
     action = arguments.action(actions)
     account = new_name = opening_balance = None
@@ -103,7 +104,7 @@ def parse_account(text: str, actions: Sequence[str]) -> AccountDraft:
     )
 
 
-def parse_group(text: str, actions: Sequence[str]) -> GroupDraft:
+def parse_group(text: CommandText, actions: Sequence[str]) -> GroupDraft:
     action = Arguments(text).action(actions)
     makes_one = action == GroupAction.NEW
     gives_name = action in (GroupAction.NEW, GroupAction.RENAME)
@@ -117,7 +118,7 @@ def parse_group(text: str, actions: Sequence[str]) -> GroupDraft:
     )
 
 
-def parse_member(text: str, actions: Sequence[str]) -> MemberDraft:
+def parse_member(text: CommandText, actions: Sequence[str]) -> MemberDraft:
     arguments = Arguments(text, keys=("in",))
     action = arguments.action(actions)
     member = arguments.word() if action == MemberAction.RENAME else None
@@ -130,7 +131,7 @@ def parse_member(text: str, actions: Sequence[str]) -> MemberDraft:
     )
 
 
-def parse_timezone(text: str, _: Sequence[str]) -> TimezoneDraft:
+def parse_timezone(text: CommandText, _: Sequence[str]) -> TimezoneDraft:
     arguments = Arguments(text)
     return TimezoneDraft(zone=arguments.optional_rest(), problems=arguments.problems())
 
@@ -140,13 +141,16 @@ class Arguments:
 
     `keys` has the options of the command. With `None`, a word such as `in:` is no option, but a
     part of a fixed argument.
+
+    A tap-to-mention stays one mark until its part is taken, so nothing in the name cuts the text.
     """
 
-    def __init__(self, text: str, keys: tuple[str, ...] | None = ()) -> None:
-        line, *more_lines = text.splitlines() or [""]
+    def __init__(self, text: CommandText, keys: tuple[str, ...] | None = ()) -> None:
+        self._text = text
+        line, *more_lines = text.marked.splitlines() or [""]
         first_key = None if keys is None else _KEY.search(line)
         self._words = line[: first_key.start() if first_key else None].split()
-        self._more_lines = "\n".join(more_lines).strip()
+        self._more_lines = self._text.with_names("\n".join(more_lines).strip())
         self._problems: list[DraftProblem] = []
         self._is_missing_one = False
         # Every key is in here, so `option()` fails for one that the command doesn't have.
@@ -155,7 +159,7 @@ class Arguments:
         self._read_options(line, first_key, keys or ())
 
     def optional_word(self) -> str | None:
-        return self._words.pop(0) if self._words else None
+        return self._text.with_names(self._words.pop(0)) if self._words else None
 
     def word(self) -> str | None:
         """Take a word that the command requires."""
@@ -165,7 +169,7 @@ class Arguments:
 
     def optional_rest(self) -> str | None:
         """Take every word that is left, such as the city `New York`."""
-        rest = " ".join(self._words)
+        rest = self._text.with_names(" ".join(self._words))
         self._words = []
         return rest or None
 
@@ -200,14 +204,15 @@ class Arguments:
         return None
 
     def option(self, key: str) -> str | None:
-        return self._options[key]
+        value = self._options[key]
+        return None if value is None else self._text.with_names(value)
 
     def split(self, amount: int | None) -> SplitDraft | None:
         """Read `split:`. `amount` is that of the Expense, or `None` if it has a problem."""
-        typed = self.option("split")
-        if typed is None:
+        marked = self._options["split"]
+        if marked is None:
             return None
-        split = read_split(typed, amount)
+        split = read_split(self._text.part(marked), amount)
         if isinstance(split, SplitDraft):
             return split
         self._option_problems += split
@@ -219,7 +224,7 @@ class Arguments:
         if self._is_missing_one:
             problems.append(DraftProblem(kind=CommandProblemKind.MISSING_ARGUMENT, input=""))
         if self._words:
-            extra = " ".join(self._words)
+            extra = self._text.with_names(" ".join(self._words))
             problems.append(DraftProblem(kind=CommandProblemKind.UNEXPECTED_ARGUMENT, input=extra))
         problems += self._option_problems
         if self._more_lines:
@@ -247,7 +252,7 @@ class Arguments:
                 )
             elif key in seen:
                 self._add_option_problem(CommandProblemKind.REPEATED_OPTION, match[0])
-            elif key == "note" and len(value) > MOST_NOTE_CHARACTERS:
+            elif key == "note" and len(self._text.with_names(value)) > MOST_NOTE_CHARACTERS:
                 self._add_option_problem(CommandProblemKind.NOTE_TOO_LONG, match[0])
             elif value:
                 self._options[key] = value
