@@ -30,7 +30,6 @@ from kitty_bot.resolver import (
     default_account,
     untracked_money_problem,
 )
-from kitty_bot.transaction_buttons import receipt_buttons
 
 logger = logging.getLogger(__name__)
 
@@ -122,10 +121,10 @@ async def record(
             return reply
         raise
     if not is_in_group_chat(call.message):
-        return Reply(write_receipt(transaction), receipt_buttons(transaction))
+        return Reply(write_receipt(transaction), receipt_of=transaction)
     return Reply(
         write_receipt(transaction, for_group_chat=True),
-        receipt_buttons(transaction),
+        receipt_of=transaction,
         private_text=write_private_line(transaction, directory),
     )
 

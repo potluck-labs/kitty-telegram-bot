@@ -7,9 +7,9 @@ from aiogram import F, Router
 from aiogram.types import CallbackQuery
 
 from kitty_bot.edit_message import EditReference, fits, send_command_to_copy
+from kitty_bot.editable_kinds import editable_kind_of
 from kitty_bot.transaction_buttons import ButtonAction, TransactionButton
 from kitty_bot.transaction_taps import REFUSALS, Tap, read_tap
-from kitty_bot.written_commands import write_command
 
 CANT_EDIT_HERE = "This Transaction can't be edited here, because one command can't hold all of it."
 
@@ -34,7 +34,8 @@ async def send_command(_: CallbackQuery, tap: Tap) -> None:
         await tap.refuse(refusal)
         return
     receipt, person = tap.message, tap.query.from_user
-    command = write_command(transaction, directory)
+    kind = editable_kind_of(transaction)
+    command = kind and kind.write(transaction.root, directory)
     if command is None:
         await tap.answer(CANT_EDIT_HERE)
         return

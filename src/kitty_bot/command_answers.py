@@ -21,6 +21,7 @@ from kitty_bot.drafts import CommandDraft
 from kitty_bot.group_chats import is_in_group_chat
 from kitty_bot.privacy_notice import BACKEND_FAILED
 from kitty_bot.private_only import point_to_private_chat
+from kitty_bot.transaction_buttons import receipt_buttons
 from kitty_bot.usage import CommandUsage
 
 logger = logging.getLogger(__name__)
@@ -80,7 +81,8 @@ async def send_reply(call: CommandCall[Any], reply: str | Reply | None) -> None:
     message = call.message
     # Several people can write in a group chat, so there the answer points at the command.
     send = message.reply if is_in_group_chat(message) else message.answer
-    await send(reply.text, reply_markup=reply.markup)
+    markup = receipt_buttons(reply.receipt_of) if reply.receipt_of else reply.markup
+    await send(reply.text, reply_markup=markup)
     if reply.private_text is not None:
         await send_privately(call, reply.private_text)
 

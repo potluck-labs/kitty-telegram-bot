@@ -10,9 +10,10 @@ id, and there the same message id could be another message.
 
 import logging
 from collections.abc import Awaitable, Callable, Iterable, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from functools import partial
-from typing import Any, NamedTuple
+from typing import Any
 
 from aiogram import Bot, Router
 from aiogram.enums import ChatType
@@ -37,13 +38,12 @@ from kitty_bot.drafts import (
 )
 from kitty_bot.edit_button import CANT_EDIT_HERE
 from kitty_bot.edit_message import EditReference, read_reference
-from kitty_bot.expense import read_expense_edit
+from kitty_bot.editable_kinds import editable_kind_of
 from kitty_bot.group_chats import is_in_group_chat
 from kitty_bot.private_line import write_private_line
 from kitty_bot.receipt_messages import ReceiptMessage, topic_of
 from kitty_bot.receipts import write_receipt
 from kitty_bot.recording import ReadyRequest, explain_refusal, say_where_to_check
-from kitty_bot.transaction_buttons import receipt_buttons
 from kitty_bot.transaction_taps import REPLIES_BY_CODE
 from kitty_bot.transactions import is_deleted, own_account
 from kitty_bot.utf16 import MOST_MESSAGE_UNITS
@@ -106,6 +106,18 @@ async def give_hint(message: Message) -> None:
     await message.answer(HINT)
 
 
+@dataclass(frozen=True, repr=False)
+class _Edit:
+    """What a reply edits, and the command that it does it with. `repr` shows no chat id."""
+
+    reference: EditReference
+    receipt: ReceiptMessage
+    sent: Command
+    chat: Chats
+    # Every command of the bot. The right one can be another than `sent`.
+    commands: Iterable[Command]
+
+
 async def answer_edit(
     message: Message,
     draft: CommandDraft,
@@ -129,52 +141,28 @@ async def answer_edit(
         topic=topic_of(message),
         wait=wait,
     )
-    save = partial(
-        _save, sent=command, chat=chat, commands=commands, reference=reference, receipt=receipt
-    )
-    reply = await run_handler(save, call)
+    edit = _Edit(reference, receipt, command, chat, commands)
+    reply = await run_handler(partial(_save, edit), call)
     if isinstance(reply, str):
         reply = f"{reply}\n\n{REPLY_AGAIN}"
     await send_reply(call, reply)
 
 
-class _Kind(NamedTuple):
-    """How to edit one kind of Transaction."""
-
-    # The name of the command that records this kind.
-    command: str
-    # Turns the command into the request, or gives the reply that says why not. The number is that
-    # of the Members when the sender got the command.
-    read: Callable[[CommandCall[Any], Any, int], Awaitable[ReadyRequest | str | Reply]]
-
-
-# A kind that isn't here can't be edited, and its receipt has no Edit button.
-_KINDS = {"expense": _Kind("expense", read_expense_edit)}
-
-
-async def _save(
-    call: CommandCall[Any],
-    *,
-    sent: Command,
-    chat: Chats,
-    commands: Iterable[Command],
-    reference: EditReference,
-    receipt: ReceiptMessage,
-) -> str | Reply | None:
+async def _save(edit: _Edit, call: CommandCall[Any]) -> str | Reply | None:
     """Save the edit and change the receipt. Give a reply only if something is in the way.
 
     A `str` is a problem that another try can fix, so `answer_edit` adds how to try again. A `Reply`
     says everything itself.
     """
+    reference = edit.reference
     before = await _read_transaction(call, reference)
     if isinstance(before, Reply):
         return before
-    kind = _KINDS.get(before.root.kind)
+    kind = editable_kind_of(before)
     if kind is None:
         return Reply(CANT_EDIT_HERE)
-    if sent.name != kind.command:
-        right = next(command for command in commands if command.name == kind.command)
-        return await _explain_other_command(call, sent, right, chat)
+    if edit.sent.name != kind.command:
+        return await _explain_other_command(call, edit, kind.command)
     if call.draft.problems:
         return call.usage_reply()
     ready = await kind.read(call, before.root, reference.member_count)
@@ -191,14 +179,14 @@ async def _save(
         )
     except BackendError as error:
         if error.code in ("revision_conflict", "transaction_deleted"):
-            return await _show_current(call, reference, receipt)
+            return await _show_current(call, edit)
         if reply := error.pick_reply(REPLIES_BY_CODE):
             return Reply(reply)
         return await _explain_failure(call, error, ready)
-    if not await receipt.show_receipt(after):
+    if not await edit.receipt.show_receipt(after):
         # The limits of a group chat don't count for the private chat.
         await send_privately(call, SAVED_BUT_NOT_SHOWN)
-    if receipt.in_group_chat and _has_other_account(before, after):
+    if edit.receipt.in_group_chat and _has_other_account(before, after):
         private_line = write_private_line(after, ready.directory)
         if private_line is not None:
             await send_privately(call, private_line)
@@ -217,13 +205,14 @@ async def _read_transaction(
         raise
 
 
-async def _explain_other_command(
-    call: CommandCall[Any], sent: Command, right: Command, chat: Chats
-) -> str:
+async def _explain_other_command(call: CommandCall[Any], edit: _Edit, right_name: str) -> str:
     """Say which command edits this kind. The problems of the one that was sent don't matter."""
-    usage = await usage_of(right, chat, call.bot)
+    right = next(command for command in edit.commands if command.name == right_name)
+    usage = await usage_of(right, edit.chat, call.bot)
     problem = DraftProblem(
-        kind=CommandProblemKind.OTHER_COMMAND, input=f"/{sent.name}", candidates=(usage.command,)
+        kind=CommandProblemKind.OTHER_COMMAND,
+        input=f"/{edit.sent.name}",
+        candidates=(usage.command,),
     )
     return usage.reply(CommandDraft(), problem)
 
@@ -239,24 +228,22 @@ async def _explain_failure(call: CommandCall[Any], error: BackendError, ready: R
     raise error
 
 
-async def _show_current(
-    call: CommandCall[Any], reference: EditReference, receipt: ReceiptMessage
-) -> Reply:
+async def _show_current(call: CommandCall[Any], edit: _Edit) -> Reply:
     """Show what the Transaction is now, after the backend refused an edit of an old revision."""
-    current = await _read_transaction(call, reference)
+    current = await _read_transaction(call, edit.reference)
     if isinstance(current, Reply):
         return current
     if is_deleted(current):
-        await receipt.show_deleted(current)
+        await edit.receipt.show_deleted(current)
         # The receipt can say so already, and then the sender would see no answer.
         return Reply(DELETED_SINCE)
     start = f"{CHANGED_SINCE}\n\n"
     text = write_receipt(
         current,
-        for_group_chat=receipt.in_group_chat,
+        for_group_chat=edit.receipt.in_group_chat,
         most_units=MOST_MESSAGE_UNITS - sizeof(start),
     )
-    return Reply(start + text, receipt_buttons(current))
+    return Reply(start + text, receipt_of=current)
 
 
 def _has_other_account(before: Transaction, after: Transaction) -> bool:

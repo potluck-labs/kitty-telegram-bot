@@ -17,7 +17,6 @@ from kitty_bot.channel_api.models import (
     Id,
     PercentSplit,
     Split,
-    Transaction,
 )
 from kitty_bot.command_text import CommandText
 from kitty_bot.drafts import ExpenseDraft, SplitDraft, SplitKind
@@ -37,17 +36,13 @@ class WrittenCommand(NamedTuple):
     member_count: int
 
 
-def write_command(transaction: Transaction, directory: Directory) -> WrittenCommand | None:
-    """Write the command, or give `None` if no command reads back as the same Transaction.
+def write_expense(expense: ExpenseTransaction, directory: Directory) -> WrittenCommand | None:
+    """Write the command, or give `None` if no command reads back as the same Expense.
 
     `directory` is that of any Member of the Group.
     """
     try:
-        match transaction.root:
-            case ExpenseTransaction() as expense:
-                return _write_expense(expense, directory)
-            case _:
-                return None
+        return _write_expense(expense, directory)
     except _CannotWrite:
         return None
 
