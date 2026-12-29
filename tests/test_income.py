@@ -241,7 +241,8 @@ async def test_an_income_that_the_backend_may_have_recorded_says_to_check_first(
     assert backend.calls == ["getDirectory", "createTransaction"]
     [reply] = sent(telegram)
     assert reply.text == (
-        "I couldn't confirm that this was recorded. Check /account before you send it again."
+        "I couldn't confirm that this was recorded."
+        " Check /balance or /account before you send it again."
     )
     assert logs.messages("WARNING") == ["A command failed"]
     for personal in ("salary", "Bank"):

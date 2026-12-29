@@ -98,5 +98,5 @@ async def send_command(bot: Bot, backend: BackendClient, chat: dict[str, Any] = 
     router.message.register(answer_command)
     dispatcher = build_dispatcher(frozenset({5550001}), backend, acts_on=lambda _: True)
     dispatcher.include_router(router)
-    update = {"update_id": 1, "message": message(ANA, chat, "/balance")}
+    update = {"update_id": 1, "message": message(ANA, chat, "/made_up")}
     await dispatcher.feed_update(bot, Update.model_validate(update))

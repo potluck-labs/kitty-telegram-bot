@@ -93,11 +93,13 @@ async def test_the_menu_of_group_chats_lists_only_the_commands_that_work_there(
             ("transfer", "Record money moved between two of your Accounts"),
             ("income", "Record money that enters an Account from outside"),
             ("account", "See your Accounts, add one, or change one"),
+            ("balance", "See who owes whom"),
             ("group", ABOUT_GROUP),
             ("member", "See the Members of a Group, add a Placeholder Member, or rename a Member"),
             ("timezone", "See or change your time zone"),
         ],
         "all_group_chats": [
+            ("balance", "See who owes whom"),
             ("group", ABOUT_GROUP),
             ("member", "See the Members of a Group, add a Placeholder Member, or rename a Member"),
         ],

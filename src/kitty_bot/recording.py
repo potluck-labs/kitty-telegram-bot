@@ -24,7 +24,9 @@ from kitty_bot.receipts import write_receipt
 logger = logging.getLogger(__name__)
 
 NOT_CONFIRMED = (
-    "I couldn't confirm that this was recorded. Check /account before you send it again."
+    "I couldn't confirm that this was recorded."
+    # A shared Expense often changes no Account of the sender.
+    " Check /balance or /account before you send it again."
 )
 
 type RecordingDraft = ExpenseDraft | TransferDraft | IncomeDraft

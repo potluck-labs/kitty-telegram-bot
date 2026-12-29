@@ -15,6 +15,7 @@ from kitty_bot.channel_api.models import (
     Account,
     Ack,
     AckRequest,
+    BalanceLine,
     ChannelId,
     ChatLink,
     CreateAccountRequest,
@@ -24,6 +25,7 @@ from kitty_bot.channel_api.models import (
     Directory,
     ExpiringCode,
     Group,
+    GroupBalances,
     GroupMember,
     GroupRecipient,
     Id,
@@ -35,6 +37,8 @@ from kitty_bot.channel_api.models import (
     LinkChatRequest,
     Membership,
     MigrateChatRequest,
+    MyBalanceLine,
+    MyBalances,
     NameRequest,
     NoticeVersion,
     Notification,
@@ -237,6 +241,10 @@ class BackendClient(Protocol):
     ) -> CreatedGroup: ...
 
     async def get_group(self, actor: Actor, group_id: Id) -> Group: ...
+
+    async def get_group_balances(self, actor: Actor, group_id: Id) -> list[BalanceLine]: ...
+
+    async def get_my_balances(self, actor: Actor) -> list[MyBalanceLine]: ...
 
     async def rename_group(
         self, actor: Actor, group_id: Id, *, name: str, idempotency_key: str
@@ -493,6 +501,18 @@ class HttpBackendClient:
     async def get_group(self, actor: Actor, group_id: Id) -> Group:
         """Read a Group of the User with its current Members and its linked chat."""
         return await self._read(Group, f"/v1/groups/{group_id.root}", headers=_actor_headers(actor))
+
+    async def get_group_balances(self, actor: Actor, group_id: Id) -> list[BalanceLine]:
+        """Read who owes whom in a Group of the User. A pair that is settled has no line."""
+        answer = await self._read(
+            GroupBalances, f"/v1/groups/{group_id.root}/balances", headers=_actor_headers(actor)
+        )
+        return answer.lines
+
+    async def get_my_balances(self, actor: Actor) -> list[MyBalanceLine]:
+        """Read what the User owes and is owed in every Group."""
+        answer = await self._read(MyBalances, "/v1/me/balances", headers=_actor_headers(actor))
+        return answer.lines
 
     async def rename_group(
         self, actor: Actor, group_id: Id, *, name: str, idempotency_key: str

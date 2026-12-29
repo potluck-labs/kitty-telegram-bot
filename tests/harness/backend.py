@@ -25,17 +25,21 @@ from kitty_bot.backend import (
 from kitty_bot.channel_api.models import (
     Account,
     Ack,
+    BalanceLine,
     ChatLink,
     CreatedGroup,
     CreateGroupRequest,
     Directory,
     ExpiringCode,
     Group,
+    GroupBalances,
     GroupMember,
     Id,
     InviteCode,
     LeaseRenewal,
     Membership,
+    MyBalanceLine,
+    MyBalances,
     PrivacyNotice,
     Transaction,
     TransactionRequest,
@@ -372,6 +376,37 @@ def group_member(member_id: str, name: str, *, is_placeholder: bool = False) -> 
     return {"id": member_id, "name": name, "is_placeholder": is_placeholder}
 
 
+def balance_line(
+    debtor: str,
+    creditor: str,
+    amount: int,
+    *,
+    kind: str = "shared",
+    in_group: dict[str, object] | None = None,
+) -> dict[str, object]:
+    """Build a line of what one Member of Flat 3B owes another, by their names.
+
+    Only a line of `getMyBalances` has a Group. `FLAT_GROUP` is one.
+    """
+    ids = {
+        "Ana": ANAS_FLAT_MEMBER_ID,
+        "Ben": BENS_FLAT_MEMBER_ID,
+        "Cara": CARAS_FLAT_MEMBER_ID,
+    }
+    owed_by, owed_to = (
+        {"id": ids.get(name) or placeholder_id(name), "name": name} for name in (debtor, creditor)
+    )
+    line = {"kind": kind, "debtor": owed_by, "creditor": owed_to, "amount": amount}
+    if in_group is None:
+        return line
+    return line | {"group": {"id": in_group["id"], "name": in_group["name"]}}
+
+
+def balances(*lines: dict[str, object]) -> httpx.Response:
+    """Build the answer to `getGroupBalances` or `getMyBalances`. `balance_line()` makes a line."""
+    return answer(200, {"lines": lines})
+
+
 def new_group(name: str) -> dict[str, object]:
     """Build a Group that Ana just made. She is its Group owner and its only Member."""
     ana = {"id": ANAS_FLAT_MEMBER_ID, "name": "Ana", "is_placeholder": False}
@@ -611,6 +646,8 @@ class FakeBackend:
         self.answer_transaction(income(account("Bank", 0)))
         self._groups: dict[str, Group] = {}
         self._group_error: Refusal | None = None
+        self.answer_group_balances()
+        self.answer_my_balances()
         self.answer_group_rename(group("Flat 3C"))
         self.answer_new_placeholder("Dad")
         self.answer_member_rename(group_member(ANAS_FLAT_MEMBER_ID, "Ana"))
@@ -732,6 +769,30 @@ class FakeBackend:
     def refuse_group(self, response: httpx.Response) -> None:
         check_response("getGroup", response)
         self._group_error = failure(response)
+
+    def answer_group_balances(
+        self, *lines: dict[str, object], group_id: str = FLAT_GROUP_ID
+    ) -> None:
+        """Answer `getGroupBalances` for the id of this Group alone.
+
+        `balance_line()` makes a line. Without one, everyone is settled.
+        """
+        response = balances(*lines)
+        check_response("getGroupBalances", response)
+        parsed = GroupBalances.model_validate_json(response.content)
+        self._group_balances: dict[str, list[BalanceLine]] | Refusal = {group_id: parsed.lines}
+
+    def refuse_group_balances(self, response: httpx.Response) -> None:
+        check_response("getGroupBalances", response)
+        self._group_balances = failure(response)
+
+    def answer_my_balances(self, *lines: dict[str, object]) -> None:
+        """Answer `getMyBalances`. `balance_line()` makes a line, which needs its Group."""
+        response = balances(*lines)
+        check_response("getMyBalances", response)
+        self._my_balances: list[MyBalanceLine] | Refusal = MyBalances.model_validate_json(
+            response.content
+        ).lines
 
     def answer_group_rename(self, item: dict[str, object]) -> None:
         """Answer `renameGroup`. `group()` makes the item, with the new name."""
@@ -953,6 +1014,7 @@ class FakeBackend:
         self._deletion_error = self._membership = no_answer
         self._new_group = self._group_error = self._invite_codes = no_answer
         self._renamed_group = no_answer
+        self._group_balances = self._my_balances = no_answer
         self._new_placeholder = self._renamed_member = no_answer
         self._link_codes = self._link_error = self._unlink_error = no_answer
         self._migration_errors = [no_answer] * 1000
@@ -1143,6 +1205,20 @@ class FakeBackend:
         if str(group_id.root) not in self._groups:
             raise failure(problem(404, "not_found"))
         return self._groups[str(group_id.root)]
+
+    async def get_group_balances(self, actor: Actor, group_id: Id) -> list[BalanceLine]:
+        self.calls.append("getGroupBalances")
+        if isinstance(self._group_balances, Exception):
+            raise self._group_balances
+        if str(group_id.root) not in self._group_balances:
+            raise failure(problem(404, "not_found"))
+        return self._group_balances[str(group_id.root)]
+
+    async def get_my_balances(self, actor: Actor) -> list[MyBalanceLine]:
+        self.calls.append("getMyBalances")
+        if isinstance(self._my_balances, Exception):
+            raise self._my_balances
+        return self._my_balances
 
     async def rename_group(
         self, actor: Actor, group_id: Id, *, name: str, idempotency_key: str

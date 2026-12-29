@@ -45,11 +45,14 @@ from tests.harness.backend import (
     CREATED_USER,
     DELETED_ACCOUNT,
     DIRECTORY,
+    FLAT_GROUP,
     FLAT_GROUP_ID,
     UNLINKED_CHAT,
     account,
     accounts,
     answer,
+    balance_line,
+    balances,
     chat_link,
     created_account,
     created_group,
@@ -1033,6 +1036,41 @@ async def test_a_group_is_read_for_the_actor(
     assert found.model_dump(mode="json") == response.json()
 
 
+async def test_the_balances_of_a_group_are_read_for_the_actor(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    response = balances(
+        balance_line("Ben", "Ana", 1230), balance_line("Ana", "Dad", 5000, kind="loan")
+    )
+    check_response("getGroupBalances", response)
+    route = respx_mock.get(f"{FLAT_URL}/balances").mock(return_value=response)
+
+    lines = await http_backend.get_group_balances(ANA, FLAT_ID)
+
+    request = route.calls.last.request
+    check_request("getGroupBalances", request)
+    assert_sent_for_ana(request)
+    assert [line.model_dump(mode="json") for line in lines] == response.json()["lines"]
+
+
+async def test_the_senders_own_balances_are_read_for_the_actor(
+    respx_mock: respx.MockRouter, http_backend: HttpBackendClient
+) -> None:
+    response = balances(
+        balance_line("Ben", "Ana", 1230, in_group=FLAT_GROUP),
+        balance_line("Ana", "Dad", 5000, kind="loan", in_group=FLAT_GROUP),
+    )
+    check_response("getMyBalances", response)
+    route = respx_mock.get(f"{BACKEND_URL}/v1/me/balances").mock(return_value=response)
+
+    lines = await http_backend.get_my_balances(ANA)
+
+    request = route.calls.last.request
+    check_request("getMyBalances", request)
+    assert_sent_for_ana(request)
+    assert [line.model_dump(mode="json") for line in lines] == response.json()["lines"]
+
+
 async def test_a_renamed_group_sends_the_actor_the_key_and_the_name(
     respx_mock: respx.MockRouter, http_backend: HttpBackendClient
 ) -> None:
@@ -1220,6 +1258,7 @@ async def test_an_invite_code_is_read_for_the_actor_and_its_repr_hides_it(
     ("operation", "path", "response"),
     [
         ("getGroup", "", problem(404, "not_found")),
+        ("getGroupBalances", "/balances", problem(404, "not_found")),
         ("getInviteCode", "/invite-code", problem(404, "not_found")),
         ("getInviteCode", "/invite-code", problem(409, "personal_group_restricted")),
     ],
@@ -1235,6 +1274,7 @@ async def test_a_refused_read_of_a_group_says_why(
     respx_mock.get(f"{FLAT_URL}{path}").mock(return_value=response)
     reads: dict[str, Callable[[Actor, Id], Awaitable[object]]] = {
         "getGroup": http_backend.get_group,
+        "getGroupBalances": http_backend.get_group_balances,
         "getInviteCode": http_backend.get_invite_code,
     }
 

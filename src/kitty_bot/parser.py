@@ -19,6 +19,7 @@ from kitty_bot.drafts import (
     MOST_NOTE_CHARACTERS,
     AccountAction,
     AccountDraft,
+    BalanceDraft,
     CommandProblemKind,
     DraftProblem,
     ExpenseDraft,
@@ -102,6 +103,11 @@ def parse_account(text: CommandText, actions: Sequence[str]) -> AccountDraft:
         opening_balance=opening_balance,
         problems=arguments.problems(),
     )
+
+
+def parse_balance(text: CommandText, _: Sequence[str]) -> BalanceDraft:
+    arguments = Arguments(text, keys=("in",))
+    return BalanceDraft(group=arguments.option("in"), problems=arguments.problems())
 
 
 def parse_group(text: CommandText, actions: Sequence[str]) -> GroupDraft:

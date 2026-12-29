@@ -190,6 +190,11 @@ class AccountDraft(CommandDraft):
     opening_balance: int | None = None
 
 
+class BalanceDraft(CommandDraft):
+    command: Literal["balance"] = "balance"
+    group: str | None = None
+
+
 class TimezoneDraft(CommandDraft):
     """Without a zone and without problems, the command asks to see the time zone."""
 
