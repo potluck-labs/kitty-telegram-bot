@@ -12,12 +12,8 @@ from aiogram.types import TelegramObject, Update
 
 from kitty_bot.added_and_removed import added_and_removed_router, is_addition, is_removal
 from kitty_bot.backend import BackendClient
-from kitty_bot.command_list import (
-    COMMANDS,
-    Command,
-    commands_router,
-    read_command,
-)
+from kitty_bot.command_answers import commands_router
+from kitty_bot.command_list import COMMANDS, Command, read_command
 from kitty_bot.commands import names_another_bot
 from kitty_bot.delete_button import delete_button_router
 from kitty_bot.edit_button import edit_button_router

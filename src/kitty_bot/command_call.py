@@ -27,7 +27,7 @@ class Reply:
 class CommandCall[D: CommandDraft]:
     """One command that a person sent.
 
-    Its draft has no problems, except in `point_to_private_chat` (see command_list.py).
+    Its draft has no problems, except in `point_to_private_chat` (see command_answers.py).
 
     It holds personal data, so `repr` shows none of it.
     """

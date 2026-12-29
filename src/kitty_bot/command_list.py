@@ -1,22 +1,17 @@
-"""The commands of the bot, and the path from a message to their handlers.
+"""The commands of the bot, and how it reads one from a message.
 
 A handler gets a CommandCall and returns the reply. With `None` the bot sends nothing, because the
-chat gets a Notification instead. This module answers a command that has problems, and a command
-whose handler lets a BackendError through. A handler catches only the refusals that have their own
-reply, and raises the others again.
+chat gets a Notification instead. A handler catches only the refusals that have their own reply, and
+raises the others again. `command_answers.py` runs the handlers.
 """
 
-import logging
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
 from enum import Flag, auto
 from typing import Any
 
-from aiogram import Bot, Router
 from aiogram.enums import ChatType
-from aiogram.exceptions import AiogramError
-from aiogram.types import Message, User
+from aiogram.types import Message
 
 from kitty_bot.accounts import (
     add_account,
@@ -28,8 +23,6 @@ from kitty_bot.accounts import (
     reopen_account,
     show_accounts,
 )
-from kitty_bot.actors import actor_of
-from kitty_bot.backend import BackendClient, BackendError
 from kitty_bot.balances import show_balances
 from kitty_bot.command_call import CommandCall, Reply
 from kitty_bot.command_text import CommandText
@@ -60,19 +53,13 @@ from kitty_bot.parser import (
     parse_timezone,
     parse_transfer,
 )
-from kitty_bot.privacy_notice import BACKEND_FAILED
-from kitty_bot.private_only import point_to_private_chat
 from kitty_bot.settle import record_settlement
 from kitty_bot.timezone_command import show_or_set_time_zone
 from kitty_bot.transfer import record_transfer
 from kitty_bot.usage import CommandUsage, Usage
 
-logger = logging.getLogger(__name__)
-
 # Each handler takes the draft of its own command, so the type of the draft is open here.
 type Handler = Callable[[CommandCall[Any]], Awaitable[str | Reply | None]]
-
-GROUP_ONLY = "This command works only in a group chat."
 
 
 class Chats(Flag):
@@ -305,94 +292,3 @@ def read_command(message: Message, commands: Iterable[Command]) -> dict[str, Any
     if chat is None or command is None:
         return {}
     return {"draft": command.read(text_after_command(message)), "command": command, "chat": chat}
-
-
-def commands_router() -> Router:
-    """Build a new router, because aiogram lets each one join only one dispatcher."""
-    router = Router()
-    router.message.register(answer_command, read_command)
-    return router
-
-
-async def answer_command(
-    message: Message,
-    draft: CommandDraft,
-    command: Command,
-    chat: Chats,
-    bot: Bot,
-    event_from_user: User,
-    backend: BackendClient,
-    clock: Callable[[], datetime],
-) -> None:
-    """Reply with what the handler of the action returns, or say why it doesn't run."""
-    call = await build_call(message, draft, command, chat, bot, event_from_user, backend, clock)
-    await send_reply(call, await _reply_to(call, command, chat))
-
-
-async def build_call(
-    message: Message,
-    draft: CommandDraft,
-    command: Command,
-    chat: Chats,
-    bot: Bot,
-    sender: User,
-    backend: BackendClient,
-    clock: Callable[[], datetime],
-) -> CommandCall[Any]:
-    """Build what the handler of a command gets."""
-    usage = await usage_of(command, chat, bot)
-    return CommandCall(draft, message, actor_of(sender), clock, backend, bot, usage)
-
-
-async def usage_of(command: Command, chat: Chats, bot: Bot) -> CommandUsage:
-    """Say how to type a command in this kind of chat, with the name of the bot in a group chat."""
-    # The bot learned its username at startup, so this calls Telegram only in a test.
-    return command.usage_in(chat, (await bot.me()).username if chat is Chats.GROUP else None)
-
-
-async def send_reply(call: CommandCall[Any], reply: str | Reply | None) -> None:
-    """Send what a handler returned."""
-    if reply is None:
-        return
-    if isinstance(reply, str):
-        reply = Reply(reply)
-    message = call.message
-    # Several people can write in a group chat, so there the answer points at the command.
-    send = message.reply if is_in_group_chat(message) else message.answer
-    await send(reply.text, reply_markup=reply.markup)
-    if reply.private_text is not None:
-        await send_privately(call, reply.private_text)
-
-
-async def send_privately(call: CommandCall[Any], text: str) -> None:
-    """Send the private part of a reply. The chat has the rest already, so a failure is only logged.
-
-    Telegram refuses the message to someone who blocked the bot.
-    """
-    try:
-        # A private chat has the same id as the person.
-        await call.bot.send_message(int(call.actor.channel_user_id), text)
-    except AiogramError:
-        logger.warning("The bot couldn't send the private part of a reply", exc_info=True)
-
-
-async def _reply_to(call: CommandCall[Any], command: Command, chat: Chats) -> str | Reply | None:
-    if command.works(call.draft, chat):
-        if call.draft.problems:
-            return call.usage_reply()
-        handler = command.actions[call.draft.action].handler
-    elif chat is Chats.GROUP:
-        # This comes before the problems of the draft. They don't matter in this chat.
-        handler = point_to_private_chat
-    else:
-        return GROUP_ONLY
-    return await run_handler(handler, call)
-
-
-async def run_handler(handler: Handler, call: CommandCall[Any]) -> str | Reply | None:
-    """Give the reply of the handler, or a general one if it lets a BackendError through."""
-    try:
-        return await handler(call)
-    except BackendError as error:
-        logger.warning("A command failed", exc_info=True, extra={"backend_code": error.code})
-        return BACKEND_FAILED
