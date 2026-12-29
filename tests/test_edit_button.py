@@ -46,6 +46,8 @@ from tests.harness.updates import (
     ANA,
     BEN,
     CARA,
+    IN_REPLY_THREAD,
+    IN_TOPIC,
     KITTY,
     PRIVATE,
     TELEGRAM_GROUP,
@@ -133,9 +135,10 @@ async def press(
     chat: dict[str, Any] = TELEGRAM_GROUP,
     sender: dict[str, Any] = FROM_BEN,
     time: FakeTime | None = None,
+    place: dict[str, Any] | None = None,
 ) -> None:
     """Tap Edit under the receipt, which is message 7 of the chat."""
-    await feed(tap(EDIT, sender, chat, query_id="99"), bot, backend, time)
+    await feed(tap(EDIT, sender, chat, query_id="99", place=place), bot, backend, time)
 
 
 def asked(telegram: FakeTelegram, chat: dict[str, Any] = TELEGRAM_GROUP) -> SendMessage:
@@ -1139,6 +1142,84 @@ async def test_the_receipt_changes_with_the_old_chat_id_after_a_migration(
 
 
 # --- What the bot can't change any more, and the private line ---
+
+
+PLACES = pytest.mark.parametrize(
+    ("place", "thread_id"),
+    [
+        pytest.param(IN_TOPIC, 31, id="a topic"),
+        pytest.param(IN_REPLY_THREAD, None, id="a thread of replies"),
+        pytest.param({}, None, id="no thread"),
+    ],
+)
+
+
+@PLACES
+async def test_the_command_to_copy_goes_to_the_topic_of_the_receipt(
+    place: dict[str, Any],
+    thread_id: int | None,
+    bot: Bot,
+    telegram: FakeTelegram,
+    backend: FakeBackend,
+) -> None:
+    backend.answer_read(read_transaction(GROCERIES_FOR_BEN))
+
+    await press(bot, backend, place=place)
+
+    assert asked(telegram).message_thread_id == thread_id
+
+
+@PLACES
+async def test_a_new_receipt_after_an_edit_goes_to_the_topic_of_the_reply(
+    place: dict[str, Any],
+    thread_id: int | None,
+    bot: Bot,
+    telegram: FakeTelegram,
+    backend: FakeBackend,
+) -> None:
+    backend.answer_read(read_transaction(GROCERIES_FOR_BEN))
+    backend.answer_edit(EDITED_FOR_BEN)
+    telegram.refuse(EditMessageText, "Bad Request: message can't be edited")
+
+    await reply({"text": NEW_COMMAND} | place, bot, backend)
+
+    receipt = telegram.calls[-1]
+    assert isinstance(receipt, SendMessage)
+    assert (receipt.text, receipt.message_thread_id) == (EDITED_RECEIPT, thread_id)
+
+
+async def test_only_the_chat_of_the_reply_gets_its_topic_after_a_migration(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    backend.answer_read(read_transaction(GROCERIES_FOR_BEN))
+    backend.answer_edit(EDITED_FOR_BEN)
+    telegram.refuse(EditMessageText, "Bad Request: message can't be edited")
+    telegram.fail_sends(str(OLD_CHAT["id"]), upgraded(SendMessage(chat_id=1, text="x")))
+    old_reference = GROUP_REFERENCE.replace("-1001234567890", "-735100200")
+    to = question_message(question_text(old_reference))
+
+    await reply({"text": NEW_COMMAND} | IN_TOPIC, bot, backend, NEW_CHAT, to=to)
+
+    receipts = [call for call in telegram.calls if isinstance(call, SendMessage)]
+    assert [(receipt.chat_id, receipt.message_thread_id) for receipt in receipts] == [
+        (OLD_CHAT["id"], None),
+        (NEW_CHAT["id"], 31),
+    ]
+
+
+async def test_a_topic_of_the_old_chat_does_not_go_to_the_new_one(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend
+) -> None:
+    backend.answer_read(read_transaction(GROCERIES_FOR_BEN))
+    telegram.fail_sends(str(OLD_CHAT["id"]), upgraded(SendMessage(chat_id=1, text="x")))
+
+    await press(bot, backend, OLD_CHAT, place=IN_TOPIC)
+
+    questions = [call for call in telegram.calls if isinstance(call, SendMessage)]
+    assert [(question.chat_id, question.message_thread_id) for question in questions] == [
+        (OLD_CHAT["id"], 31),
+        (NEW_CHAT["id"], None),
+    ]
 
 
 @pytest.mark.parametrize("is_migrated", [False, True])

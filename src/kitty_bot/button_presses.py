@@ -25,7 +25,7 @@ from kitty_bot.backend import (
 )
 from kitty_bot.channel_api.models import IncomeTransaction, Transaction, TransferTransaction
 from kitty_bot.group_chats import is_group_chat
-from kitty_bot.receipt_messages import ReceiptMessage
+from kitty_bot.receipt_messages import ReceiptMessage, topic_of
 from kitty_bot.taps import answer_tap, idempotency_key_of
 from kitty_bot.transaction_buttons import TransactionButton
 
@@ -145,5 +145,12 @@ def read_press(
         # Only a message that a bot sent in inline mode has none, and this bot sends no such ones.
         return {}
     chat = query.message.chat
-    message = ReceiptMessage(bot, chat.id, query.message.message_id, is_group_chat(chat), wait)
+    message = ReceiptMessage(
+        bot,
+        chat.id,
+        query.message.message_id,
+        in_group_chat=is_group_chat(chat),
+        topic=topic_of(query.message),
+        wait=wait,
+    )
     return {"press": Press(query, callback_data, message, backend)}

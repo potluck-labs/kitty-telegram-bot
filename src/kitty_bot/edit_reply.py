@@ -43,7 +43,7 @@ from kitty_bot.edit_message import EditReference, read_reference
 from kitty_bot.expense import read_expense_edit
 from kitty_bot.group_chats import is_in_group_chat
 from kitty_bot.private_line import write_private_line
-from kitty_bot.receipt_messages import ReceiptMessage
+from kitty_bot.receipt_messages import ReceiptMessage, topic_of
 from kitty_bot.receipts import write_receipt
 from kitty_bot.recording import ReadyRequest, explain_refusal, say_where_to_check
 from kitty_bot.transaction_buttons import receipt_buttons
@@ -121,8 +121,14 @@ async def answer_edit(
 ) -> None:
     """Change the receipt to the new revision, or say why nothing changed."""
     call = await build_call(message, draft, command, chat, bot, event_from_user, backend, clock)
-    in_group_chat = is_in_group_chat(message)
-    receipt = ReceiptMessage(bot, reference.chat_id, reference.message_id, in_group_chat, wait)
+    receipt = ReceiptMessage(
+        bot,
+        reference.chat_id,
+        reference.message_id,
+        in_group_chat=is_in_group_chat(message),
+        topic=topic_of(message),
+        wait=wait,
+    )
     save = partial(
         _save, sent=command, chat=chat, commands=commands, reference=reference, receipt=receipt
     )

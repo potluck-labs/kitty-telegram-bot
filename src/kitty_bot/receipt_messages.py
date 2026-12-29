@@ -14,7 +14,13 @@ from functools import partial
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramBadRequest, TelegramMigrateToChat, TelegramRetryAfter
-from aiogram.types import ForceReply, InlineKeyboardMarkup, MessageEntity
+from aiogram.types import (
+    ForceReply,
+    InaccessibleMessage,
+    InlineKeyboardMarkup,
+    MaybeInaccessibleMessageUnion,
+    MessageEntity,
+)
 from aiogram.utils.formatting import sizeof
 
 from kitty_bot.channel_api.models import Transaction
@@ -35,6 +41,32 @@ _MOST_TRIES = 3
 
 
 @dataclass(frozen=True, repr=False)
+class Topic:
+    """A topic of a chat. Its thread id means nothing in any other chat.
+
+    The chat id is personal data, so `repr` shows none of it.
+    """
+
+    chat_id: int
+    thread_id: int
+
+
+def topic_of(message: MaybeInaccessibleMessageUnion) -> Topic | None:
+    """Give the topic that a message is in, or `None` if it is in none.
+
+    A reply in a chat without topics can have a thread id too, but Telegram takes no new message for
+    that one.
+    """
+    if (
+        isinstance(message, InaccessibleMessage)
+        or not message.is_topic_message
+        or message.message_thread_id is None
+    ):
+        return None
+    return Topic(message.chat.id, message.message_thread_id)
+
+
+@dataclass(frozen=True, repr=False)
 class ReceiptMessage:
     """A message of the bot that shows a Transaction, and what it can turn into.
 
@@ -46,6 +78,8 @@ class ReceiptMessage:
     message_id: int
     # Everyone in a group chat reads the message, so it never shows an Account there.
     in_group_chat: bool
+    # Where a new message goes. It can be in the supergroup that the chat of this message became.
+    topic: Topic | None
     wait: Callable[[float], Awaitable[None]]
 
     async def show_receipt(self, transaction: Transaction) -> bool:
@@ -86,7 +120,7 @@ class ReceiptMessage:
         markup: InlineKeyboardMarkup | ForceReply | None = None,
         entities: list[MessageEntity] | None = None,
     ) -> bool:
-        """Send a new message to the chat of this one. It gives `False` as `show` does."""
+        """Send a new message to the chat and the topic. It gives `False` as `show` does."""
         return await self._try_within_limits(partial(self._send, text, markup, entities))
 
     async def _change(self, text: str, markup: InlineKeyboardMarkup | None) -> None:
@@ -106,11 +140,21 @@ class ReceiptMessage:
         entities: list[MessageEntity] | None = None,
     ) -> None:
         """Send a new message to the chat, or to the supergroup that it became."""
-        send = partial(self.bot.send_message, text=text, reply_markup=markup, entities=entities)
+
+        async def send_to(chat_id: int) -> None:
+            topic = self.topic if self.topic and self.topic.chat_id == chat_id else None
+            await self.bot.send_message(
+                chat_id,
+                text,
+                message_thread_id=topic.thread_id if topic else None,
+                reply_markup=markup,
+                entities=entities,
+            )
+
         try:
-            await send(self.chat_id)
+            await send_to(self.chat_id)
         except TelegramMigrateToChat as error:
-            await send(error.migrate_to_chat_id)
+            await send_to(error.migrate_to_chat_id)
 
     async def _try_within_limits(self, attempt: Callable[[], Awaitable[None]]) -> bool:
         """Make the attempt, again after each wait that Telegram asks for. Say if it worked."""
