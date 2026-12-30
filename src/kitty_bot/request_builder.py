@@ -16,14 +16,21 @@ from kitty_bot.channel_api.models import (
     EqualSplit,
     ExactSplit,
     ExpenseRequest,
+    ExpenseTransaction,
+    Id,
     IncomeRequest,
     LoanRequest,
+    LoanTransaction,
     OriginChatId,
     PercentSplit,
+    RequestAmount,
+    RequestNote,
     SettlementRequest,
+    SettlementTransaction,
     Share,
     Share1,
     Split,
+    Transaction,
     TransactionRequest,
     TransferRequest,
 )
@@ -69,7 +76,8 @@ class TwoMemberParts:
     receiver: DirectoryMember
     # The sender's own, for either side. Without one, the backend picks it as for an Expense.
     account: DirectoryAccount | None
-    happened_at: datetime
+    # `None` only in an edit, which then keeps the date.
+    happened_at: datetime | None
 
 
 def build_expense(draft: ExpenseDraft, parts: ExpenseParts, chat_id: int) -> TransactionRequest:
@@ -129,9 +137,13 @@ def build_settlement(
 
 
 def build_income(
-    draft: IncomeDraft, account: DirectoryAccount | None, happened_at: datetime
+    draft: IncomeDraft, account: DirectoryAccount | None, happened_at: datetime | None
 ) -> TransactionRequest:
-    """Build the request of an Income. Without `account`, the backend uses the Default Account."""
+    """Build the request of an Income.
+
+    Without `account`, the backend uses the Default Account, and an edit keeps the Account that the
+    Income has. Only an edit can lack `happened_at`, and it then keeps the date.
+    """
     return TransactionRequest(
         IncomeRequest(
             kind="income",
@@ -147,9 +159,12 @@ def build_transfer(
     draft: TransferDraft,
     from_account: DirectoryAccount,
     to_account: DirectoryAccount,
-    happened_at: datetime,
+    happened_at: datetime | None,
 ) -> TransactionRequest:
-    """Build the request of a Transfer from one of the sender's Accounts to another."""
+    """Build the request of a Transfer from one of the sender's Accounts to another.
+
+    Only an edit can lack `happened_at`, and it then keeps the date.
+    """
     return TransactionRequest(
         TransferRequest(
             kind="transfer",
@@ -160,6 +175,58 @@ def build_transfer(
             happened_at=happened_at,
         )
     )
+
+
+def move_to_account(transaction: Transaction, account_id: Id) -> TransactionRequest:
+    """Build the request that changes only the sender's own Account.
+
+    It has no `happened_at`, so the date stays. Only the kinds in a Group have such a side.
+    """
+    current = transaction.root
+    amount = RequestAmount(current.amount.root)
+    note = RequestNote(current.note.root) if current.note else None
+    match current:
+        case ExpenseTransaction():
+            return TransactionRequest(
+                ExpenseRequest(
+                    kind="expense",
+                    amount=amount,
+                    group_id=current.group.id,
+                    category_id=current.category.id,
+                    payer_member_id=current.payer.id,
+                    split=current.split,
+                    account_id=account_id,
+                    merchant=current.merchant,
+                    note=note,
+                )
+            )
+        case LoanTransaction():
+            return TransactionRequest(
+                LoanRequest(
+                    kind="loan",
+                    amount=amount,
+                    group_id=current.group.id,
+                    lender_member_id=current.lender.id,
+                    borrower_member_id=current.borrower.id,
+                    account_id=account_id,
+                    note=note,
+                )
+            )
+        case SettlementTransaction():
+            return TransactionRequest(
+                SettlementRequest(
+                    kind="settlement",
+                    amount=amount,
+                    group_id=current.group.id,
+                    payer_member_id=current.payer.id,
+                    payee_member_id=current.payee.id,
+                    balance=current.balance,
+                    account_id=account_id,
+                    note=note,
+                )
+            )
+        case other:
+            raise NotImplementedError(f"no single Account to change for the kind {other.kind}")
 
 
 def _build_split(draft: SplitDraft | None, members: Sequence[DirectoryMember]) -> Split:

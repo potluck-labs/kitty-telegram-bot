@@ -75,7 +75,7 @@ def write_receipt(
             lines = _transfer(transfer)
         case other:
             raise NotImplementedError(f"no receipt for the kind {other.kind}")
-    end = [_date(transaction.root.happened_on.root.root)]
+    end = [write_date(transaction.root.happened_on.root.root)]
     note = transaction.root.note
     if note is not None and note.root:
         end.append(f"Note: {note.root}")
@@ -99,7 +99,12 @@ def spent_on(expense: ExpenseTransaction) -> str:
     """Write the Category, and the Merchant if there is one, such as `Eating out at Pizza Hut`."""
     if not expense.merchant:
         return expense.category.name
-    return f"{expense.category.name} at {cut(expense.merchant, _MOST_MERCHANT_UNITS)}"
+    return f"{expense.category.name} at {shorten_merchant(expense.merchant)}"
+
+
+def shorten_merchant(merchant: str) -> str:
+    """Cut a Merchant that is too long for a message."""
+    return cut(merchant, _MOST_MERCHANT_UNITS)
 
 
 def _share_lines(shares: Sequence[Share]) -> list[str]:
@@ -148,6 +153,6 @@ def _account(account: TransactionAccount) -> str:
     return f"{account.name} (closed)" if account.is_closed else account.name
 
 
-def _date(day: date) -> str:
+def write_date(day: date) -> str:
     """Show a date as `20 Nov 2026`."""
     return f"{day.day} {day:%b %Y}"

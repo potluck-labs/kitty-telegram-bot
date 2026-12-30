@@ -53,7 +53,7 @@ from aiogram.exceptions import (
 
 from kitty_bot.backend import BackendClient, BackendError, LeasedNotification
 from kitty_bot.channel_api.models import Ack, Id, Result
-from kitty_bot.notification_messages import GENERIC_MESSAGE, write_message
+from kitty_bot.notification_messages import GENERIC_MESSAGE, NotificationMessage, write_message
 from kitty_bot.supergroup_migration import MigratedChats
 from kitty_bot.telegram import was_accepted
 
@@ -372,10 +372,15 @@ class NotificationLoop:
                     _log_failure("A Notification still isn't sent", error, held.notification)
                     next_log = self._clock() + _LEASE_SECONDS
 
-    async def _send(self, notification: LeasedNotification, text: str) -> Result:
+    async def _send(self, notification: LeasedNotification, message: NotificationMessage) -> Result:
         """Send one Notification once, and say how that ended. Raise if Telegram didn't take it."""
         try:
-            await self._bot.send_message(notification.chat_id, text, request_timeout=SEND_SECONDS)
+            await self._bot.send_message(
+                notification.chat_id,
+                message.text,
+                reply_markup=message.buttons,
+                request_timeout=SEND_SECONDS,
+            )
         except _REFUSED:
             logger.warning(
                 "Telegram refuses a Notification for good",
@@ -422,14 +427,14 @@ class NotificationLoop:
             await asyncio.gather(working, stopping, return_exceptions=True)
 
 
-def _message_of(notification: LeasedNotification) -> str:
+def _message_of(notification: LeasedNotification) -> NotificationMessage:
     message = write_message(notification.content) if notification.content else None
     if message is None:
         logger.warning(
             "The bot has no message for a Notification, so it sends a generic one",
             extra={"notification_type": notification.type},
         )
-        return GENERIC_MESSAGE
+        return NotificationMessage(GENERIC_MESSAGE)
     return message
 
 

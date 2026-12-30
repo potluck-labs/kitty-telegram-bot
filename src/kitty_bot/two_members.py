@@ -5,18 +5,29 @@ One Member gives the money, and the other one receives it. The sender must be on
 on one side only.
 """
 
+from datetime import datetime
 from typing import NamedTuple
 
 from kitty_bot.channel_api.models import (
     Directory,
     DirectoryAccount,
-    DirectoryGroup,
     DirectoryMember,
+    GroupRef,
 )
 from kitty_bot.command_call import CommandCall
 from kitty_bot.drafts import CommandProblemKind, DraftProblem, TwoMemberDraft, required
-from kitty_bot.group_of_command import find_group_to_record_in
-from kitty_bot.recording import problems_in, read_moment, replies_about_account
+from kitty_bot.group_of_command import (
+    GroupToRecordIn,
+    find_group_to_edit_in,
+    find_group_to_record_in,
+    reply_to_group_changed,
+)
+from kitty_bot.recording import (
+    problems_in,
+    read_moment,
+    read_new_moment,
+    replies_about_account,
+)
 from kitty_bot.request_builder import TwoMemberParts
 from kitty_bot.resolver import find_member, find_open_account, own_member
 
@@ -40,10 +51,29 @@ async def find_two_members(call: CommandCall[TwoMemberDraft]) -> TwoMembers | st
     found = await find_group_to_record_in(call, draft.group, names)
     if isinstance(found, str):
         return found
-    parts = _look_up(call, found.directory, found.group)
-    if isinstance(parts, list):
-        return call.usage_reply(*parts)
-    return TwoMembers(found.directory, parts)
+    return _read(call, found, read_moment(call, found.directory))
+
+
+async def find_two_members_of_edit(
+    call: CommandCall[TwoMemberDraft], own: GroupRef
+) -> TwoMembers | str:
+    """Do the same for an edit of a Transaction of the Group `own`.
+
+    Without `on:` the date stays, and without `from:` and `into:` the sender keeps their Account.
+    The sender must still be one of the two Members.
+    """
+    found = await find_group_to_edit_in(call, own, call.draft.group)
+    if isinstance(found, str):
+        return found
+    return _read(call, found, read_new_moment(call, found.directory))
+
+
+def replies_to_refused_edit(
+    call: CommandCall[TwoMemberDraft], found: TwoMembers, own: GroupRef
+) -> dict[str, str]:
+    """Give the replies to what the backend can refuse about an edit, for `ReadyRequest`."""
+    moved = reply_to_group_changed(call, own, call.draft.group)
+    return replies_to_refusals(call, found) | {"group_changed": moved}
 
 
 def replies_to_refusals(call: CommandCall[TwoMemberDraft], found: TwoMembers) -> dict[str, str]:
@@ -62,12 +92,22 @@ def replies_to_refusals(call: CommandCall[TwoMemberDraft], found: TwoMembers) ->
     } | replies_about_account(call, found.directory, parts.account, typed)
 
 
+def _read(
+    call: CommandCall[TwoMemberDraft],
+    found: GroupToRecordIn,
+    happened_at: datetime | DraftProblem | None,
+) -> TwoMembers | str:
+    parts = _look_up(call.draft, found, happened_at)
+    if isinstance(parts, list):
+        return call.usage_reply(*parts)
+    return TwoMembers(found.directory, parts)
+
+
 def _look_up(
-    call: CommandCall[TwoMemberDraft], directory: Directory, group: DirectoryGroup | DraftProblem
+    draft: TwoMemberDraft, found: GroupToRecordIn, happened_at: datetime | DraftProblem | None
 ) -> TwoMemberParts | list[DraftProblem]:
     """Find the two Members and the sender's Account, or give every problem."""
-    draft = call.draft
-    happened_at = read_moment(call, directory)
+    directory, group = found
     from_account = _find_account(directory, draft.from_account)
     into_account = _find_account(directory, draft.into_account)
     if isinstance(group, DraftProblem):

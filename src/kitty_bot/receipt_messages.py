@@ -25,7 +25,7 @@ from aiogram.utils.formatting import sizeof
 
 from kitty_bot.channel_api.models import Transaction
 from kitty_bot.receipts import write_receipt
-from kitty_bot.transaction_buttons import receipt_buttons
+from kitty_bot.transaction_buttons import private_buttons, receipt_buttons
 from kitty_bot.utf16 import MOST_MESSAGE_UNITS
 
 logger = logging.getLogger(__name__)
@@ -82,17 +82,27 @@ class ReceiptMessage:
     topic: Topic | None
     wait: Callable[[float], Awaitable[None]]
 
+    def buttons_of(self, transaction: Transaction) -> InlineKeyboardMarkup | None:
+        """Build the buttons of the receipt.
+
+        Everyone in a group chat can tap them, so there the rights of one person don't matter, and
+        nobody can pick an Account.
+        """
+        if self.in_group_chat:
+            return receipt_buttons(transaction)
+        return private_buttons(transaction)
+
     async def show_receipt(self, transaction: Transaction) -> bool:
         """Show the receipt with its buttons, and say if that worked, as `show` does."""
-        return await self.show(transaction, receipt_buttons(transaction))
+        return await self.show(transaction, self.buttons_of(transaction))
 
     async def show_deleted(self, transaction: Transaction) -> None:
         """Say that the Transaction is deleted, and what it was."""
         await self.show(transaction, before="Deleted: ")
 
     async def show_changed(self, transaction: Transaction) -> None:
-        """Show the current receipt with fresh buttons, and say that it is a new one."""
-        await self.show(transaction, receipt_buttons(transaction), before=f"{HAS_CHANGED}\n\n")
+        """Show the current receipt with its buttons, and say that it is a new one."""
+        await self.show(transaction, self.buttons_of(transaction), before=f"{HAS_CHANGED}\n\n")
 
     async def show(
         self,

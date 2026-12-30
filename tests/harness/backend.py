@@ -661,6 +661,35 @@ def untracked_money_added(
     )
 
 
+def transaction_edited(
+    previous: dict[str, object], current: dict[str, object], *, edited_by: str, user: str
+) -> dict[str, object]:
+    """Build a `transaction_edited` Notification. `current` becomes revision 2."""
+    return notification(
+        "transaction_edited",
+        {
+            "previous": previous,
+            "current": current | {"revision": 2},
+            "edited_by": _flat_member(edited_by),
+        },
+        user=user,
+    )
+
+
+def transaction_deleted(
+    item: dict[str, object], *, deleted_by: str, user: str
+) -> dict[str, object]:
+    """Build a `transaction_deleted` Notification about a Transaction that isn't deleted yet."""
+    return notification(
+        "transaction_deleted",
+        {
+            "transaction": item | {"deleted_at": SENT_AT},
+            "deleted_by": _flat_member(deleted_by),
+        },
+        user=user,
+    )
+
+
 def notification(
     type_name: str, data: dict[str, object], *, user: str | None = None, chat: str | None = None
 ) -> dict[str, object]:

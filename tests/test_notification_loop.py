@@ -1,9 +1,6 @@
 """The loop that pulls Notifications, sends them, and acks them. No Telegram update starts it."""
 
 import asyncio
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
-from itertools import count
 from uuid import UUID
 
 import pytest
@@ -22,13 +19,15 @@ from aiogram.types import Update
 
 from kitty_bot.backend import BackendError, failure
 from kitty_bot.error_tracker import start_error_tracker
-from kitty_bot.notification_loop import NotificationLoop
 from tests.harness.backend import (
+    BENS_FLAT_MEMBER_ID,
+    CASH,
     CHAT_ID,
+    FLAT_GROUP_ID,
     LEASE_SECONDS,
-    SENT_AT,
     FakeBackend,
     Write,
+    category,
     chat_linked,
     chat_unlinked,
     group_renamed,
@@ -38,6 +37,8 @@ from tests.harness.backend import (
     problem,
     settlement,
     shared_expense,
+    transaction_deleted,
+    transaction_edited,
     transaction_recorded,
     untracked_money,
     untracked_money_added,
@@ -45,8 +46,9 @@ from tests.harness.backend import (
 from tests.harness.error_tracker import EU_DSN, FakeSentry
 from tests.harness.logs import LogOutput
 from tests.harness.private_values import ZELDAS_VALUES, assert_holds_no_private_value
-from tests.harness.running import running_bot
-from tests.harness.telegram import FakeTelegram
+from tests.harness.receipts import SHORT_ID, receipt_buttons
+from tests.harness.running import running_bot, running_loop
+from tests.harness.telegram import FakeTelegram, buttons
 from tests.harness.time import TimeByHand, let_the_bot_act
 from tests.harness.updates import ANA as ANA_ON_TELEGRAM
 from tests.harness.updates import message
@@ -87,31 +89,6 @@ def too_fast(seconds: int) -> TelegramRetryAfter:
 pytestmark = pytest.mark.usefixtures("started_bot")
 
 
-@asynccontextmanager
-async def running_loop(
-    bot: Bot, backend: FakeBackend, hand_time: TimeByHand
-) -> AsyncIterator[NotificationLoop]:
-    """Run the loop until it only waits, and stop it after the test."""
-    backend.clock = hand_time.clock
-    numbers = count(1)
-    loop = NotificationLoop(
-        bot,
-        backend,
-        clock=hand_time.clock,
-        wait=hand_time.wait,
-        new_uuid=lambda: UUID(int=next(numbers)),
-    )
-    running = asyncio.create_task(loop.run())
-    try:
-        await let_the_bot_act()
-        yield loop
-        loop.stop()
-        async with asyncio.timeout(5):
-            await running
-    finally:
-        running.cancel()
-
-
 async def let_pass(hand_time: TimeByHand, seconds: int) -> None:
     """Let this much time pass in steps of 2 seconds, so the loop gets each of its turns."""
     for _ in range(seconds // 2):
@@ -128,6 +105,11 @@ def sent(telegram: FakeTelegram) -> list[tuple[object, str]]:
     messages = [call for call in telegram.calls if isinstance(call, SendMessage)]
     assert messages == telegram.calls
     return [(call.chat_id, call.text) for call in messages]
+
+
+def buttons_of_messages(telegram: FakeTelegram) -> list[list[tuple[str, str | None]]]:
+    """The buttons of each message, in order."""
+    return [buttons(call) for call in telegram.calls if isinstance(call, SendMessage)]
 
 
 async def test_member_joined_goes_to_a_user_and_to_a_chat(
@@ -259,6 +241,7 @@ async def test_transaction_recorded_goes_to_each_other_party(
         "24 Nov 2025"
     )
     assert sent(telegram) == [(BEN, text), (CARA, text)]
+    assert buttons_of_messages(telegram) == [receipt_buttons(), receipt_buttons()]
     assert backend.acks == [(to_ben["id"], "delivered"), (to_cara["id"], "delivered")]
 
 
@@ -281,7 +264,109 @@ async def test_untracked_money_added_goes_to_the_payer(
             " The money came from your Untracked money. Your Share is €15.00.",
         )
     ]
+    assert buttons_of_messages(telegram) == [
+        [("Pick an Account", f"tx:pick:{SHORT_ID}:1"), *receipt_buttons()]
+    ]
     assert backend.acks == [(to_ben["id"], "delivered")]
+
+
+async def test_transaction_edited_shows_the_changes_and_has_the_buttons_of_the_new_revision(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, hand_time: TimeByHand
+) -> None:
+    previous = shared_expense("Groceries", {"Ana": 1845, "Ben": 1845}, paid_from=CASH)
+    current = shared_expense("Groceries", {"Ana": 2000, "Ben": 2000}, paid_from=CASH)
+    to_ana = transaction_edited(previous, current, edited_by="Ben", user=ANA)
+    backend.queue_notifications(to_ana)
+
+    async with running_loop(bot, backend, hand_time):
+        pass
+
+    assert sent(telegram) == [
+        (
+            ANA,
+            "Ben edited this Transaction.\n\n"
+            "Amount: was €36.90, now €40.00\n"
+            "Share of Ana, Ben: was €18.45 each, now €20.00 each\n\n"
+            "This is how it is now:\n"
+            "Expense €40.00 for Groceries from Cash\nGroup: Flat 3B\nPaid by Ana\n"
+            "€20.00 each: Ana, Ben\n24 Nov 2025",
+        )
+    ]
+    assert buttons_of_messages(telegram) == [receipt_buttons(revision=2)]
+    assert backend.acks == [(to_ana["id"], "delivered")]
+
+
+async def test_transaction_deleted_says_what_it_was_and_has_no_buttons(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, hand_time: TimeByHand
+) -> None:
+    # The contract doesn't say what `can_change` is now, and here it is still `true`.
+    to_ben = transaction_deleted(
+        shared_expense("Groceries", {"Ana": 1845, "Ben": 1845}), deleted_by="Ana", user=BEN
+    )
+    backend.queue_notifications(to_ben)
+
+    async with running_loop(bot, backend, hand_time):
+        pass
+
+    assert sent(telegram) == [
+        (
+            BEN,
+            "Ana deleted this Transaction.\n\n"
+            "Expense €36.90 for Groceries\nGroup: Flat 3B\nPaid by Ana\n"
+            "€18.45 each: Ana, Ben\n24 Nov 2025",
+        )
+    ]
+    assert buttons_of_messages(telegram) == [[]]
+    assert backend.acks == [(to_ben["id"], "delivered")]
+
+
+CANNOT_CHANGE = shared_expense("Groceries", {"Ana": 1230, "Ben": 1230}) | {"can_change": False}
+
+
+@pytest.mark.parametrize(
+    ("item", "start"),
+    [
+        pytest.param(
+            transaction_recorded(CANNOT_CHANGE, my_share=1230, user=BEN),
+            "Ana recorded this Transaction.",
+            id="recorded",
+        ),
+        pytest.param(
+            untracked_money_added(CANNOT_CHANGE, my_share=1230, user=BEN),
+            "Ana recorded that you paid",
+            id="Untracked money",
+        ),
+        # The edit took the rights away, so those before it don't count.
+        pytest.param(
+            transaction_edited(
+                CANNOT_CHANGE | {"can_change": True}, CANNOT_CHANGE, edited_by="Ana", user=BEN
+            ),
+            "Ana edited this Transaction.",
+            id="edited",
+        ),
+        pytest.param(
+            transaction_deleted(CANNOT_CHANGE, deleted_by="Ana", user=BEN),
+            "Ana deleted this Transaction.",
+            id="deleted",
+        ),
+    ],
+)
+async def test_a_transaction_that_the_recipient_cannot_change_has_no_buttons(
+    item: dict[str, object],
+    start: str,
+    bot: Bot,
+    telegram: FakeTelegram,
+    backend: FakeBackend,
+    hand_time: TimeByHand,
+) -> None:
+    backend.queue_notifications(item)
+
+    async with running_loop(bot, backend, hand_time):
+        pass
+
+    [(_, text)] = sent(telegram)
+    assert text.startswith(start)
+    assert buttons_of_messages(telegram) == [[]]
 
 
 async def test_an_empty_pull_waits_2_seconds_before_the_next_one(
@@ -403,6 +488,23 @@ async def test_a_message_that_telegram_does_not_take_now_is_sent_again(
 
     assert sent(telegram) == [(ANA, "Ben joined Flat 3B")] * 3
     assert backend.acks == [(to_ana["id"], "delivered")]
+
+
+async def test_a_message_that_is_sent_again_still_has_its_buttons(
+    bot: Bot, telegram: FakeTelegram, backend: FakeBackend, hand_time: TimeByHand
+) -> None:
+    item = shared_expense("Groceries", {"Ana": 1230, "Ben": 1230})
+    recorded = transaction_recorded(item, my_share=1230, user=BEN)
+    backend.queue_notifications(recorded)
+    telegram.fail_sends(BEN, SERVER_ERROR)
+
+    async with running_loop(bot, backend, hand_time):
+        await hand_time.move(1)
+
+    first, second = sent(telegram)
+    assert first == second
+    assert buttons_of_messages(telegram) == [receipt_buttons(), receipt_buttons()]
+    assert backend.acks == [(recorded["id"], "delivered")]
 
 
 async def test_a_chat_waits_as_long_as_telegram_says_and_holds_up_no_one(
@@ -1111,30 +1213,37 @@ async def test_recorded_money_between_two_members_shows_its_receipt(
 async def test_a_change_that_has_no_message_yet_leaks_nothing_and_the_next_one_is_still_sent(
     bot: Bot, telegram: FakeTelegram, backend: FakeBackend, hand_time: TimeByHand, logs: LogOutput
 ) -> None:
-    item = settlement("Zeldamina", "Ben", amount=7391846)
-    deleted = notification(
-        "transaction_deleted",
+    renamed = notification(
+        "category_renamed",
         {
-            "transaction": item | {"deleted_at": SENT_AT, "can_change": False},
-            "deleted_by": item["payer"],
+            "group": {"id": FLAT_GROUP_ID, "name": "Flat 3B"},
+            "category": category("Knoblauch"),
+            "old_name": "Quarkhaus",
+            "new_name": "Knoblauch",
+            "renamed_by": {"id": BENS_FLAT_MEMBER_ID, "name": "Zeldamina"},
         },
         user=BEN,
     )
     following = member_joined("Cara", user=BEN)
-    backend.queue_notifications(deleted, following)
+    backend.queue_notifications(renamed, following)
 
     async with running_loop(bot, backend, hand_time):
         pass
 
     assert sent(telegram) == [(BEN, GENERIC), (BEN, "Cara joined Flat 3B")]
-    assert backend.acks == [(deleted["id"], "delivered"), (following["id"], "delivered")]
+    assert backend.acks == [(renamed["id"], "delivered"), (following["id"], "delivered")]
     [warning] = logs.lines()
     assert warning["level"] == "WARNING"
     assert warning["message"] == (
         "The bot has no message for a Notification, so it sends a generic one"
     )
-    assert warning["notification_type"] == "transaction_deleted"
-    in_data = {"Member": "Zeldamina", "Group": "Flat 3B", "amount": "7391846"}
+    assert warning["notification_type"] == "category_renamed"
+    in_data = {
+        "Member": "Zeldamina",
+        "Group": "Flat 3B",
+        "old name": "Quarkhaus",
+        "Category": "Knoblauch",
+    }
     assert_holds_no_private_value(logs.getvalue(), in_data)
 
 

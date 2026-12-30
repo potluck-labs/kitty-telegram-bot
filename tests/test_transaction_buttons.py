@@ -6,6 +6,7 @@ import pytest
 
 from kitty_bot.channel_api.models import Id
 from kitty_bot.transaction_buttons import (
+    AccountButton,
     ButtonAction,
     TransactionButton,
     read_short_id,
@@ -13,6 +14,8 @@ from kitty_bot.transaction_buttons import (
 )
 
 TRANSACTION_ID = Id(UUID("01890a5d-ac96-774b-bcce-b302099a805d"))
+ACCOUNT_ID = Id(UUID("ffffffff-ffff-ffff-ffff-ffffffffffff"))
+SHORT_ACCOUNT_ID = "_" * 21 + "w"
 SHORT_ID = "AYkKXayWd0u8zrMCCZqAXQ"
 # The largest number of a 64-bit column. The contract sets no limit.
 LONGEST_REVISION = 9_223_372_036_854_775_807
@@ -78,3 +81,42 @@ def test_data_that_the_bot_never_made_does_not_read(data: str) -> None:
     # `is_tap_with` drops a tap after either of these.
     with pytest.raises((TypeError, ValueError)):
         TransactionButton.unpack(data)
+
+
+@pytest.mark.parametrize(
+    ("revision", "written"),
+    [
+        pytest.param(1, "1", id="first"),
+        pytest.param(26, "1a", id="hexadecimal"),
+        pytest.param(LONGEST_REVISION, "7fffffffffffffff", id="longest"),
+    ],
+)
+def test_the_data_of_an_account_fits_and_reads_back(revision: int, written: str) -> None:
+    button = AccountButton(transaction_id=TRANSACTION_ID, account_id=ACCOUNT_ID, revision=revision)
+
+    data = button.pack()
+
+    assert data == f"a:{SHORT_ID}:{SHORT_ACCOUNT_ID}:{written}"
+    assert len(data.encode()) <= 64
+    assert AccountButton.unpack(data) == button
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        pytest.param(f"a:{SHORT_ID}:{SHORT_ACCOUNT_ID}:0", id="revision zero"),
+        pytest.param(f"a:{SHORT_ID}:{SHORT_ACCOUNT_ID}:01", id="leading zero"),
+        pytest.param(f"a:{SHORT_ID}:{SHORT_ACCOUNT_ID}:0x1", id="prefix of a number"),
+        pytest.param(f"a:{SHORT_ID}:{SHORT_ACCOUNT_ID}:1A", id="capital letter"),
+        pytest.param(f"a:{SHORT_ID}:{SHORT_ACCOUNT_ID}:-1", id="negative revision"),
+        pytest.param(f"a:{SHORT_ID}:{SHORT_ACCOUNT_ID}:1\n", id="line break"),
+        pytest.param(f"a:{SHORT_ID}:{SHORT_ACCOUNT_ID}:", id="no revision"),
+        pytest.param(f"a:{SHORT_ID}:{SHORT_ACCOUNT_ID[:-1]}:1", id="short Account id"),
+        pytest.param(f"a:{SHORT_ID}::1", id="no Account id"),
+        pytest.param(f"a:{SHORT_ID}:1", id="too few parts"),
+        pytest.param(f"a:{SHORT_ID}:{SHORT_ACCOUNT_ID}:1:2", id="too many parts"),
+    ],
+)
+def test_data_of_an_account_that_the_bot_never_made_does_not_read(data: str) -> None:
+    with pytest.raises((TypeError, ValueError)):
+        AccountButton.unpack(data)

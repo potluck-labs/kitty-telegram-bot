@@ -36,7 +36,6 @@ from kitty_bot.drafts import (
     CommandProblemKind,
     DraftProblem,
 )
-from kitty_bot.edit_button import CANT_EDIT_HERE
 from kitty_bot.edit_message import EditReference, read_reference
 from kitty_bot.editable_kinds import editable_kind_of
 from kitty_bot.group_chats import is_in_group_chat
@@ -44,7 +43,7 @@ from kitty_bot.private_line import write_private_line
 from kitty_bot.receipt_messages import ReceiptMessage, topic_of
 from kitty_bot.receipts import write_receipt
 from kitty_bot.recording import ReadyRequest, explain_refusal, say_where_to_check
-from kitty_bot.transaction_taps import REPLIES_BY_CODE
+from kitty_bot.transaction_taps import NOT_PERMITTED, REPLIES_BY_CODE
 from kitty_bot.transactions import is_deleted, own_account
 from kitty_bot.utf16 import MOST_MESSAGE_UNITS
 
@@ -60,10 +59,9 @@ SAVED_BUT_NOT_SHOWN = (
     "Your edit was saved, but Telegram didn't let me change the receipt."
     " Tap a button on the receipt to see the Transaction as it is now."
 )
-CHANGED_SINCE = (
-    "This Transaction has changed since you tapped Edit, so your edit wasn't saved."
-    " Tap Edit again to change it. This is how it is now:"
-)
+CHANGED_SINCE = "This Transaction has changed since you tapped Edit, so your edit wasn't saved."
+EDIT_AGAIN = "Tap Edit again to change it."
+AS_IT_IS_NOW = "This is how it is now:"
 DELETED_SINCE = "This Transaction was deleted, so your edit wasn't saved."
 FORMER_MEMBER = (
     "A Former Member has a part in this Transaction, so an edit can't change their part."
@@ -158,9 +156,10 @@ async def _save(edit: _Edit, call: CommandCall[Any]) -> str | Reply | None:
     before = await _read_transaction(call, reference)
     if isinstance(before, Reply):
         return before
+    # The answer to an edit of a deleted Transaction says that it was deleted.
+    if not before.root.can_change.root and not is_deleted(before):
+        return Reply(NOT_PERMITTED)
     kind = editable_kind_of(before)
-    if kind is None:
-        return Reply(CANT_EDIT_HERE)
     if edit.sent.name != kind.command:
         return await _explain_other_command(call, edit, kind.command)
     if call.draft.problems:
@@ -237,13 +236,17 @@ async def _show_current(call: CommandCall[Any], edit: _Edit) -> Reply:
         await edit.receipt.show_deleted(current)
         # The receipt can say so already, and then the sender would see no answer.
         return Reply(DELETED_SINCE)
-    start = f"{CHANGED_SINCE}\n\n"
+    buttons = edit.receipt.buttons_of(current)
+    # The edit that came first can take away the sender's right to change it, and then no button is
+    # there to tap.
+    what_next = f"{EDIT_AGAIN} {AS_IT_IS_NOW}" if buttons else AS_IT_IS_NOW
+    start = f"{CHANGED_SINCE} {what_next}\n\n"
     text = write_receipt(
         current,
         for_group_chat=edit.receipt.in_group_chat,
         most_units=MOST_MESSAGE_UNITS - sizeof(start),
     )
-    return Reply(start + text, receipt_of=current)
+    return Reply(start + text, markup=buttons)
 
 
 def _has_other_account(before: Transaction, after: Transaction) -> bool:

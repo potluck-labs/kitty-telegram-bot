@@ -1,8 +1,9 @@
-"""The handler of `/settle`.
+"""The handler of `/settle`, and what the same command means as an edit of a Settlement.
 
 A Settlement reduces one of two balances. If the command doesn't say which one, the bot reads the
 balances of the Group. It picks one only if the payer owes the payee on that one alone, because
-another choice could open a new balance.
+another choice could open a new balance. An edit that doesn't say which one keeps the balance of the
+Settlement.
 """
 
 import re
@@ -10,14 +11,24 @@ from collections.abc import Sequence
 
 from kitty_bot.amounts import type_cents
 from kitty_bot.balances import write_balance_line
-from kitty_bot.channel_api.models import BalanceKind, BalanceLine, DirectoryMember
+from kitty_bot.channel_api.models import (
+    BalanceKind,
+    BalanceLine,
+    DirectoryMember,
+    SettlementTransaction,
+)
 from kitty_bot.command_call import CommandCall, Reply
 from kitty_bot.drafts import SettleDraft, required
 from kitty_bot.match_key import as_one_word, match_key
-from kitty_bot.recording import record
+from kitty_bot.recording import ReadyRequest, record
 from kitty_bot.request_builder import TwoMemberParts, build_settlement
 from kitty_bot.resolver import is_me
-from kitty_bot.two_members import find_two_members, replies_to_refusals
+from kitty_bot.two_members import (
+    find_two_members,
+    find_two_members_of_edit,
+    replies_to_refusals,
+    replies_to_refused_edit,
+)
 
 # From the contract, for a Member, an Account, and a Group.
 _MOST_NAME_CHARACTERS = 64
@@ -33,6 +44,23 @@ async def record_settlement(call: CommandCall[SettleDraft]) -> str | Reply:
         return balance
     request = build_settlement(call.draft, found.parts, balance, call.message.chat.id)
     return await record(call, found.directory, request, replies_to_refusals(call, found))
+
+
+async def read_settlement_edit(
+    call: CommandCall[SettleDraft], settlement: SettlementTransaction, _member_count: int
+) -> ReadyRequest | str:
+    """Read the command as an edit of this Settlement, or give the reply that says why not.
+
+    Without `shared` or `loan`, the balance stays. The open balances can't choose one, because they
+    count this Settlement already. A Settlement that paid a whole balance would find nothing to pay.
+    """
+    found = await find_two_members_of_edit(call, settlement.group)
+    if isinstance(found, str):
+        return found
+    balance = call.draft.balance or settlement.balance
+    request = build_settlement(call.draft, found.parts, balance, call.message.chat.id)
+    replies = replies_to_refused_edit(call, found, settlement.group)
+    return ReadyRequest(found.directory, request, replies)
 
 
 async def _find_balance(call: CommandCall[SettleDraft], parts: TwoMemberParts) -> BalanceKind | str:

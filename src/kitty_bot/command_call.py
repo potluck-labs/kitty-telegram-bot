@@ -20,7 +20,7 @@ class Reply:
 
     text: str
     markup: InlineKeyboardMarkup | None = None
-    # The Transaction whose receipt is in the text. Its buttons come under the text.
+    # The Transaction that the command recorded. The buttons of its receipt come under the text.
     receipt_of: Transaction | None = None
     # For the sender alone, after a command in a group chat. The bot sends it to the private chat.
     private_text: str | None = None

@@ -2,8 +2,8 @@
 
 The first tests check single lines. The others send Zelda's commands as whole updates, through the
 real backend client, and look for her values in everything that the bot logs. The last ones do the
-same for Groups, with the crash reports too: a flow that lets people or a chat into a Group, a pull
-of Notifications, or a failed call belongs there.
+same for Groups and shared money, with the crash reports too: a flow in a group chat, a tap on a
+button, a pull of Notifications, or a failed call belongs there.
 """
 
 import json
@@ -11,13 +11,19 @@ import logging
 import re
 import warnings
 from collections.abc import Callable, Iterator
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 import httpx
 import pytest
 import respx
 from aiogram import Bot
-from aiogram.exceptions import TelegramForbiddenError, TelegramMigrateToChat
+from aiogram.exceptions import (
+    TelegramAPIError,
+    TelegramBadRequest,
+    TelegramForbiddenError,
+    TelegramMigrateToChat,
+    TelegramRetryAfter,
+)
 from aiogram.methods import AnswerCallbackQuery, EditMessageText, SendMessage
 from aiogram.types import Message, Update
 from respx.models import Call
@@ -66,12 +72,15 @@ from tests.harness.backend import (
     read_transaction,
     settlement,
     shared_expense,
+    transaction_deleted,
+    transaction_edited,
     transaction_recorded,
     transfer,
     untracked_money,
     untracked_money_added,
 )
 from tests.harness.contract import check_request, check_response
+from tests.harness.edits import CHANGED_SINCE, COPY_THIS
 from tests.harness.error_tracker import EU_DSN, FakeSentry, run_until_crash
 from tests.harness.logs import LogOutput
 from tests.harness.private_values import (
@@ -82,6 +91,7 @@ from tests.harness.private_values import (
     fail_to_connect,
     private_values_in,
 )
+from tests.harness.receipts import short_id_of
 from tests.harness.running import running_bot
 from tests.harness.telegram import FakeTelegram
 from tests.harness.time import TimeByHand, let_the_bot_act
@@ -533,6 +543,8 @@ async def test_a_crash_after_a_command_leaves_private_values_out_of_the_logs_and
     await run_until_crash(bot, dispatcher, http_backend, sentry)
 
     assert_refused_message_leaks_nothing(logs, sentry, ALL_PRIVATE_VALUES)
+    for output in (logs.getvalue(), sentry.sent()):
+        assert_holds_no_backend_call(output, backend_api.calls)
 
 
 # A new person whose Telegram account has a last name, and the name that they get in the Group. The
@@ -547,14 +559,17 @@ LINK_TAP = f"/start@kitty_test_bot {LINK_CODE}"
 MEMBER_IN_CHAT = "/member@kitty_test_bot"
 UNLINK_IN_CHAT = "/group@kitty_test_bot unlink"
 BALANCE_IN_CHAT = "/balance@kitty_test_bot"
+# Bramantius is a tap-to-mention here.
 EXPENSE_IN_CHAT = (
-    "/expense@kitty_test_bot 83914.27 knoblauch at:Quarkhaus from:sparstrumpf note:geheimer dip"
+    "/expense@kitty_test_bot 83914.27 knoblauch at:Quarkhaus"
+    " split:me=50000.11,Bramantius=33914.16 from:sparstrumpf note:geheimer dip"
 )
 LOAN_IN_CHAT = (
     "/loan@kitty_test_bot 83914.27 me by:@bram_utrecht into:sparstrumpf note:geheimer dip"
 )
 # Waldemarius owes Zelda on one balance, and nobody owes Bramantius.
 SETTLE_IN_CHAT = "/settle@kitty_test_bot 83914.27 me by:waldemarius note:geheimer dip"
+SETTLE_IN_PRIVATE = "/settle 83914.27 me by:waldemarius in:windmuehle note:geheimer dip"
 SETTLE_WITHOUT_DEBT = "/settle@kitty_test_bot 83914.27 @bram_utrecht from:sparstrumpf"
 
 EXPENSE_OF_ZELDA = shared_expense(
@@ -590,7 +605,14 @@ TRANSACTION_PATH = f"/v1/transactions/{EXPENSE_OF_ZELDA['id']}"
 # The data of the buttons, which holds the id of that Expense.
 DELETE_DATA = "tx:delete:AYkKXayWd0u8zrMCCZqAXQ:1"
 YES_DATA = "tx:yes:AYkKXayWd0u8zrMCCZqAXQ:1"
+NO_DATA = "tx:no:AYkKXayWd0u8zrMCCZqAXQ:1"
 EDIT_DATA = "tx:edit:AYkKXayWd0u8zrMCCZqAXQ:1"
+PICK_DATA = "tx:pick:AYkKXayWd0u8zrMCCZqAXQ:1"
+# The same Expense while its money is still Untracked money, and the button of her other Account.
+UNTRACKED_EXPENSE = EXPENSE_OF_ZELDA | {
+    "my_account": transfer(untracked_money(0), SOCK)["my_account"]
+}
+TIN_DATA = f"a:AYkKXayWd0u8zrMCCZqAXQ:{short_id_of(TIN)}:1"
 LOAN_TO_ZELDA = loan(
     "Bramantius",
     "Zeldamina",
@@ -636,6 +658,7 @@ GROUP_VALUES = ZELDAS_VALUES | {
     "text of /loan in a chat": LOAN_IN_CHAT,
     "text of /settle in a chat": SETTLE_IN_CHAT,
     "text of /settle without a debt": SETTLE_WITHOUT_DEBT,
+    "text of /settle in private": SETTLE_IN_PRIVATE,
     "command to copy": COMMAND_TO_COPY,
     "text of the edit": EDIT_IN_CHAT,
     "balance in cents": "7391846",
@@ -645,6 +668,14 @@ GROUP_VALUES = ZELDAS_VALUES | {
     "other Share as shown": "33,914.16",
     "text of /member add": COMMANDS["/member add"].text,
     "text of /member rename": COMMANDS["/member rename"].text,
+    "Telegram id in the tap-to-mention": str(MENTIONED_ID),
+    # Without the revision, so a button of any revision counts.
+    "data of Delete": DELETE_DATA.removesuffix(":1"),
+    "data of Yes": YES_DATA.removesuffix(":1"),
+    "data of No": NO_DATA.removesuffix(":1"),
+    "data of Edit": EDIT_DATA.removesuffix(":1"),
+    "data of Pick an Account": PICK_DATA.removesuffix(":1"),
+    "data of an Account": TIN_DATA.removesuffix(":1"),
 }
 ALL_PRIVATE_VALUES = PRIVATE_VALUES | GROUP_VALUES
 # Zelda's chat before it became a supergroup.
@@ -659,16 +690,16 @@ def in_private(text: str) -> Update:
     return Update.model_validate({"update_id": 1, "message": raw})
 
 
-def in_group_chat(text: str) -> Update:
-    raw = message(ZELDA_QUILL, ZELDAS_GROUP_CHAT, text)
+def in_group_chat(text: str, mentions: tuple[str, ...] = ()) -> Update:
+    raw = message(ZELDA_QUILL, ZELDAS_GROUP_CHAT, text, mentions)
     return Update.model_validate({"update_id": 1, "message": raw})
 
 
 def edit_in_group_chat() -> Update:
     """Reply to the message that the Edit button sends."""
     question = (
-        "@zelda_porto, copy this command, change it, and send it as a reply to this message:\n\n"
-        f"{COMMAND_TO_COPY}\n\nReference: AYkKXayWd0u8zrMCCZqAXQ:1:3:{ZELDAS_GROUP_CHAT['id']}:7"
+        f"@zelda_porto, {COPY_THIS}\n\n{COMMAND_TO_COPY}\n\n"
+        f"Reference: AYkKXayWd0u8zrMCCZqAXQ:1:3:{ZELDAS_GROUP_CHAT['id']}:7"
     )
     code = {
         "type": "code",
@@ -705,6 +736,10 @@ class Flow(NamedTuple):
     crashes: int
     # What the backend says about the chat.
     chat: httpx.Response = problem(404, "chat_not_linked")
+    # The Transaction that the backend gives.
+    read: dict[str, object] = EXPENSE_OF_ZELDA
+    # What it answers to an edit of that Transaction.
+    replaced: httpx.Response = read_transaction(EDITED_EXPENSE)
 
 
 FLOWS = {
@@ -785,12 +820,13 @@ FLOWS = {
         chat=LINKED_TO_MILL,
     ),
     "an Expense in a group chat": Flow(
-        [in_group_chat(EXPENSE_IN_CHAT)],
+        [in_group_chat(EXPENSE_IN_CHAT, mentions=("Bramantius",))],
         ["getChat", "getDirectory", "createTransaction"],
         # The second one goes to Zelda alone.
         ["Expense €83,914.27 for Knoblauch at Quarkhaus\nPaid by Zeldamina", "Paid from your Spar"],
         OF_ZELDA
-        | {"Group", "chat title", "chat id", "Placeholder Member", "text of /expense in a chat"},
+        | {"Group", "chat title", "chat id", "Placeholder Member", "text of /expense in a chat"}
+        | {"Telegram id in the tap-to-mention"},
         crashes=1,
         chat=LINKED_TO_MILL,
     ),
@@ -822,6 +858,14 @@ FLOWS = {
         crashes=2,
         chat=LINKED_TO_MILL,
     ),
+    "a Settlement in the private chat": Flow(
+        [in_private(SETTLE_IN_PRIVATE)],
+        ["getDirectory", "getGroupBalances", "createTransaction"],
+        ["Settlement €83,914.27\nGroup: Windmuehle\nPaid by Waldemarius to Zeldamina"],
+        OF_ZELDA
+        | {"Group", "Placeholder Member", "balance in cents", "text of /settle in private"},
+        crashes=1,
+    ),
     "an Expense is deleted with its button": Flow(
         [tap(data, ZELDA_QUILL, ZELDAS_GROUP_CHAT) for data in (DELETE_DATA, YES_DATA)],
         ["getTransaction", "getTransaction", "deleteTransaction"],
@@ -829,7 +873,18 @@ FLOWS = {
             "Delete this?\n\nExpense €83,914.27 for Knoblauch at Quarkhaus\nPaid by Zeldamina",
             "Deleted: Expense €83,914.27 for Knoblauch at Quarkhaus\nPaid by Zeldamina",
         ],
-        OF_ZELDA | {"Group", "chat title", "chat id"},
+        OF_ZELDA | {"Group", "chat title", "chat id", "data of Delete", "data of Yes"},
+        crashes=2,
+        chat=LINKED_TO_MILL,
+    ),
+    "an Expense stays after No": Flow(
+        [tap(data, ZELDA_QUILL, ZELDAS_GROUP_CHAT) for data in (DELETE_DATA, NO_DATA)],
+        ["getTransaction", "getTransaction"],
+        [
+            "Delete this?\n\nExpense €83,914.27 for Knoblauch at Quarkhaus\nPaid by Zeldamina",
+            "Expense €83,914.27 for Knoblauch at Quarkhaus\nPaid by Zeldamina",
+        ],
+        OF_ZELDA | {"Group", "chat title", "chat id", "data of Delete", "data of No"},
         crashes=2,
         chat=LINKED_TO_MILL,
     ),
@@ -840,17 +895,46 @@ FLOWS = {
             *("getTransaction", "getDirectory", "replaceTransaction"),
         ],
         [
-            "@zelda_porto, copy this command, change it, and send it as a reply to this message:"
-            f"\n\n{COMMAND_TO_COPY}\n\nReference: ",
+            f"@zelda_porto, {COPY_THIS}\n\n{COMMAND_TO_COPY}\n\nReference: ",
             "Expense €83,914.27 for Knoblauch at Quarkhaus\nPaid by Zeldamina",
             # This one goes to Zelda alone.
             "Paid from your Keks",
         ],
         OF_ZELDA
         | {"Group", "chat title", "chat id", "Placeholder Member"}
-        | {"command to copy", "text of the edit"},
+        | {"command to copy", "text of the edit", "data of Edit"},
         crashes=2,
         chat=LINKED_TO_MILL,
+    ),
+    "an edit of an Expense that changed since": Flow(
+        [tap(EDIT_DATA, ZELDA_QUILL, ZELDAS_GROUP_CHAT), edit_in_group_chat()],
+        [
+            *("getTransaction", "getDirectory"),
+            *("getTransaction", "getDirectory", "replaceTransaction", "getTransaction"),
+        ],
+        [
+            f"@zelda_porto, {COPY_THIS}\n\n{COMMAND_TO_COPY}\n\nReference: ",
+            f"{CHANGED_SINCE}\n\nExpense €83,914.27 for Knoblauch at Quarkhaus\n",
+        ],
+        OF_ZELDA
+        | {"Group", "chat title", "chat id", "Placeholder Member"}
+        | {"command to copy", "text of the edit", "data of Edit"},
+        crashes=2,
+        chat=LINKED_TO_MILL,
+        replaced=problem(
+            412, "revision_conflict", current_revision=2, detail=f"no: {EDIT_IN_CHAT}"
+        ),
+    ),
+    "an Account is picked": Flow(
+        [tap(data, ZELDA_QUILL) for data in (PICK_DATA, TIN_DATA)],
+        ["getTransaction", "getDirectory", "getTransaction", "replaceTransaction"],
+        [
+            "Pick an Account:\n\nExpense €83,914.27 for Knoblauch at Quarkhaus from Untracked",
+            "Expense €83,914.27 for Knoblauch at Quarkhaus from Keksdose",
+        ],
+        OF_ZELDA | {"Group", "Placeholder Member", "data of Pick an Account", "data of an Account"},
+        crashes=2,
+        read=UNTRACKED_EXPENSE,
     ),
     "a Group loses its chat": Flow(
         [in_group_chat(UNLINK_IN_CHAT), in_private(COMMANDS["/group unlink"].text)],
@@ -970,6 +1054,8 @@ async def test_no_log_line_about_a_group_holds_a_private_value(
 ) -> None:
     start_error_tracker(EU_DSN, sentry)
     groups_api.get(WITH_CHAT_ID).mock(return_value=flow.chat)
+    groups_api.get(TRANSACTION_PATH).mock(return_value=read_transaction(flow.read))
+    groups_api.put(TRANSACTION_PATH).mock(return_value=flow.replaced)
     telegram.answer(AnswerCallbackQuery, True)
     telegram.answer(EditMessageText, True)
 
@@ -1011,6 +1097,8 @@ async def test_a_crash_about_a_group_leaves_private_values_out_of_the_logs_and_t
 ) -> None:
     start_error_tracker(EU_DSN, sentry)
     groups_api.get(WITH_CHAT_ID).mock(return_value=flow.chat)
+    groups_api.get(TRANSACTION_PATH).mock(return_value=read_transaction(flow.read))
+    groups_api.put(TRANSACTION_PATH).mock(return_value=flow.replaced)
     # In the chat itself, only a `/group unlink` that fails gets a reply.
     groups_api.delete(WITH_CHAT_ID).mock(
         side_effect=[problem(404, "chat_not_linked", detail="no: Tulpenplatz"), UNLINKED_CHAT]
@@ -1140,6 +1228,23 @@ NOTIFICATIONS = {
         "Bramantius recorded that you paid €83,914.27 for Knoblauch at Quarkhaus in Windmuehle."
         " The money came from your Untracked money. Your Share is €50,000.11.",
     ),
+    "transaction_edited": (
+        transaction_edited(EXPENSE_OF_ZELDA, EDITED_EXPENSE, edited_by="Bramantius", user=TO_ZELDA),
+        TO_ZELDA,
+        "Bramantius edited this Transaction.\n\n"
+        f"Your Account: was {SOCK['name']}, now {TIN['name']}\n\n"
+        "This is how it is now:\n"
+        f"Expense €83,914.27 for Knoblauch at Quarkhaus from {TIN['name']}\nGroup: Windmuehle\n"
+        "Paid by Zeldamina\n€50,000.11: Zeldamina\n€33,914.16: Bramantius\n24 Nov 2025\n"
+        "Note: geheimer dip",
+    ),
+    "transaction_deleted": (
+        transaction_deleted(LOAN_TO_ZELDA, deleted_by="Bramantius", user=TO_ZELDA),
+        TO_ZELDA,
+        "Bramantius deleted this Transaction.\n\nLoan €83,914.27\nGroup: Windmuehle\n"
+        f"Lent by Bramantius to Zeldamina\nYour Account: {SOCK['name']}\n24 Nov 2025\n"
+        "Note: geheimer dip",
+    ),
 }
 
 
@@ -1168,7 +1273,7 @@ async def test_no_log_line_about_a_pull_holds_a_private_value(
         recipient,
         TelegramForbiddenError(
             SendMessage(chat_id=recipient, text=text),
-            f"Forbidden: bot was kicked from Tulpenplatz, no {text}",
+            f"Forbidden: bot was kicked from Tulpenplatz, no {text} {EDIT_DATA} {PICK_DATA}",
         ),
     )
 
@@ -1204,6 +1309,18 @@ FAILED_CALLS = [
         id="refusal",
     ),
 ]
+# The answers to these have no body to read. So an unreadable one is only a wrong status.
+WITHOUT_BODY = {"unlinkChat", "deleteTransaction", "ackNotifications"}
+
+
+def assert_cause(line: dict[str, Any], operation: str, cause: str | None) -> None:
+    """Check that a log line is about a failed call, and names its cause if the call has one."""
+    error, *causes = [error["type"] for error in line["exception"]]
+    assert error == "BackendError"
+    if cause is not None and not (cause == "ValidationError" and operation in WITHOUT_BODY):
+        assert causes[0] == cause
+
+
 # Each update, the operation that fails, and the warning about it.
 CALLS_WITH_CHAT_ID = {
     "/start": (in_group_chat(START_IN_CHAT), "getChat", "A /start in a group chat failed"),
@@ -1255,39 +1372,82 @@ async def test_no_log_line_about_a_failed_call_holds_the_chat_id_of_its_path(
     check_request(operation, failing.calls.last.request)
     [line] = logs.lines()
     assert (line["level"], line["message"]) == ("WARNING", warning)
-    error, *causes = [error["type"] for error in line["exception"]]
-    assert error == "BackendError"
-    # The answer to `unlinkChat` has no body to read, so there only the status is wrong.
-    if cause is not None and (operation, cause) != ("unlinkChat", "ValidationError"):
-        assert causes[0] == cause
+    assert_cause(line, operation, cause)
     assert_holds_no_private_value(logs.getvalue(), ALL_PRIVATE_VALUES)
     assert_holds_no_backend_call(logs.getvalue(), groups_api.calls)
     assert sentry.envelopes() == []
 
 
+COMMAND_FAILED = "A command failed"
+TAP_FAILED = "A tap on a button failed"
+EXPENSE_UPDATE = in_group_chat(EXPENSE_IN_CHAT, mentions=("Bramantius",))
+# Each call of the flows about shared money: the update that makes it, and the warning when it
+# fails. `CALLS_WITH_CHAT_ID` has `getChat`, which fails in the same way for each command.
+CALLS_ABOUT_MONEY = [
+    ("/expense", EXPENSE_UPDATE, "getDirectory", COMMAND_FAILED),
+    ("/expense", EXPENSE_UPDATE, "createTransaction", COMMAND_FAILED),
+    ("/loan", in_group_chat(LOAN_IN_CHAT), "createTransaction", COMMAND_FAILED),
+    ("/settle", in_group_chat(SETTLE_IN_CHAT), "getGroupBalances", COMMAND_FAILED),
+    ("/settle", in_group_chat(SETTLE_IN_CHAT), "createTransaction", COMMAND_FAILED),
+    ("/settle in private", in_private(SETTLE_IN_PRIVATE), "getGroupBalances", COMMAND_FAILED),
+    ("/settle in private", in_private(SETTLE_IN_PRIVATE), "createTransaction", COMMAND_FAILED),
+    ("/balance", in_group_chat(BALANCE_IN_CHAT), "getGroupBalances", COMMAND_FAILED),
+    ("/balance in private", in_private("/balance"), "getMyBalances", COMMAND_FAILED),
+    ("/balance in private", in_private("/balance"), "listAccounts", COMMAND_FAILED),
+    ("Delete", tap(DELETE_DATA, ZELDA_QUILL, ZELDAS_GROUP_CHAT), "getTransaction", TAP_FAILED),
+    ("Yes", tap(YES_DATA, ZELDA_QUILL, ZELDAS_GROUP_CHAT), "getTransaction", TAP_FAILED),
+    ("Yes", tap(YES_DATA, ZELDA_QUILL, ZELDAS_GROUP_CHAT), "deleteTransaction", TAP_FAILED),
+    ("No", tap(NO_DATA, ZELDA_QUILL, ZELDAS_GROUP_CHAT), "getTransaction", TAP_FAILED),
+    ("Edit", tap(EDIT_DATA, ZELDA_QUILL, ZELDAS_GROUP_CHAT), "getTransaction", TAP_FAILED),
+    ("Edit", tap(EDIT_DATA, ZELDA_QUILL, ZELDAS_GROUP_CHAT), "getDirectory", TAP_FAILED),
+    ("a reply that edits", edit_in_group_chat(), "getTransaction", COMMAND_FAILED),
+    ("a reply that edits", edit_in_group_chat(), "getDirectory", COMMAND_FAILED),
+    ("a reply that edits", edit_in_group_chat(), "replaceTransaction", "An edit failed"),
+    ("Pick an Account", tap(PICK_DATA, ZELDA_QUILL), "getTransaction", TAP_FAILED),
+    ("Pick an Account", tap(PICK_DATA, ZELDA_QUILL), "getDirectory", TAP_FAILED),
+    ("an Account", tap(TIN_DATA, ZELDA_QUILL), "getTransaction", TAP_FAILED),
+    ("an Account", tap(TIN_DATA, ZELDA_QUILL), "replaceTransaction", TAP_FAILED),
+]
+# Where the call of each operation goes.
+ROUTES = {
+    "getDirectory": ("GET", "/v1/me/directory"),
+    "getGroupBalances": ("GET", f"{GROUP_PATH}/balances"),
+    "getMyBalances": ("GET", "/v1/me/balances"),
+    "listAccounts": ("GET", "/v1/me/accounts"),
+    "createTransaction": ("POST", "/v1/transactions"),
+    "getTransaction": ("GET", TRANSACTION_PATH),
+    "replaceTransaction": ("PUT", TRANSACTION_PATH),
+    "deleteTransaction": ("DELETE", TRANSACTION_PATH),
+}
+
+
+def answer_unreadably(request: httpx.Request) -> httpx.Response:
+    """Answer with the status of an answer that works, and a body outside the contract."""
+    body = {"lost": EXPENSE_OF_ZELDA, "sent": f"{request.url} {request.content.decode()}"}
+    return answer(201 if request.method == "POST" else 200, body)
+
+
 @pytest.mark.usefixtures("started_bot")
 @pytest.mark.parametrize(
-    ("operation", "method", "answer_to", "cause"),
+    ("update", "operation", "warning"),
     [
-        *(
-            pytest.param(operation, method, *case.values, id=f"{operation}, {case.id}")
-            for operation, method in (("getTransaction", "GET"), ("deleteTransaction", "DELETE"))
-            for case in FAILED_CALLS
-        ),
-        pytest.param(
-            "getTransaction",
-            "GET",
-            lambda request: answer(200, EXPENSE_OF_ZELDA | {"amount": "83,914.27"}),
-            "ValidationError",
-            id="getTransaction, unreadable answer",
-        ),
+        pytest.param(update, operation, warning, id=f"{name}, {operation}")
+        for name, update, operation, warning in CALLS_ABOUT_MONEY
     ],
 )
-async def test_no_log_line_about_a_tap_that_fails_holds_a_private_value(
-    operation: str,
-    method: str,
+@pytest.mark.parametrize(
+    ("answer_to", "cause"),
+    [
+        *FAILED_CALLS,
+        pytest.param(answer_unreadably, "ValidationError", id="unreadable answer"),
+    ],
+)
+async def test_no_log_line_about_money_that_fails_holds_a_private_value(
     answer_to: Callable[[httpx.Request], httpx.Response],
     cause: str | None,
+    update: Update,
+    operation: str,
+    warning: str,
     groups_api: respx.MockRouter,
     bot: Bot,
     telegram: FakeTelegram,
@@ -1297,61 +1457,215 @@ async def test_no_log_line_about_a_tap_that_fails_holds_a_private_value(
 ) -> None:
     start_error_tracker(EU_DSN, sentry)
     telegram.answer(AnswerCallbackQuery, True)
-    failing = groups_api.request(method, TRANSACTION_PATH).mock(side_effect=answer_to)
+    groups_api.get(WITH_CHAT_ID).mock(return_value=LINKED_TO_MILL)
+    # Pick an Account needs Untracked money, and the other buttons take it too.
+    groups_api.get(TRANSACTION_PATH).mock(return_value=read_transaction(UNTRACKED_EXPENSE))
+    method, path = ROUTES[operation]
+    failing = groups_api.request(method, path).mock(side_effect=answer_to)
     dispatcher = build_dispatcher(frozenset({ZELDA_ID}), http_backend)
 
-    await dispatcher.feed_update(bot, tap(YES_DATA, ZELDA_QUILL, ZELDAS_GROUP_CHAT))
+    await dispatcher.feed_update(bot, update)
 
     check_request(operation, failing.calls.last.request)
     [line] = logs.lines()
-    assert (line["level"], line["message"]) == ("WARNING", "A tap on a button failed")
-    assert [error["type"] for error in line["exception"]][:2] == (
-        ["BackendError", cause] if cause else ["BackendError"]
+    # A refusal of an edit goes through the same handler as one of a command.
+    is_refused_edit = warning == "An edit failed" and line["backend_code"] is not None
+    assert (line["level"], line["message"]) == (
+        "WARNING",
+        COMMAND_FAILED if is_refused_edit else warning,
     )
+    assert_cause(line, operation, cause)
+    assert_holds_no_private_value(logs.getvalue(), ALL_PRIVATE_VALUES)
+    assert_holds_no_backend_call(logs.getvalue(), groups_api.calls)
+    assert sentry.envelopes() == []
+
+
+CHANGES_OF_A_MESSAGE = {
+    "Delete": tap(DELETE_DATA, ZELDA_QUILL, ZELDAS_GROUP_CHAT),
+    "Yes": tap(YES_DATA, ZELDA_QUILL, ZELDAS_GROUP_CHAT),
+    "No": tap(NO_DATA, ZELDA_QUILL, ZELDAS_GROUP_CHAT),
+    "a reply that edits": edit_in_group_chat(),
+    "Pick an Account": tap(PICK_DATA, ZELDA_QUILL),
+    "an Account": tap(TIN_DATA, ZELDA_QUILL),
+}
+REFUSED_CHANGE = EditMessageText(text=" ".join(GROUP_VALUES.values()), chat_id=1, message_id=7)
+
+
+@pytest.mark.usefixtures("started_bot")
+@pytest.mark.parametrize("update", CHANGES_OF_A_MESSAGE.values(), ids=CHANGES_OF_A_MESSAGE)
+@pytest.mark.parametrize(
+    ("refusal", "warnings_of_it"),
+    [
+        # The bot sends a new message then, and has nothing to log.
+        pytest.param(
+            TelegramBadRequest(REFUSED_CHANGE, f"Bad Request: no {REFUSED_CHANGE.text}"),
+            [],
+            id="can't change it",
+        ),
+        pytest.param(
+            TelegramRetryAfter(REFUSED_CHANGE, f"Too Many: {REFUSED_CHANGE.text}", retry_after=61),
+            ["Telegram made the bot wait too long to send a message"],
+            id="too many messages",
+        ),
+    ],
+)
+async def test_no_log_line_about_a_change_that_telegram_refuses_holds_a_private_value(
+    refusal: TelegramAPIError,
+    warnings_of_it: list[str],
+    update: Update,
+    groups_api: respx.MockRouter,
+    bot: Bot,
+    telegram: FakeTelegram,
+    http_backend: HttpBackendClient,
+    sentry: FakeSentry,
+    logs: LogOutput,
+) -> None:
+    start_error_tracker(EU_DSN, sentry)
+    telegram.answer(AnswerCallbackQuery, True)
+    telegram.fail(EditMessageText, refusal)
+    groups_api.get(TRANSACTION_PATH).mock(return_value=read_transaction(UNTRACKED_EXPENSE))
+    dispatcher = build_dispatcher(frozenset({ZELDA_ID}), http_backend)
+
+    await dispatcher.feed_update(bot, update)
+
+    [change] = [call for call in telegram.calls if isinstance(call, EditMessageText)]
+    sent_again = [
+        call
+        for call in telegram.calls
+        if isinstance(call, SendMessage) and call.text == change.text
+    ]
+    assert len(sent_again) == (0 if warnings_of_it else 1)
+    assert [line["message"] for line in logs.lines()] == warnings_of_it
     assert_holds_no_private_value(logs.getvalue(), ALL_PRIVATE_VALUES)
     assert_holds_no_backend_call(logs.getvalue(), groups_api.calls)
     assert sentry.envelopes() == []
 
 
 @pytest.mark.usefixtures("started_bot")
-@pytest.mark.parametrize(
-    ("operation", "method"), [("getTransaction", "GET"), ("replaceTransaction", "PUT")]
-)
-@pytest.mark.parametrize(
-    ("answer_to", "cause"),
-    [
-        *FAILED_CALLS,
-        pytest.param(
-            lambda request: answer(200, EDITED_EXPENSE | {"amount": "83,914.27"}),
-            "ValidationError",
-            id="unreadable answer",
-        ),
-    ],
-)
-async def test_no_log_line_about_an_edit_that_fails_holds_a_private_value(
-    answer_to: Callable[[httpx.Request], httpx.Response],
-    cause: str | None,
-    operation: str,
-    method: str,
+async def test_no_log_line_about_a_private_line_that_telegram_refuses_holds_a_private_value(
     groups_api: respx.MockRouter,
     bot: Bot,
+    telegram: FakeTelegram,
     http_backend: HttpBackendClient,
     sentry: FakeSentry,
     logs: LogOutput,
 ) -> None:
     start_error_tracker(EU_DSN, sentry)
-    failing = groups_api.request(method, TRANSACTION_PATH).mock(side_effect=answer_to)
+    groups_api.get(WITH_CHAT_ID).mock(return_value=LINKED_TO_MILL)
+    private_line = "Paid from your Sparstrumpf (default)"
+    telegram.fail_sends(
+        TO_ZELDA,
+        TelegramForbiddenError(
+            SendMessage(chat_id=TO_ZELDA, text=private_line), f"Forbidden: no {private_line}"
+        ),
+    )
     dispatcher = build_dispatcher(frozenset({ZELDA_ID}), http_backend)
 
-    await dispatcher.feed_update(bot, edit_in_group_chat())
+    await dispatcher.feed_update(bot, EXPENSE_UPDATE)
 
-    check_request(operation, failing.calls.last.request)
+    refused = telegram.calls[-1]
+    assert isinstance(refused, SendMessage)
+    assert (refused.chat_id, refused.text) == (ZELDA_ID, private_line)
     [line] = logs.lines()
-    assert line["level"] == "WARNING"
-    assert line["message"] in ("A command failed", "An edit failed")
-    assert [error["type"] for error in line["exception"]][:2] == (
-        ["BackendError", cause] if cause else ["BackendError"]
+    assert line["message"] == "The bot couldn't send the private part of a reply"
+    assert line["exception"][0]["type"] == "TelegramForbiddenError"
+    assert_holds_no_private_value(logs.getvalue(), ALL_PRIVATE_VALUES)
+    assert_holds_no_backend_call(logs.getvalue(), groups_api.calls)
+    assert sentry.envelopes() == []
+
+
+@pytest.mark.usefixtures("started_bot")
+async def test_no_log_line_about_a_tap_that_telegram_takes_no_answer_to_holds_a_private_value(
+    groups_api: respx.MockRouter,
+    bot: Bot,
+    telegram: FakeTelegram,
+    http_backend: HttpBackendClient,
+    sentry: FakeSentry,
+    logs: LogOutput,
+) -> None:
+    start_error_tracker(EU_DSN, sentry)
+    telegram.answer(EditMessageText, True)
+    telegram.refuse(
+        AnswerCallbackQuery, f"Bad Request: query is too old, {' '.join(GROUP_VALUES.values())}"
     )
+    dispatcher = build_dispatcher(frozenset({ZELDA_ID}), http_backend)
+
+    await dispatcher.feed_update(bot, tap(DELETE_DATA, ZELDA_QUILL, ZELDAS_GROUP_CHAT))
+
+    [line] = logs.lines()
+    assert line["message"] == "The bot couldn't answer a tap"
+    assert line["exception"][0]["type"] == "TelegramBadRequest"
+    assert_holds_no_private_value(logs.getvalue(), ALL_PRIVATE_VALUES)
+    assert_holds_no_backend_call(logs.getvalue(), groups_api.calls)
+    assert sentry.envelopes() == []
+
+
+ABOUT_TRANSACTIONS = [
+    item for name, (item, _, _) in NOTIFICATIONS.items() if name.startswith(("trans", "untracked"))
+]
+
+
+@pytest.mark.usefixtures("started_bot")
+@pytest.mark.parametrize(
+    ("operation", "path", "warning"),
+    [
+        pytest.param(
+            "leaseNotifications",
+            "/v1/notifications",
+            "The bot couldn't pull Notifications",
+            id="pull",
+        ),
+        pytest.param(
+            "ackNotifications",
+            "/v1/notifications/acks",
+            "The bot couldn't ack Notifications",
+            id="ack",
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    ("answer_to", "cause"),
+    [
+        *FAILED_CALLS,
+        pytest.param(answer_unreadably, "ValidationError", id="unreadable answer"),
+    ],
+)
+async def test_no_log_line_about_a_pull_or_an_ack_that_fails_holds_a_private_value(
+    answer_to: Callable[[httpx.Request], httpx.Response],
+    cause: str | None,
+    operation: str,
+    path: str,
+    warning: str,
+    groups_api: respx.MockRouter,
+    bot: Bot,
+    telegram: FakeTelegram,
+    http_backend: HttpBackendClient,
+    hand_time: TimeByHand,
+    sentry: FakeSentry,
+    logs: LogOutput,
+) -> None:
+    start_error_tracker(EU_DSN, sentry)
+    # The first pull works, so the bot has every Notification in its hands when a call fails.
+    first_pull = iter([leased(*ABOUT_TRANSACTIONS)])
+    if operation == "leaseNotifications":
+        groups_api.post("/v1/notifications/acks").mock(return_value=ACKED)
+        failing = groups_api.get(path).mock(
+            side_effect=lambda request: next(first_pull, None) or answer_to(request)
+        )
+    else:
+        groups_api.get("/v1/notifications").mock(side_effect=lambda _: next(first_pull, leased()))
+        failing = groups_api.post(path).mock(side_effect=answer_to)
+
+    async with running_bot(bot, http_backend, hand_time, ZELDA_ID):
+        await hand_time.move(2)
+
+    assert len([call for call in telegram.calls if isinstance(call, SendMessage)]) == len(
+        ABOUT_TRANSACTIONS
+    )
+    check_request(operation, failing.calls.last.request)
+    warnings_of_it = [line for line in logs.lines() if line["level"] == "WARNING"]
+    assert {line["message"] for line in warnings_of_it} == {warning}
+    assert_cause(warnings_of_it[0], operation, cause)
     assert_holds_no_private_value(logs.getvalue(), ALL_PRIVATE_VALUES)
     assert_holds_no_backend_call(logs.getvalue(), groups_api.calls)
     assert sentry.envelopes() == []

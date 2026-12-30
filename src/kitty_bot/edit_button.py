@@ -34,8 +34,7 @@ async def send_command(_: CallbackQuery, tap: Tap) -> None:
         await tap.refuse(refusal)
         return
     receipt, person = tap.message, tap.query.from_user
-    kind = editable_kind_of(transaction)
-    command = kind and kind.write(transaction.root, directory)
+    command = editable_kind_of(transaction).write(transaction.root, directory)
     if command is None:
         await tap.answer(CANT_EDIT_HERE)
         return

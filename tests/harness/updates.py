@@ -24,6 +24,7 @@ ZELDA_ID = 7345550199
 ZELDA = {"id": ZELDA_ID, "is_bot": False, "first_name": "Zeldamina", "username": "zelda_porto"}
 ZELDAS_CHAT = {"id": ZELDA_ID, "type": "private", "first_name": "Zeldamina"}
 PRIVATE = {"id": 5550001, "type": "private", "first_name": "Ana"}
+BENS_CHAT = {"id": 5550002, "type": "private", "first_name": "Ben"}
 TELEGRAM_GROUP = {"id": -1001234567890, "type": "supergroup", "title": "Flat 3B"}
 # This bot, as Telegram names it in an update.
 KITTY = {

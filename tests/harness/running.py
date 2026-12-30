@@ -1,16 +1,21 @@
-"""Runs the whole bot, as `main` does, for a test that moves the clock by hand."""
+"""Runs the whole bot, or only its loop, for a test that moves the clock by hand."""
 
 import asyncio
 from collections.abc import AsyncIterator, Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import asynccontextmanager
+from itertools import count
+from uuid import UUID
 
 from aiogram import Bot
+from aiogram.methods import SendMessage
 
 from kitty_bot.app import run
 from kitty_bot.backend import BackendClient
 from kitty_bot.dispatcher import build_dispatcher
+from kitty_bot.notification_loop import NotificationLoop
 from tests.harness.backend import FakeBackend
+from tests.harness.telegram import FakeTelegram, buttons
 from tests.harness.time import TimeByHand, let_the_bot_act
 
 
@@ -53,3 +58,51 @@ async def running_bot(
             assert await running == 0
     finally:
         running.cancel()
+
+
+@asynccontextmanager
+async def running_loop(
+    bot: Bot, backend: FakeBackend, hand_time: TimeByHand
+) -> AsyncIterator[NotificationLoop]:
+    """Run the loop until it only waits, and stop it after the test."""
+    backend.clock = hand_time.clock
+    numbers = count(1)
+    loop = NotificationLoop(
+        bot,
+        backend,
+        clock=hand_time.clock,
+        wait=hand_time.wait,
+        new_uuid=lambda: UUID(int=next(numbers)),
+    )
+    running = asyncio.create_task(loop.run())
+    try:
+        await let_the_bot_act()
+        yield loop
+        loop.stop()
+        async with asyncio.timeout(5):
+            await running
+    finally:
+        running.cancel()
+
+
+async def deliver_to_user(
+    user: str,
+    item: dict[str, object],
+    bot: Bot,
+    telegram: FakeTelegram,
+    backend: FakeBackend,
+    hand_time: TimeByHand,
+) -> dict[str, str]:
+    """Let the loop send a Notification to a User, and give the data of each button by its label.
+
+    `user` is the Telegram id. Forget the calls that it took.
+    """
+    backend.queue_notifications(item)
+    async with running_loop(bot, backend, hand_time):
+        pass
+    [notification] = telegram.calls
+    assert isinstance(notification, SendMessage)
+    assert notification.chat_id == user
+    telegram.calls.clear()
+    backend.calls.clear()
+    return {label: data for label, data in buttons(notification) if data is not None}

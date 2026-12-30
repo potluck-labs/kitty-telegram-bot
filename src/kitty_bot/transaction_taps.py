@@ -23,12 +23,12 @@ from kitty_bot.backend import (
     BackendError,
     NoticeNotAccepted,
 )
-from kitty_bot.channel_api.models import IncomeTransaction, Transaction, TransferTransaction
+from kitty_bot.channel_api.models import Transaction
 from kitty_bot.group_chats import is_group_chat
 from kitty_bot.receipt_messages import ReceiptMessage, topic_of
 from kitty_bot.taps import answer_tap, idempotency_key_of
-from kitty_bot.transaction_buttons import TransactionButton
-from kitty_bot.transactions import is_deleted
+from kitty_bot.transaction_buttons import AccountButton, TransactionButton
+from kitty_bot.transactions import has_group, is_deleted
 
 logger = logging.getLogger(__name__)
 
@@ -60,7 +60,7 @@ class Tap:
     """One tap on a button of a Transaction. It holds personal data, so `repr` shows none."""
 
     query: CallbackQuery
-    button: TransactionButton
+    button: TransactionButton | AccountButton
     message: ReceiptMessage
     backend: BackendClient
 
@@ -81,10 +81,11 @@ class Tap:
         """
         await answer_tap(self.query, popup)
 
-    async def read_to_change(self) -> Transaction | None:
+    async def read_to_change(self, *, even_without_rights: bool = False) -> Transaction | None:
         """Read the Transaction, if this person may change the revision that the message shows.
 
-        Without one, this has answered the tap already, and there is nothing left to do.
+        Without one, this has answered the tap already, and there is nothing left to do. Someone who
+        may not change it gets a popup. With `even_without_rights`, they see a newer revision too.
         """
         try:
             transaction = await self.backend.get_transaction(self.actor, self.button.transaction_id)
@@ -92,20 +93,19 @@ class Tap:
             await self.refuse(refusal)
             return None
         current = transaction.root
-        if self.message.in_group_chat and isinstance(
-            current, (IncomeTransaction, TransferTransaction)
-        ):
-            # No receipt of these kinds is in a group chat, so someone made up the data. Everyone
+        if self.message.in_group_chat and not has_group(transaction):
+            # No receipt of such a kind is in a group chat, so someone made up the data. Everyone
             # there would read about an Account.
             await self.answer(NOT_FOUND)
             return None
+        is_changed = current.revision.root != self.button.revision
         # This comes first, because it is true for everyone who can see the Transaction.
         if is_deleted(transaction):
             await self.answer()
             await self.message.show_deleted(transaction)
-        elif not current.can_change.root:
+        elif not current.can_change.root and not (is_changed and even_without_rights):
             await self.answer(NOT_PERMITTED)
-        elif current.revision.root != self.button.revision:
+        elif is_changed:
             await self.answer()
             await self.message.show_changed(transaction)
         else:
@@ -137,7 +137,7 @@ class Tap:
 
 def read_tap(
     query: CallbackQuery,
-    callback_data: TransactionButton,
+    callback_data: TransactionButton | AccountButton,
     bot: Bot,
     backend: BackendClient,
     wait: Callable[[float], Awaitable[None]],
