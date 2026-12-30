@@ -110,7 +110,7 @@ def _transaction_recorded(
 def _untracked_money_added(
     notification: NotificationUntrackedMoneyAdded,
 ) -> NotificationMessage | None:
-    """Write what someone recorded about money that the recipient paid or received."""
+    """Write what someone recorded or edited about money that the recipient paid or received."""
     data = notification.data
     transaction = data.transaction.root
     amount = format_cents(data.amount.root)
@@ -135,11 +135,13 @@ def _untracked_money_added(
             )
         case _:
             return None  # An Income or a Transfer. Only its owner may record one.
+    if transaction.revision.root == 1:
+        start = f"{transaction.recorded_by.name} recorded"
+    else:
+        # `recorded_by` is who recorded the first revision, and `data` doesn't say who edited it.
+        start = f"An edit {'says' if isinstance(transaction, ExpenseTransaction) else 'changed'}"
     where = "came from" if is_paid else "went to"
-    text = (
-        f"{transaction.recorded_by.name} recorded {what}"
-        f" The money {where} your Untracked money.{_my_share(data.my_share)}"
-    )
+    text = f"{start} {what} The money {where} your Untracked money.{_my_share(data.my_share)}"
     return NotificationMessage(text, private_buttons(data.transaction))
 
 

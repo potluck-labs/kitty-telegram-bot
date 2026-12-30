@@ -168,6 +168,47 @@ def test_untracked_money_added_says_what_was_recorded_and_the_share(
     assert message == text
 
 
+# Ben is the recipient. Someone edited each Transaction, and `data` doesn't say who.
+@pytest.mark.parametrize(
+    ("item", "direction", "text"),
+    [
+        pytest.param(
+            shared_expense(
+                "Eating out", {"Ana": 1500, "Cara": 1500}, payer="Ben", paid_from=untracked_money(0)
+            ),
+            "paid",
+            "An edit says that you paid €30.00 for Eating out in Flat 3B."
+            " The money came from your Untracked money.",
+            id="Expense",
+        ),
+        pytest.param(
+            loan("Ana", "Ben"),
+            "received",
+            "An edit changed a Loan in Flat 3B. Ana lent you €50.00."
+            " The money went to your Untracked money.",
+            id="Loan",
+        ),
+        pytest.param(
+            settlement("Ben", "Ana"),
+            "paid",
+            "An edit changed a Settlement in Flat 3B. You paid Ana €50.00 against the Shared"
+            " balance. The money came from your Untracked money.",
+            id="Settlement",
+        ),
+    ],
+)
+def test_untracked_money_added_by_an_edit_names_nobody_as_its_author(
+    item: dict[str, object], direction: str, text: str
+) -> None:
+    edited = item | {"revision": 2}
+
+    message = message_of(
+        untracked_money_added(edited, direction=direction, my_share=None, user=BEN)
+    )
+
+    assert message == text
+
+
 def test_the_longest_untracked_money_added_fits_in_one_message() -> None:
     message = message_of(untracked_money_added(longest_expense(), my_share=1_900_000_001, user=BEN))
 
