@@ -51,8 +51,12 @@ from tests.harness.logs import LogOutput
 from tests.harness.receipts import (
     ANA_BEN_AND_CARA,
     NEW_CHAT,
+    NOT_FOUND,
+    NOT_PERMITTED,
     OLD_CHAT,
     SHORT_ID,
+    SIGN_UP,
+    TAP_FAILED,
     TRANSACTION_ID,
     link_flat_chat,
     popup,
@@ -176,17 +180,6 @@ async def test_a_tap_in_the_private_chat_works_the_same_way(
     assert question.text == f"@ana_berlin, {COPY_THIS}\n\n{command}\n\n{reference}"
 
 
-NOT_PERMITTED = (
-    "You can't change this Transaction."
-    " Only the Member who recorded it and the Members with a part in it can."
-)
-NOT_FOUND = "This Transaction doesn't exist, or you can't see it."
-SIGN_UP = (
-    "You need to sign up first. Open our private chat and send /start. Then tap the button again."
-)
-FAILED = "Something went wrong on our side. Please tap the button again shortly."
-
-
 @pytest.mark.parametrize(
     ("found", "text"),
     [
@@ -239,7 +232,7 @@ async def test_a_tap_without_a_directory_asks_for_another_one(
 
     await tap_edit(bot, backend)
 
-    assert popup(telegram) == FAILED
+    assert popup(telegram) == TAP_FAILED
     assert logs.messages("WARNING") == ["A tap on a button failed"]
 
 

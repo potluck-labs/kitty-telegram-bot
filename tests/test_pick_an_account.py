@@ -37,7 +37,12 @@ from tests.harness.backend import (
 from tests.harness.edits import CHANGED_SINCE, answer_of, as_message, asked, reply_to, tap_edit
 from tests.harness.logs import LogOutput
 from tests.harness.receipts import (
+    NEW_NOTICE,
+    NOT_FOUND,
+    NOT_PERMITTED,
     SHORT_ID,
+    SIGN_UP,
+    TAP_FAILED,
     TRANSACTION_ID,
     changed_message,
     link_flat_chat,
@@ -49,12 +54,11 @@ from tests.harness.receipts import (
 from tests.harness.running import deliver_to_user
 from tests.harness.telegram import FakeTelegram, buttons
 from tests.harness.time import TimeByHand
-from tests.harness.updates import BEN, TELEGRAM_GROUP
+from tests.harness.updates import BEN, BENS_CHAT, TELEGRAM_GROUP
 
 pytestmark = pytest.mark.usefixtures("started_bot", "bens_accounts")
 
 TO_BEN = "5550002"
-BENS_CHAT = {"id": 5550002, "type": "private", "first_name": "Ben"}
 UNTRACKED = untracked_money(0)
 DINNER = shared_expense("Eating out", {"Ana": 1500, "Ben": 1500}, payer="Ben", paid_from=UNTRACKED)
 DINNER_FROM_CASH = shared_expense(
@@ -67,7 +71,6 @@ RECEIPT = (
     " Add your Accounts with /account new."
 )
 HAS_CHANGED = "This Transaction has changed. This is how it is now:\n\n"
-NOT_FOUND = "This Transaction doesn't exist, or you can't see it."
 NO_ACCOUNT = (
     "You have no open Account to pick. Add one with /account new <name> [opening balance]."
     " Then tap the button again."
@@ -94,7 +97,7 @@ def bens_accounts(backend: FakeBackend, telegram: FakeTelegram) -> None:
 async def test_ben_picks_the_account_that_paid_for_what_ana_recorded(
     bot: Bot, telegram: FakeTelegram, backend: FakeBackend, hand_time: TimeByHand
 ) -> None:
-    """The example in the docs."""
+    """Ana recorded in her private chat that Ben paid for a dinner that the two share."""
     added = untracked_money_added(DINNER, my_share=1500, user=TO_BEN)
     data = await deliver_to_user(TO_BEN, added, bot, telegram, backend, hand_time)
     assert list(data) == ["Pick an Account", "Edit", "Delete"]
@@ -490,18 +493,6 @@ async def test_a_delete_just_before_the_pick_says_so(
     assert buttons(change) == []
 
 
-NOT_PERMITTED = (
-    "You can't change this Transaction."
-    " Only the Member who recorded it and the Members with a part in it can."
-)
-SIGN_UP = (
-    "You need to sign up first. Open our private chat and send /start. Then tap the button again."
-)
-NEW_NOTICE = (
-    "Kitty has a new privacy notice. Open our private chat and send /start to read it."
-    " When you have agreed to it, tap the button again."
-)
-TAP_FAILED = "Something went wrong on our side. Please tap the button again shortly."
 NOT_SIGNED_UP = problem(403, "actor_not_registered")
 NOTICE_CHANGED = problem(403, "notice_not_accepted", current_version=4)
 

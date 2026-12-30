@@ -25,6 +25,21 @@ ANA_BEN_AND_CARA = frozenset({5550001, 5550002, 5550003})
 OLD_CHAT = {"id": -735100200, "type": "group", "title": "Flat 3B"}
 NEW_CHAT = {"id": -1007351002003, "type": "supergroup", "title": "Flat 3B"}
 
+# What a popup says to someone whose tap can't go on.
+NOT_PERMITTED = (
+    "You can't change this Transaction."
+    " Only the Member who recorded it and the Members with a part in it can."
+)
+NOT_FOUND = "This Transaction doesn't exist, or you can't see it."
+SIGN_UP = (
+    "You need to sign up first. Open our private chat and send /start. Then tap the button again."
+)
+NEW_NOTICE = (
+    "Kitty has a new privacy notice. Open our private chat and send /start to read it."
+    " When you have agreed to it, tap the button again."
+)
+TAP_FAILED = "Something went wrong on our side. Please tap the button again shortly."
+
 
 def upgraded() -> TelegramMigrateToChat:
     """The refusal of a call with the id of `OLD_CHAT`. The method doesn't matter."""
@@ -72,10 +87,13 @@ async def tap_button(
 
 
 def changed_message(telegram: FakeTelegram, chat: dict[str, Any] = PRIVATE) -> EditMessageText:
-    """The one thing that the bot did besides answering the tap: a change of message 7."""
+    """The one thing that the bot did besides answering the tap: a change of message 7.
+
+    Forget the calls that it took.
+    """
     answer, change = telegram.calls
     assert isinstance(answer, AnswerCallbackQuery)
-    assert answer.text is None
+    assert (answer.callback_query_id, answer.text) == ("99", None)
     assert isinstance(change, EditMessageText)
     assert (change.chat_id, change.message_id) == (chat["id"], 7)
     telegram.calls.clear()

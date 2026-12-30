@@ -11,7 +11,7 @@ import logging
 import re
 import warnings
 from collections.abc import Callable, Iterator
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 import httpx
 import pytest
@@ -1309,6 +1309,18 @@ FAILED_CALLS = [
         id="refusal",
     ),
 ]
+# The answers to these have no body to read. So an unreadable one is only a wrong status.
+WITHOUT_BODY = {"unlinkChat", "deleteTransaction", "ackNotifications"}
+
+
+def assert_cause(line: dict[str, Any], operation: str, cause: str | None) -> None:
+    """Check that a log line is about a failed call, and names its cause if the call has one."""
+    error, *causes = [error["type"] for error in line["exception"]]
+    assert error == "BackendError"
+    if cause is not None and not (cause == "ValidationError" and operation in WITHOUT_BODY):
+        assert causes[0] == cause
+
+
 # Each update, the operation that fails, and the warning about it.
 CALLS_WITH_CHAT_ID = {
     "/start": (in_group_chat(START_IN_CHAT), "getChat", "A /start in a group chat failed"),
@@ -1360,11 +1372,7 @@ async def test_no_log_line_about_a_failed_call_holds_the_chat_id_of_its_path(
     check_request(operation, failing.calls.last.request)
     [line] = logs.lines()
     assert (line["level"], line["message"]) == ("WARNING", warning)
-    error, *causes = [error["type"] for error in line["exception"]]
-    assert error == "BackendError"
-    # The answer to `unlinkChat` has no body to read, so there only the status is wrong.
-    if cause is not None and (operation, cause) != ("unlinkChat", "ValidationError"):
-        assert causes[0] == cause
+    assert_cause(line, operation, cause)
     assert_holds_no_private_value(logs.getvalue(), ALL_PRIVATE_VALUES)
     assert_holds_no_backend_call(logs.getvalue(), groups_api.calls)
     assert sentry.envelopes() == []
@@ -1466,11 +1474,7 @@ async def test_no_log_line_about_money_that_fails_holds_a_private_value(
         "WARNING",
         COMMAND_FAILED if is_refused_edit else warning,
     )
-    error, *causes = [error["type"] for error in line["exception"]]
-    assert error == "BackendError"
-    # The answer to `deleteTransaction` has no body to read, so there only the status is wrong.
-    if cause is not None and (operation, cause) != ("deleteTransaction", "ValidationError"):
-        assert causes[0] == cause
+    assert_cause(line, operation, cause)
     assert_holds_no_private_value(logs.getvalue(), ALL_PRIVATE_VALUES)
     assert_holds_no_backend_call(logs.getvalue(), groups_api.calls)
     assert sentry.envelopes() == []
@@ -1661,11 +1665,7 @@ async def test_no_log_line_about_a_pull_or_an_ack_that_fails_holds_a_private_val
     check_request(operation, failing.calls.last.request)
     warnings_of_it = [line for line in logs.lines() if line["level"] == "WARNING"]
     assert {line["message"] for line in warnings_of_it} == {warning}
-    error, *causes = [error["type"] for error in warnings_of_it[0]["exception"]]
-    assert error == "BackendError"
-    # The answer to an ack has no body to read, so there only the status is wrong.
-    if cause is not None and (operation, cause) != ("ackNotifications", "ValidationError"):
-        assert causes[0] == cause
+    assert_cause(warnings_of_it[0], operation, cause)
     assert_holds_no_private_value(logs.getvalue(), ALL_PRIVATE_VALUES)
     assert_holds_no_backend_call(logs.getvalue(), groups_api.calls)
     assert sentry.envelopes() == []

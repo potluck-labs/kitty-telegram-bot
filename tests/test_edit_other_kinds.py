@@ -46,13 +46,11 @@ from tests.harness.edits import (
     tap_edit,
 )
 from tests.harness.logs import LogOutput
-from tests.harness.receipts import SHORT_ID, link_flat_chat, popup, receipt_buttons
+from tests.harness.receipts import NOT_PERMITTED, SHORT_ID, link_flat_chat, popup, receipt_buttons
 from tests.harness.telegram import FakeTelegram, buttons
-from tests.harness.updates import ANA, CARA, PRIVATE, TELEGRAM_GROUP
+from tests.harness.updates import ANA, BENS_CHAT, CARA, PRIVATE, TELEGRAM_GROUP
 
 pytestmark = pytest.mark.usefixtures("started_bot", "flat_chat")
-
-BENS_CHAT = {"id": 5550002, "type": "private", "first_name": "Ben"}
 
 
 @pytest.fixture
@@ -695,12 +693,6 @@ async def test_an_edit_after_a_delete_shows_the_receipt_as_deleted(
         "This Transaction was deleted, so your edit wasn't saved."
     )
     assert logs.getvalue() == ""
-
-
-NOT_PERMITTED = (
-    "You can't change this Transaction."
-    " Only the Member who recorded it and the Members with a part in it can."
-)
 
 
 BETWEEN_TWO = pytest.mark.parametrize(
