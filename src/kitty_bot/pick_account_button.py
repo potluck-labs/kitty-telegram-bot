@@ -32,7 +32,8 @@ _POPUPS_BY_CODE = {"former_member_affected": FORMER_MEMBER}
 
 # The edit gets `not_found` for a deleted Account, but also for a Transaction out of sight.
 _ACCOUNT_GONE_CODES = ("account_closed", "not_found")
-_TRANSACTION_CHANGED_CODES = ("revision_conflict", "transaction_deleted")
+# `not_permitted` too, because an edit can take the User off their side.
+_TRANSACTION_CHANGED_CODES = ("revision_conflict", "transaction_deleted", "not_permitted")
 
 
 def pick_account_button_router() -> Router:
@@ -85,7 +86,9 @@ async def _read_to_move(tap: Tap) -> Transaction | None:
         # would read the names of the Accounts.
         await tap.answer(NOT_FOUND)
         return None
-    transaction = await tap.read_to_change()
+    # An edit can take the User off a Loan or a Settlement, and with it their right to change it.
+    # The message is about their own money, so it still has to say what is true now.
+    transaction = await tap.read_to_change(even_without_rights=True)
     if transaction is not None and not is_on_untracked_money(transaction):
         await tap.answer()
         await tap.message.show_changed(transaction)

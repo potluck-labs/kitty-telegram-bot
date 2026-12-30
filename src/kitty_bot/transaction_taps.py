@@ -81,10 +81,11 @@ class Tap:
         """
         await answer_tap(self.query, popup)
 
-    async def read_to_change(self) -> Transaction | None:
+    async def read_to_change(self, *, even_without_rights: bool = False) -> Transaction | None:
         """Read the Transaction, if this person may change the revision that the message shows.
 
-        Without one, this has answered the tap already, and there is nothing left to do.
+        Without one, this has answered the tap already, and there is nothing left to do. Someone who
+        may not change it gets a popup. With `even_without_rights`, they see a newer revision too.
         """
         try:
             transaction = await self.backend.get_transaction(self.actor, self.button.transaction_id)
@@ -99,13 +100,14 @@ class Tap:
             # there would read about an Account.
             await self.answer(NOT_FOUND)
             return None
+        is_changed = current.revision.root != self.button.revision
         # This comes first, because it is true for everyone who can see the Transaction.
         if is_deleted(transaction):
             await self.answer()
             await self.message.show_deleted(transaction)
-        elif not current.can_change.root:
+        elif not current.can_change.root and not (is_changed and even_without_rights):
             await self.answer(NOT_PERMITTED)
-        elif current.revision.root != self.button.revision:
+        elif is_changed:
             await self.answer()
             await self.message.show_changed(transaction)
         else:

@@ -25,7 +25,7 @@ from kitty_bot.channel_api.models import (
     Transaction,
 )
 from kitty_bot.receipts import name_balance, spent_on, write_receipt
-from kitty_bot.transaction_buttons import receipt_buttons, untracked_money_buttons
+from kitty_bot.transaction_buttons import private_buttons
 from kitty_bot.transaction_changes import write_changes
 from kitty_bot.transactions import own_account
 from kitty_bot.utf16 import MOST_MESSAGE_UNITS
@@ -102,7 +102,9 @@ def _transaction_recorded(
     if recorder is None:
         return None  # An Income or a Transfer. Only its owner may record one.
     start = f"{recorder.name} recorded this Transaction.{_my_share(data.my_share)}\n\n"
-    return NotificationMessage(_around_receipt(start, data.transaction), _buttons(data.transaction))
+    return NotificationMessage(
+        _around_receipt(start, data.transaction), private_buttons(data.transaction, may_pick=False)
+    )
 
 
 def _untracked_money_added(
@@ -138,10 +140,7 @@ def _untracked_money_added(
         f"{transaction.recorded_by.name} recorded {what}"
         f" The money {where} your Untracked money.{_my_share(data.my_share)}"
     )
-    can_change = transaction.can_change.root
-    return NotificationMessage(
-        text, untracked_money_buttons(data.transaction) if can_change else None
-    )
+    return NotificationMessage(text, private_buttons(data.transaction))
 
 
 def _transaction_edited(notification: NotificationTransactionEdited) -> NotificationMessage:
@@ -156,7 +155,7 @@ def _transaction_edited(notification: NotificationTransactionEdited) -> Notifica
         start += " Nothing that you can see has changed.\n\n"
     return NotificationMessage(
         _around_receipt(start, data.current, _closed_accounts(data.current, data.previous)),
-        _buttons(data.current),
+        private_buttons(data.current, may_pick=False),
     )
 
 
@@ -185,11 +184,6 @@ def _closed_accounts(*revisions: Transaction) -> str:
     # Two revisions can have the same Account.
     names = {account.id.root: account.name for account in accounts if account.is_closed}
     return "".join(f"\n\nYour Account {name} is closed." for name in names.values())
-
-
-def _buttons(transaction: Transaction) -> InlineKeyboardMarkup | None:
-    """Build the buttons of a receipt, if the recipient may change the Transaction."""
-    return receipt_buttons(transaction) if transaction.root.can_change.root else None
 
 
 def _my_share(my_share: MyShare | None) -> str:

@@ -313,6 +313,80 @@ async def test_an_edit_just_before_the_pick_wins_and_the_message_shows_it(
     assert buttons(change) == expected
 
 
+# Ana gave Ben's side to Cara. Only the two sides may change a Loan or a Settlement.
+TAKEN_OFF = {"revision": 2, "my_account": None, "can_change": False}
+TAKES_BEN_OFF = pytest.mark.parametrize(
+    ("before", "current", "text"),
+    [
+        pytest.param(
+            loan("Ana", "Ben"),
+            loan("Ana", "Cara") | TAKEN_OFF,
+            "Loan €50.00\nGroup: Flat 3B\nLent by Ana to Cara\n24 Nov 2025",
+            id="Loan",
+        ),
+        pytest.param(
+            settlement("Ana", "Ben"),
+            settlement("Ana", "Cara") | TAKEN_OFF,
+            "Settlement €50.00\nGroup: Flat 3B\nPaid by Ana to Cara\nAgainst the Shared balance\n"
+            "24 Nov 2025",
+            id="Settlement",
+        ),
+    ],
+)
+
+
+@BOTH_TAPS
+@TAKES_BEN_OFF
+async def test_a_tap_after_ben_was_taken_off_shows_the_transaction_without_buttons(
+    data: str,
+    before: dict[str, object],
+    current: dict[str, object],
+    text: str,
+    bot: Bot,
+    telegram: FakeTelegram,
+    backend: FakeBackend,
+    hand_time: TimeByHand,
+) -> None:
+    added = untracked_money_added(before, direction="received", my_share=None, user=TO_BEN)
+    await deliver_to_user(TO_BEN, added, bot, telegram, backend, hand_time)
+    backend.answer_read(read_transaction(current))
+
+    await tap_button(data, bot, backend, BENS_CHAT, BEN)
+
+    change = changed_message(telegram, BENS_CHAT)
+    assert change.text == HAS_CHANGED + text
+    assert buttons(change) == []
+    assert backend.writes == []
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        pytest.param(problem(412, "revision_conflict", current_revision=2), id="old revision"),
+        # The contract doesn't say which of the two the backend checks first.
+        pytest.param(problem(403, "not_permitted"), id="no rights"),
+    ],
+)
+@TAKES_BEN_OFF
+async def test_an_edit_that_takes_ben_off_just_before_the_pick_shows_the_transaction(
+    refusal: httpx.Response,
+    before: dict[str, object],
+    current: dict[str, object],
+    text: str,
+    bot: Bot,
+    telegram: FakeTelegram,
+    backend: FakeBackend,
+) -> None:
+    backend.answer_read(read_transaction(before), read_transaction(current))
+    backend.refuse_edit(refusal)
+
+    await tap_button(PICK_CASH, bot, backend, BENS_CHAT, BEN)
+
+    change = changed_message(telegram, BENS_CHAT)
+    assert change.text == HAS_CHANGED + text
+    assert buttons(change) == []
+
+
 @BOTH_TAPS
 async def test_a_side_that_is_not_on_untracked_money_is_never_moved(
     data: str, bot: Bot, telegram: FakeTelegram, backend: FakeBackend

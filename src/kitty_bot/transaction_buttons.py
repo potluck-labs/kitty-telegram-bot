@@ -17,6 +17,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from pydantic import BeforeValidator, PlainSerializer
 
 from kitty_bot.channel_api.models import DirectoryAccount, Id, Transaction
+from kitty_bot.transactions import is_on_untracked_money
 
 
 def write_short_id(id_: Id) -> str:
@@ -124,12 +125,23 @@ def receipt_buttons(transaction: Transaction) -> InlineKeyboardMarkup:
     return button_row(transaction, *_EDIT_AND_DELETE)
 
 
-def untracked_money_buttons(transaction: Transaction) -> InlineKeyboardMarkup:
-    """Build the buttons of a Transaction whose reader is on Untracked money.
+def private_buttons(
+    transaction: Transaction, *, may_pick: bool = True
+) -> InlineKeyboardMarkup | None:
+    """Build the buttons under a Transaction in the private chat of its reader.
 
-    Pick an Account has its own row, because a phone would cut its label in a row of three.
+    Someone who may not change the Transaction gets none.
     """
+    # The first message of a command and of each Notification has the buttons that its ticket names.
+    # Of those, only `untracked_money_added` has Pick an Account, so the others don't let the reader
+    # pick. Every receipt after that, in answer to a tap or to an edit reply, has it if the reader
+    # may change the Transaction and is on Untracked money.
+    if not transaction.root.can_change.root:
+        return None
+    if not may_pick or not is_on_untracked_money(transaction):
+        return receipt_buttons(transaction)
     rows = [
+        # It has its own row, because a phone would cut its label in a row of three.
         _row(transaction, ("Pick an Account", ButtonAction.PICK_ACCOUNT)),
         _row(transaction, *_EDIT_AND_DELETE),
     ]
