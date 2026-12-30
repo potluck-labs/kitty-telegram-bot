@@ -28,10 +28,13 @@ from tests.harness.backend import (
     read_transaction,
     settlement,
     shared_expense,
+    transaction_edited,
+    transaction_recorded,
     transfer,
     untracked_money,
     untracked_money_added,
 )
+from tests.harness.edits import CHANGED_SINCE, answer_of, as_message, asked, reply_to, tap_edit
 from tests.harness.logs import LogOutput
 from tests.harness.receipts import (
     SHORT_ID,
@@ -612,6 +615,94 @@ async def test_no_after_delete_brings_pick_an_account_back(
     change = changed_message(telegram, BENS_CHAT)
     assert change.text == RECEIPT
     assert buttons(change) == with_pick()
+
+
+LOAN = loan("Ana", "Ben")
+
+
+async def edit_loan(bot: Bot, telegram: FakeTelegram, backend: FakeBackend) -> None:
+    """Let Ben tap Edit and send a command back. Forget what the bot did before the reply."""
+    await tap_edit(bot, backend, BENS_CHAT, BEN)
+    to = as_message(asked(telegram, BENS_CHAT), BENS_CHAT)
+    telegram.calls.clear()
+    command = "/loan 50 @ben_lisbon by:@ana_berlin in:flat3b"
+    await reply_to(to, command, bot, backend, BENS_CHAT, BEN)
+
+
+# What Ben's private chat shows after his edit reply, and the buttons under it.
+AFTER_A_REPLY = pytest.mark.parametrize(
+    ("current", "expected"),
+    [
+        pytest.param(LOAN | {"revision": 2}, with_pick(2), id="Untracked money"),
+        pytest.param(
+            loan("Ana", "Ben", own_account=CASH) | {"revision": 2},
+            receipt_buttons(2),
+            id="from an Account",
+        ),
+        pytest.param(loan("Ana", "Cara") | TAKEN_OFF, [], id="no rights"),
+    ],
+)
+
+
+@AFTER_A_REPLY
+async def test_the_receipt_after_an_edit_reply_follows_the_side_of_ben(
+    current: dict[str, object],
+    expected: list[tuple[str, str | None]],
+    bot: Bot,
+    telegram: FakeTelegram,
+    backend: FakeBackend,
+) -> None:
+    backend.answer_read(read_transaction(LOAN))
+    backend.answer_edit(current)
+
+    await edit_loan(bot, telegram, backend)
+
+    [change] = telegram.calls
+    assert isinstance(change, EditMessageText)
+    assert buttons(change) == expected
+
+
+@AFTER_A_REPLY
+async def test_the_new_message_after_an_edit_of_an_old_revision_follows_the_side_of_ben(
+    current: dict[str, object],
+    expected: list[tuple[str, str | None]],
+    bot: Bot,
+    telegram: FakeTelegram,
+    backend: FakeBackend,
+) -> None:
+    # The tap and the reply read the first revision. The backend then refuses the edit of it.
+    first = read_transaction(LOAN)
+    backend.answer_read(first, first, read_transaction(current))
+    backend.refuse_edit(problem(412, "revision_conflict", current_revision=2))
+
+    await edit_loan(bot, telegram, backend)
+
+    answer = answer_of(telegram, BENS_CHAT)
+    # Without the button, the message doesn't ask for a tap on it.
+    start = (
+        CHANGED_SINCE if expected else CHANGED_SINCE.replace(" Tap Edit again to change it.", "")
+    )
+    assert answer.text.startswith(f"{start}\n\nLoan €50.00\n")
+    assert buttons(answer) == expected
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        pytest.param(transaction_recorded(DINNER, my_share=1500, user=TO_BEN), id="recorded"),
+        pytest.param(transaction_edited(DINNER, DINNER, edited_by="Ana", user=TO_BEN), id="edited"),
+    ],
+)
+async def test_the_first_message_of_another_notification_has_only_edit_and_delete(
+    item: dict[str, object],
+    bot: Bot,
+    telegram: FakeTelegram,
+    backend: FakeBackend,
+    hand_time: TimeByHand,
+) -> None:
+    data = await deliver_to_user(TO_BEN, item, bot, telegram, backend, hand_time)
+
+    assert list(data) == ["Edit", "Delete"]
 
 
 @pytest.mark.parametrize(

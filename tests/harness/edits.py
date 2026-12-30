@@ -30,7 +30,7 @@ from tests.harness.receipts import (
 )
 from tests.harness.telegram import FakeTelegram, buttons
 from tests.harness.time import FakeTime
-from tests.harness.updates import BEN, KITTY, PRIVATE, TELEGRAM_GROUP, message
+from tests.harness.updates import BEN, KITTY, TELEGRAM_GROUP, message
 
 EDIT = f"tx:edit:{SHORT_ID}:1"
 COPY_THIS = "copy this command, change it, and send it as a reply to this message:"
@@ -147,7 +147,7 @@ def answer_of(telegram: FakeTelegram, chat: dict[str, Any] = TELEGRAM_GROUP) -> 
     [answer] = telegram.calls
     assert isinstance(answer, SendMessage)
     assert answer.chat_id == chat["id"]
-    if chat != PRIVATE:
+    if chat["type"] != "private":
         assert answer.reply_parameters is not None
         assert answer.reply_parameters.message_id == REPLY_ID
     return answer

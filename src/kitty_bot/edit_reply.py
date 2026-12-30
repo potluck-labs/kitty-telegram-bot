@@ -59,10 +59,9 @@ SAVED_BUT_NOT_SHOWN = (
     "Your edit was saved, but Telegram didn't let me change the receipt."
     " Tap a button on the receipt to see the Transaction as it is now."
 )
-CHANGED_SINCE = (
-    "This Transaction has changed since you tapped Edit, so your edit wasn't saved."
-    " Tap Edit again to change it. This is how it is now:"
-)
+CHANGED_SINCE = "This Transaction has changed since you tapped Edit, so your edit wasn't saved."
+EDIT_AGAIN = "Tap Edit again to change it."
+AS_IT_IS_NOW = "This is how it is now:"
 DELETED_SINCE = "This Transaction was deleted, so your edit wasn't saved."
 FORMER_MEMBER = (
     "A Former Member has a part in this Transaction, so an edit can't change their part."
@@ -237,13 +236,17 @@ async def _show_current(call: CommandCall[Any], edit: _Edit) -> Reply:
         await edit.receipt.show_deleted(current)
         # The receipt can say so already, and then the sender would see no answer.
         return Reply(DELETED_SINCE)
-    start = f"{CHANGED_SINCE}\n\n"
+    buttons = edit.receipt.buttons_of(current)
+    # The edit that came first can take away the sender's right to change it, and then no button is
+    # there to tap.
+    what_next = f"{EDIT_AGAIN} {AS_IT_IS_NOW}" if buttons else AS_IT_IS_NOW
+    start = f"{CHANGED_SINCE} {what_next}\n\n"
     text = write_receipt(
         current,
         for_group_chat=edit.receipt.in_group_chat,
         most_units=MOST_MESSAGE_UNITS - sizeof(start),
     )
-    return Reply(start + text, receipt_of=current)
+    return Reply(start + text, markup=buttons)
 
 
 def _has_other_account(before: Transaction, after: Transaction) -> bool:

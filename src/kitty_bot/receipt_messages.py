@@ -82,9 +82,19 @@ class ReceiptMessage:
     topic: Topic | None
     wait: Callable[[float], Awaitable[None]]
 
+    def buttons_of(self, transaction: Transaction) -> InlineKeyboardMarkup | None:
+        """Build the buttons of the receipt.
+
+        Everyone in a group chat can tap them, so there the rights of one person don't matter, and
+        nobody can pick an Account.
+        """
+        if self.in_group_chat:
+            return receipt_buttons(transaction)
+        return private_buttons(transaction)
+
     async def show_receipt(self, transaction: Transaction) -> bool:
         """Show the receipt with its buttons, and say if that worked, as `show` does."""
-        return await self.show(transaction, self._buttons_of(transaction))
+        return await self.show(transaction, self.buttons_of(transaction))
 
     async def show_deleted(self, transaction: Transaction) -> None:
         """Say that the Transaction is deleted, and what it was."""
@@ -92,7 +102,7 @@ class ReceiptMessage:
 
     async def show_changed(self, transaction: Transaction) -> None:
         """Show the current receipt with its buttons, and say that it is a new one."""
-        await self.show(transaction, self._buttons_of(transaction), before=f"{HAS_CHANGED}\n\n")
+        await self.show(transaction, self.buttons_of(transaction), before=f"{HAS_CHANGED}\n\n")
 
     async def show(
         self,
@@ -122,14 +132,6 @@ class ReceiptMessage:
     ) -> bool:
         """Send a new message to the chat and the topic. It gives `False` as `show` does."""
         return await self._try_within_limits(partial(self._send, text, markup, entities))
-
-    def _buttons_of(self, transaction: Transaction) -> InlineKeyboardMarkup | None:
-        """Build the buttons of the receipt.
-
-        Everyone in a group chat can tap them, so there the rights of one person don't matter, and
-        nobody can pick an Account.
-        """
-        return (receipt_buttons if self.in_group_chat else private_buttons)(transaction)
 
     async def _change(self, text: str, markup: InlineKeyboardMarkup | None) -> None:
         try:
