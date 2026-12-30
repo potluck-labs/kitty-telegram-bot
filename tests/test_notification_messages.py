@@ -507,3 +507,34 @@ def test_a_new_amount_with_the_longest_names_fits_in_one_message() -> None:
         f"Share of {LONGEST_NAMES[0]}: was €19,000,000.00, now €18,000,000.00",
     ]
     assert message.endswith(" more\n24 Nov 2025")
+
+
+PLAIN_NAMES = [f"{'x' * 62}{number:02}" for number in range(50)]
+OTHER_TEXTS = {"merchant": "m" * 200, "note": "n" * 200}
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "other_texts"),
+    [
+        pytest.param(PLAIN_NAMES, PLAIN_NAMES[40:], {}, id="long names"),
+        pytest.param(PLAIN_NAMES[:34], PLAIN_NAMES[32:34], OTHER_TEXTS, id="other changes too"),
+        pytest.param(LONGEST_NAMES[:22], LONGEST_NAMES[20:22], {}, id="longest names"),
+        pytest.param(
+            LONGEST_NAMES[:19], LONGEST_NAMES[17:19], OTHER_TEXTS, id="longest names, other changes"
+        ),
+        # The changed Shares of the last 13 don't all fit, and the receipt has the new ones anyway.
+        pytest.param(PLAIN_NAMES, PLAIN_NAMES[37:], {}, id="new Shares for many others"),
+    ],
+)
+def test_transaction_edited_names_everyone_who_lost_their_share_if_the_message_has_room(
+    before: list[str], after: list[str], other_texts: dict[str, object]
+) -> None:
+    previous = shared_expense("Groceries", dict.fromkeys(before, 1000), payer="Ana")
+    current = shared_expense("Groceries", dict.fromkeys(after, 1500), payer="Ana") | other_texts
+
+    message = message_of(transaction_edited(previous, current, edited_by="Ben", user=BEN))
+
+    taken_out = [name for name in before if name not in after]
+    assert f"\nShare of {', '.join(taken_out)}: was €10.00 each, now none\n" in message
+    assert f"\n€15.00 each: {', '.join(after)}\n24 Nov 2025" in message
+    assert sizeof(message) <= 4096

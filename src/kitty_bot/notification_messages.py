@@ -35,7 +35,7 @@ GENERIC_MESSAGE = "Something happened in Kitty that I can't show you yet."
 # The rest of the longest message about an edit takes at most about 1640 units: the start, a
 # receipt with no room for its Shares, and two Closed Accounts. Without the Shares, all changes
 # together take at most about 2040.
-_MOST_CHANGES_UNITS = 2400
+_LEAST_ROOM_FOR_CHANGES = 2400
 
 
 @dataclass(frozen=True, repr=False)
@@ -149,14 +149,23 @@ def _transaction_edited(notification: NotificationTransactionEdited) -> Notifica
     """Write who edited a Transaction and what changed, and then the receipt as it is now."""
     data = notification.data
     start = f"{data.edited_by.name} edited this Transaction."
-    changes = write_changes(data.previous, data.current, most_units=_MOST_CHANGES_UNITS)
+    before_receipt = "\n\nThis is how it is now:\n"
+    end = _closed_accounts(data.current, data.previous)
+    # The changes name first who has no Share any more, because the receipt doesn't. So the changes
+    # get all the room that a receipt with every Share leaves.
+    room = MOST_MESSAGE_UNITS - sizeof(
+        f"{start}\n\n{before_receipt}{write_receipt(data.current)}{end}"
+    )
+    changes = write_changes(
+        data.previous, data.current, most_units=max(room, _LEAST_ROOM_FOR_CHANGES)
+    )
     if changes:
-        start += f"\n\n{changes}\n\nThis is how it is now:\n"
+        start += f"\n\n{changes}{before_receipt}"
     else:
         # Such as another Account of someone else, which the recipient must not read about.
         start += " Nothing that you can see has changed.\n\n"
     return NotificationMessage(
-        _around_receipt(start, data.current, _closed_accounts(data.current, data.previous)),
+        _around_receipt(start, data.current, end),
         private_buttons(data.current, may_pick=False),
     )
 
