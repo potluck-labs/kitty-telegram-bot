@@ -32,7 +32,7 @@ async def record_income(call: CommandCall[IncomeDraft]) -> str | Reply:
 
 
 async def read_income_edit(
-    call: CommandCall[IncomeDraft], _income: IncomeTransaction, _members: int
+    call: CommandCall[IncomeDraft], _income: IncomeTransaction, _member_count: int
 ) -> ReadyRequest | str:
     """Read the command as an edit of an Income, or give the reply that says why not.
 

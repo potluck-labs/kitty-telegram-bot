@@ -47,12 +47,12 @@ async def record_settlement(call: CommandCall[SettleDraft]) -> str | Reply:
 
 
 async def read_settlement_edit(
-    call: CommandCall[SettleDraft], settlement: SettlementTransaction, _: int
+    call: CommandCall[SettleDraft], settlement: SettlementTransaction, _member_count: int
 ) -> ReadyRequest | str:
     """Read the command as an edit of this Settlement, or give the reply that says why not.
 
     Without `shared` or `loan`, the balance stays. The open balances can't choose one, because they
-    count this Settlement already. A Settlement that paid all of a debt would find nothing to pay.
+    count this Settlement already. A Settlement that paid a whole balance would find nothing to pay.
     """
     found = await find_two_members_of_edit(call, settlement.group)
     if isinstance(found, str):

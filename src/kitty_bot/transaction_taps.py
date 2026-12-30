@@ -23,12 +23,12 @@ from kitty_bot.backend import (
     BackendError,
     NoticeNotAccepted,
 )
-from kitty_bot.channel_api.models import IncomeTransaction, Transaction, TransferTransaction
+from kitty_bot.channel_api.models import Transaction
 from kitty_bot.group_chats import is_group_chat
 from kitty_bot.receipt_messages import ReceiptMessage, topic_of
 from kitty_bot.taps import answer_tap, idempotency_key_of
 from kitty_bot.transaction_buttons import AccountButton, TransactionButton
-from kitty_bot.transactions import is_deleted
+from kitty_bot.transactions import has_group, is_deleted
 
 logger = logging.getLogger(__name__)
 
@@ -93,10 +93,8 @@ class Tap:
             await self.refuse(refusal)
             return None
         current = transaction.root
-        if self.message.in_group_chat and isinstance(
-            current, (IncomeTransaction, TransferTransaction)
-        ):
-            # No receipt of these kinds is in a group chat, so someone made up the data. Everyone
+        if self.message.in_group_chat and not has_group(transaction):
+            # No receipt of such a kind is in a group chat, so someone made up the data. Everyone
             # there would read about an Account.
             await self.answer(NOT_FOUND)
             return None

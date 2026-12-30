@@ -29,7 +29,7 @@ async def record_transfer(call: CommandCall[TransferDraft]) -> str | Reply:
 
 
 async def read_transfer_edit(
-    call: CommandCall[TransferDraft], _transfer: TransferTransaction, _members: int
+    call: CommandCall[TransferDraft], _transfer: TransferTransaction, _member_count: int
 ) -> ReadyRequest | str:
     """Read the command as an edit of a Transfer, or give the reply that says why not.
 

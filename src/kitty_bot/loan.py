@@ -23,7 +23,7 @@ async def record_loan(call: CommandCall[LoanDraft]) -> str | Reply:
 
 
 async def read_loan_edit(
-    call: CommandCall[LoanDraft], loan: LoanTransaction, _: int
+    call: CommandCall[LoanDraft], loan: LoanTransaction, _member_count: int
 ) -> ReadyRequest | str:
     """Read the command as an edit of this Loan, or give the reply that says why not."""
     found = await find_two_members_of_edit(call, loan.group)

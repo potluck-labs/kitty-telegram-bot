@@ -7,9 +7,10 @@ the first handler drops it.
 
 import re
 from base64 import urlsafe_b64decode, urlsafe_b64encode
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from enum import StrEnum
-from typing import Annotated
+from functools import partial
+from typing import Annotated, Literal
 from uuid import UUID
 
 from aiogram.filters.callback_data import CallbackData
@@ -34,26 +35,20 @@ def read_short_id(text: str) -> Id:
     return id_
 
 
-def read_revision(text: str) -> int:
+def read_revision(text: str, base: Literal[10, 16] = 10) -> int:
     """Read a revision number as the bot writes it. Any other text raises a ValueError."""
     # `int()` also takes a sign, spaces, underscores, and the digits of other scripts.
-    if not re.fullmatch(r"[1-9][0-9]*", text):
+    if not re.fullmatch(r"[1-9][0-9]*" if base == 10 else r"[1-9a-f][0-9a-f]*", text):
         raise ValueError("not a revision number")
-    return int(text)
+    return int(text, base)
 
 
-def read_hex_revision(text: str) -> int:
-    """Read a revision number in the hexadecimal form of `AccountButton`, or raise a ValueError."""
-    if not re.fullmatch(r"[1-9a-f][0-9a-f]*", text):
-        raise ValueError("not a revision number")
-    return int(text, 16)
+def _read_text(read: Callable[[str], object]) -> BeforeValidator:
+    """Read a field from the data of a button. The bot itself gives a value that isn't text."""
+    return BeforeValidator(lambda value: read(value) if isinstance(value, str) else value)
 
 
-type ShortId = Annotated[
-    Id,
-    BeforeValidator(lambda value: read_short_id(value) if isinstance(value, str) else value),
-    PlainSerializer(write_short_id),
-]
+type ShortId = Annotated[Id, _read_text(read_short_id), PlainSerializer(write_short_id)]
 
 
 class ButtonAction(StrEnum):
@@ -73,10 +68,7 @@ class TransactionButton(CallbackData, prefix="tx"):
     action: ButtonAction
     transaction_id: ShortId
     # The one that the message with the button shows.
-    revision: Annotated[
-        int,
-        BeforeValidator(lambda value: read_revision(value) if isinstance(value, str) else value),
-    ]
+    revision: Annotated[int, _read_text(read_revision)]
 
 
 class AccountButton(CallbackData, prefix="a"):
@@ -91,9 +83,7 @@ class AccountButton(CallbackData, prefix="a"):
     # The one that the message with the button shows.
     revision: Annotated[
         int,
-        BeforeValidator(
-            lambda value: read_hex_revision(value) if isinstance(value, str) else value
-        ),
+        _read_text(partial(read_revision, base=16)),
         PlainSerializer(lambda revision: f"{revision:x}"),
     ]
 
